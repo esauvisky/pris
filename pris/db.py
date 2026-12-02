@@ -22,15 +22,11 @@ CREATE TABLE IF NOT EXISTS conversations (
     id               TEXT PRIMARY KEY,
     source           TEXT NOT NULL,
     user_id          TEXT NOT NULL,
-    chat_id          TEXT,
-    thread_id        TEXT,
     title            TEXT NOT NULL,
     model            TEXT NOT NULL,
     created_at       REAL NOT NULL,
     last_activity_at REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS conversations_user ON conversations (user_id, last_activity_at DESC);
-CREATE INDEX IF NOT EXISTS conversations_source ON conversations (source, last_activity_at DESC);
 
 CREATE TABLE IF NOT EXISTS events (
     conversation_id TEXT NOT NULL REFERENCES conversations (id),
@@ -71,19 +67,21 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     name            TEXT NOT NULL,
     enabled         INTEGER NOT NULL DEFAULT 1,
     kind            TEXT NOT NULL,          -- cron | interval | once
-    schedule_expr   TEXT,                   -- cron expr or interval minutes (as string)
+    schedule_expr   TEXT,                   -- 5-field cron expression, or interval minutes as a string
     run_at          TEXT,                   -- ISO timestamp for once
     prompt          TEXT NOT NULL,
-    deliver_chat_id TEXT NOT NULL,
+    deliver_chat_id TEXT NOT NULL,          -- "<chat_id>" or "<chat_id>:<topic_id>"
     next_run_at     REAL,
     last_run_at     REAL,
-    last_status     TEXT
+    last_status     TEXT,
+    model           TEXT                    -- NULL = cpa.default_model
 );
 """
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 _conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, isolation_level=None)
 _conn.row_factory = sqlite3.Row
+_conn.execute("PRAGMA foreign_keys = ON")
 _conn.executescript(SCHEMA)
 
 
@@ -93,14 +91,12 @@ def create_conversation(
     user_id: str,
     title: str,
     model: str,
-    chat_id: str | None = None,
-    thread_id: str | None = None,
 ) -> None:
     now = time.time()
     _conn.execute(
-        "INSERT INTO conversations (id, source, user_id, chat_id, thread_id, title, model, created_at, last_activity_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (conversation_id, source, user_id, chat_id, thread_id, title, model, now, now),
+        "INSERT INTO conversations (id, source, user_id, title, model, created_at, last_activity_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (conversation_id, source, user_id, title, model, now, now),
     )
 
 
@@ -109,15 +105,11 @@ def get_conversation(conversation_id: str) -> dict | None:
     return None if row is None else dict(row)
 
 
-def touch_conversation(conversation_id: str, model: str | None = None) -> None:
-    now = time.time()
-    if model is not None:
-        _conn.execute(
-            "UPDATE conversations SET last_activity_at = ?, model = ? WHERE id = ?",
-            (now, model, conversation_id),
-        )
-    else:
-        _conn.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (now, conversation_id))
+def touch_conversation(conversation_id: str, model: str) -> None:
+    _conn.execute(
+        "UPDATE conversations SET last_activity_at = ?, model = ? WHERE id = ?",
+        (time.time(), model, conversation_id),
+    )
 
 
 def list_conversations(limit: int = 200) -> list[dict]:
@@ -134,15 +126,18 @@ def append_event(conversation_id: str, event: dict) -> None:
     _conn.execute(
         "INSERT INTO events (conversation_id, seq, event) "
         "SELECT ?, coalesce(max(seq), 0) + 1, ? FROM events WHERE conversation_id = ?",
-        (conversation_id, json.dumps(event, ensure_ascii=False), conversation_id),
+        (conversation_id, json.dumps(event), conversation_id),
     )
     _conn.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (now, conversation_id))
-    etype = event.get("type")
-    if etype in ("user", "text") and event.get("text"):
+    etype = event["type"]
+    if etype in ("user", "text") and event["text"]:
         role = "user" if etype == "user" else "assistant"
+        # sqlite cannot bind a lone surrogate (tool output cut in the middle of an emoji): the index gets "?"
+        # in its place, the event row above keeps the original as a JSON escape.
+        indexed = event["text"].encode("utf-8", "replace").decode("utf-8")
         _conn.execute(
             "INSERT INTO events_fts (conversation_id, role, text, ts) VALUES (?, ?, ?, ?)",
-            (conversation_id, role, event["text"], now),
+            (conversation_id, role, indexed, now),
         )
 
 
@@ -196,8 +191,8 @@ def audit(
             user_id,
             agent_id,
             tool_name,
-            json.dumps(tool_input, ensure_ascii=False),
-            None if tool_response is None else json.dumps(tool_response, ensure_ascii=False, default=str),
+            json.dumps(tool_input),
+            None if tool_response is None else json.dumps(tool_response, default=str),
             error,
             duration_ms,
         ),
@@ -226,16 +221,24 @@ def set_chat_state(chat_key: str, active_conversation_id: str | None = None, mod
     )
 
 
-def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None, now_ts: float | None = None) -> float | None:
-    now_dt = datetime.fromtimestamp(now_ts or time.time(), tz=TZ)
+def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None) -> float:
+    now_dt = datetime.now(TZ)
     if kind == "cron":
+        if schedule_expr is None:
+            raise ValueError("kind cron needs schedule_expr")
+        if len(schedule_expr.split()) != 5:
+            raise ValueError(f"cron expression must have exactly 5 fields, got {schedule_expr!r}")
         return croniter(schedule_expr, now_dt).get_next(datetime).timestamp()
     if kind == "interval":
+        if schedule_expr is None:
+            raise ValueError("kind interval needs schedule_expr (minutes)")
         minutes = int(schedule_expr)
         if minutes < 1:
             raise ValueError(f"interval must be at least 1 minute, got {schedule_expr!r}")
         return (now_dt + timedelta(minutes=minutes)).timestamp()
     if kind == "once":
+        if run_at is None:
+            raise ValueError("kind once needs run_at")
         dt = datetime.fromisoformat(run_at)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=TZ)
@@ -255,37 +258,62 @@ def add_cron_job(
     kind: str,
     prompt: str,
     deliver_chat_id: str,
-    schedule_expr: str | None = None,
-    run_at: str | None = None,
-    job_id: str | None = None,
-    enabled: bool = True,
+    schedule_expr: str | None,
+    run_at: str | None,
+    model: str | None,
 ) -> dict:
     if DELIVER_TARGET.fullmatch(deliver_chat_id) is None:
         raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {deliver_chat_id!r}")
-    jid = job_id or uuid.uuid4().hex[:12]
-    next_ts = compute_next_run(kind, schedule_expr, run_at) if enabled else None
+    jid = uuid.uuid4().hex[:12]
     _conn.execute(
-        "INSERT OR REPLACE INTO cron_jobs (id, name, enabled, kind, schedule_expr, run_at, prompt, deliver_chat_id, next_run_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (jid, name, 1 if enabled else 0, kind, schedule_expr, run_at, prompt, str(deliver_chat_id), next_ts),
+        "INSERT INTO cron_jobs (id, name, enabled, kind, schedule_expr, run_at, prompt, deliver_chat_id, next_run_at, model) "
+        "VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+        (jid, name, kind, schedule_expr, run_at, prompt, deliver_chat_id, compute_next_run(kind, schedule_expr, run_at), model),
     )
     return dict(_conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (jid,)).fetchone())
 
 
-def update_cron_job(job_id: str, **fields) -> dict | None:
+def update_cron_job(
+    job_id: str,
+    *,
+    name: str | None = None,
+    enabled: bool | None = None,
+    kind: str | None = None,
+    schedule_expr: str | None = None,
+    run_at: str | None = None,
+    prompt: str | None = None,
+    deliver_chat_id: str | None = None,
+    model: str | None = None,
+) -> dict | None:
+    """A None argument leaves that column unchanged. Returns None when there is no such job."""
     row = _conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
         return None
     cur = dict(row)
-    for k in ("name", "enabled", "kind", "schedule_expr", "run_at", "prompt", "deliver_chat_id"):
-        if k in fields and fields[k] is not None:
-            cur[k] = 1 if (k == "enabled" and fields[k]) else (0 if k == "enabled" else fields[k])
+    before = (cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"])
+    given = {
+        "name": name,
+        "kind": kind,
+        "schedule_expr": schedule_expr,
+        "run_at": run_at,
+        "prompt": prompt,
+        "deliver_chat_id": deliver_chat_id,
+        "model": model,
+    }
+    cur.update({k: v for k, v in given.items() if v is not None})
     if DELIVER_TARGET.fullmatch(cur["deliver_chat_id"]) is None:
         raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {cur['deliver_chat_id']!r}")
-    cur["next_run_at"] = compute_next_run(cur["kind"], cur["schedule_expr"], cur["run_at"]) if cur["enabled"] else None
+    if enabled is not None:
+        cur["enabled"] = int(enabled)
+    elif cur["kind"] == "once" and cur["run_at"] != before[3]:
+        # A one-shot that already ran is disabled: giving it a new time arms it again.
+        cur["enabled"] = 1
+    # An edit that leaves the schedule alone keeps next_run_at, so renaming an interval job does not restart its interval.
+    if (cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"]) != before:
+        cur["next_run_at"] = compute_next_run(cur["kind"], cur["schedule_expr"], cur["run_at"]) if cur["enabled"] else None
     _conn.execute(
-        "UPDATE cron_jobs SET name=?, enabled=?, kind=?, schedule_expr=?, run_at=?, prompt=?, deliver_chat_id=?, next_run_at=? WHERE id=?",
-        (cur["name"], cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"], cur["prompt"], str(cur["deliver_chat_id"]), cur["next_run_at"], job_id),
+        "UPDATE cron_jobs SET name=?, enabled=?, kind=?, schedule_expr=?, run_at=?, prompt=?, deliver_chat_id=?, next_run_at=?, model=? WHERE id=?",
+        (cur["name"], cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"], cur["prompt"], cur["deliver_chat_id"], cur["next_run_at"], cur["model"], job_id),
     )
     return dict(_conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
@@ -295,31 +323,40 @@ def delete_cron_job(job_id: str) -> bool:
     return cur.rowcount > 0
 
 
-def due_cron_jobs(now_ts: float | None = None) -> list[dict]:
-    now = now_ts or time.time()
+def due_cron_jobs() -> list[dict]:
     rows = _conn.execute(
         "SELECT * FROM cron_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC",
-        (now,),
+        (time.time(),),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def mark_cron_ran(job: dict, status: str) -> None:
+    """job is the row as it was when the job became due. "running" marks the start, any other status the end."""
     now = time.time()
     if status == "running":
         # A job stays due while it runs, so a restart in the middle of the run fires it again.
-        _conn.execute(
-            "UPDATE cron_jobs SET last_run_at = ?, last_status = ? WHERE id = ?",
-            (now, status, job["id"]),
-        )
-    elif job["kind"] == "once":
-        _conn.execute(
-            "UPDATE cron_jobs SET enabled = 0, last_run_at = ?, last_status = ?, next_run_at = NULL WHERE id = ?",
-            (now, status, job["id"]),
-        )
-    else:
-        nxt = compute_next_run(job["kind"], job["schedule_expr"], job["run_at"], now)
+        _conn.execute("UPDATE cron_jobs SET last_run_at = ?, last_status = ? WHERE id = ?", (now, status, job["id"]))
+        return
+    row = _conn.execute("SELECT enabled, kind, schedule_expr, run_at FROM cron_jobs WHERE id = ?", (job["id"],)).fetchone()
+    if row is None:
+        # The job deleted itself (or was deleted from another chat) during the run.
+        return
+    if tuple(row) != (job["enabled"], job["kind"], job["schedule_expr"], job["run_at"]):
+        # Edited during the run: that edit already set enabled and next_run_at, and they are not overwritten.
+        _conn.execute("UPDATE cron_jobs SET last_run_at = ?, last_status = ? WHERE id = ?", (now, status, job["id"]))
+        return
+    if job["kind"] != "once":
         _conn.execute(
             "UPDATE cron_jobs SET last_run_at = ?, last_status = ?, next_run_at = ? WHERE id = ?",
-            (now, status, nxt, job["id"]),
+            (now, status, compute_next_run(job["kind"], job["schedule_expr"], job["run_at"]), job["id"]),
         )
+        return
+    if status == "ok":
+        _conn.execute("DELETE FROM cron_jobs WHERE id = ?", (job["id"],))
+        return
+    # A one-shot that failed stays listed, disabled, with its status.
+    _conn.execute(
+        "UPDATE cron_jobs SET enabled = 0, last_run_at = ?, last_status = ?, next_run_at = NULL WHERE id = ?",
+        (now, status, job["id"]),
+    )

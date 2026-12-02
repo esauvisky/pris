@@ -1,7 +1,7 @@
 import asyncio
 import logging
-import time
-import uuid
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from pris import db
@@ -12,14 +12,31 @@ log = logging.getLogger("pris.runtime")
 
 
 class Run:
+    task: asyncio.Task
+
     def __init__(self, turn: Turn) -> None:
         self.changed = asyncio.Event()
         self.turn = turn
-        self.task: asyncio.Task | None = None
 
     def notify(self) -> None:
         self.changed.set()
         self.changed = asyncio.Event()
+
+
+@dataclass(frozen=True)
+class Started:
+    conversation_id: str
+    after: int  # events with seq > after belong to this message
+    steered: bool  # True: injected into the turn already running in this conversation
+    out_before: dict[str, int]  # out/ file name -> st_mtime_ns when the message was accepted
+
+
+@dataclass(frozen=True)
+class TurnOutput:
+    text: str  # result text of the last result that was neither interrupted nor an error; "" if none
+    files: list[Path]  # out/ files absent from out_before or with a changed mtime, oldest first
+    error: str | None  # failure message; None = the turn did not fail
+    interrupted: bool  # the last result seen was ended by a stop or by shutdown
 
 
 RUNS: dict[str, Run] = {}
@@ -32,6 +49,20 @@ def ensure_conv_dirs(conversation_id: str) -> Path:
     return conv
 
 
+def is_running(conversation_id: str) -> bool:
+    """A turn is running until its last result is stored or it fails. The CLI is still closing for a moment after that."""
+    run = RUNS.get(conversation_id)
+    return run is not None and not run.turn.finished and run.turn.failed is None
+
+
+async def stop_turn(conversation_id: str) -> bool:
+    """Interrupts the running turn. False when there is none."""
+    if not is_running(conversation_id):
+        return False
+    await RUNS[conversation_id].turn.stop()
+    return True
+
+
 def _log_failure(task: asyncio.Task) -> None:
     if task.cancelled():
         return
@@ -40,64 +71,71 @@ def _log_failure(task: asyncio.Task) -> None:
         log.error("Turn crashed", exc_info=exc)
 
 
+def _store_failure(conversation_id: str, run: Run, message: str) -> None:
+    # Messages steered into the turn that it never took are part of the history too.
+    for _, _, user_event in run.turn.pending:
+        db.append_event(conversation_id, user_event)
+    db.append_event(conversation_id, {"type": "error", "message": message})
+
+
 async def _drive(conversation_id: str, run: Run) -> None:
     try:
         async for event in run.turn.events():
             db.append_event(conversation_id, event)
             run.notify()
     except asyncio.CancelledError:
-        db.append_event(conversation_id, {"type": "error", "message": "interrupted by shutdown"})
+        # Cancelled while the CLI closes after the last result: that turn is complete and has no failure.
+        if not run.turn.finished:
+            _store_failure(conversation_id, run, "interrupted by shutdown")
         raise
     except Exception as e:
-        db.append_event(conversation_id, {"type": "error", "message": f"{type(e).__name__}: {e}"})
+        _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")
         raise
     finally:
-        RUNS.pop(conversation_id, None)
+        # Followers run only after this task ends, so they see the entry gone either way. Notifying first
+        # wakes them even when the delete raises, which it does if two runs were registered under one id.
         run.notify()
+        del RUNS[conversation_id]
 
 
 async def start_or_steer(
     cfg: Config,
-    conversation_id: str | None,
+    conversation_id: str,
+    *,
     source: str,
     user_name: str,
     prompt: str,
     images: list[dict],
     user_event: dict,
-    model: str | None = None,
-    chat_id: str | None = None,
-    thread_id: str | None = None,
-    enable_browser: bool = True,
-) -> tuple[str, int, Run, bool]:
-    """Starts a new turn or steers a running one. Returns (conversation_id, after_seq, run, steered)."""
-    chosen_model = model or cfg.default_model
-    is_new = conversation_id is None
-    if is_new:
-        conversation_id = str(uuid.uuid4())
+    model: str,
+) -> Started:
+    """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
+    id; a conversation that has no row yet is created here."""
+    if db.get_conversation(conversation_id) is None:
         db.create_conversation(
             conversation_id,
             source=source,
             user_id=user_name,
-            title=prompt[:120],
-            model=chosen_model,
-            chat_id=chat_id,
-            thread_id=thread_id,
+            title=user_event["text"][:120],
+            model=model,
         )
     else:
-        db.touch_conversation(conversation_id, model=chosen_model)
+        db.touch_conversation(conversation_id, model)
 
-    run = RUNS.get(conversation_id)
-    if run is not None and run.turn.finished:
-        if run.task is not None:
-            await asyncio.wait({run.task})
-        run = None
+    # A finished or failing turn keeps its entry while the CLI closes. RUNS is read again after each wait,
+    # and nothing below awaits before the new run is registered, so of two messages waiting here the second
+    # steers the turn the first one started.
+    while (run := RUNS.get(conversation_id)) is not None and (run.turn.finished or run.turn.failed is not None):
+        await asyncio.wait({run.task})
 
     conv_dir = ensure_conv_dirs(conversation_id)
+    out_before = {p.name: p.stat().st_mtime_ns for p in (conv_dir / "out").iterdir() if p.is_file()}
     after = db.event_count(conversation_id)
 
     if run is not None:
+        # The user event is stored when the agent takes the message.
         await run.turn.steer(prompt, images, user_event)
-        return conversation_id, after, run, True
+        return Started(conversation_id, after, True, out_before)
 
     db.append_event(conversation_id, user_event)
     turn = Turn(
@@ -105,50 +143,73 @@ async def start_or_steer(
         conversation_id=conversation_id,
         user_name=user_name,
         channel=source,
-        model=chosen_model,
+        model=model,
         prompt=prompt,
         images=images,
         conversation=conv_dir,
-        resume=not is_new,
-        enable_browser=enable_browser,
     )
     run = RUNS[conversation_id] = Run(turn)
     run.task = asyncio.create_task(_drive(conversation_id, run))
     run.task.add_done_callback(_log_failure)
-    return conversation_id, after, run, False
+    return Started(conversation_id, after, False, out_before)
 
 
-async def collect_turn_output(conversation_id: str, after: int) -> tuple[str, list[Path], str | None]:
-    """Wait for the running turn to finish. Returns its final answer (the SDK's result text, without the
-    narration between tool calls), the files it added to out/, and the error if it failed."""
-    out_dir = CONVERSATIONS_DIR / conversation_id / "out"
-    before_files = {p.name for p in out_dir.iterdir() if p.is_file()} if out_dir.is_dir() else set()
-    final_text = ""
-    error: str | None = None
+async def follow(conversation_id: str, after: int, heartbeat: float | None = None) -> AsyncIterator[dict]:
+    """Yields the stored events with seq > after as they arrive and ends after the last one of the running
+    turn. With a heartbeat, yields {"type": "ping"} after that many seconds without an event."""
     seen = after
-
     while True:
+        # Sampled before the read: an event stored after the read sets this signal, so it is not missed.
+        # Keep waiting while a failing turn is still disconnecting so _drive's pending/error events are seen.
         run = RUNS.get(conversation_id)
-        changed = None if run is None else run.changed
-        for ev in db.conversation_events(conversation_id, seen):
+        running = run is not None and not run.turn.finished
+        changed = run.changed if running else None
+        for event in db.conversation_events(conversation_id, seen):
             seen += 1
-            if ev["type"] == "error":
-                error = ev["message"]
-            elif ev["type"] == "result" and ev["interrupted"]:
-                # A stop or steer ends the turn with an error_during_execution result; that is not a failure.
-                continue
-            elif ev["type"] == "result" and ev["is_error"]:
-                # A failed API call has no errors list; its message is the result text.
-                error = "; ".join(str(x) for x in ev["errors"]) if ev["errors"] else ev["result"]
-            elif ev["type"] == "result":
-                final_text = ev["result"]
-        if changed is None:
-            break
-        await changed.wait()
+            yield event
+        if not running:
+            return
+        try:
+            await asyncio.wait_for(changed.wait(), heartbeat)
+        except TimeoutError:
+            yield {"type": "ping"}
 
-    new_files = sorted(
-        (p for p in out_dir.iterdir() if p.is_file() and p.name not in before_files),
-        key=lambda p: p.stat().st_mtime,
-    ) if out_dir.is_dir() else []
 
-    return final_text, new_files, error
+async def collect_turn_output(started: Started, on_event: Callable[[dict], None] | None = None) -> TurnOutput:
+    """Waits for the turn that took the message to end. on_event sees every event as it arrives; it is
+    optional because only Telegram shows live progress."""
+    text = ""
+    error: str | None = None
+    interrupted = False
+    async for event in follow(started.conversation_id, started.after):
+        if on_event is not None:
+            on_event(event)
+        if event["type"] == "error":
+            error = event["message"]
+        if event["type"] != "result":
+            continue
+        interrupted = event["interrupted"]
+        if interrupted:
+            # A stop or a steer ends the query with an error_during_execution result; that is not a failure.
+            continue
+        if not event["is_error"]:
+            # ResultMessage.result is optional in the SDK (str | None).
+            text = "" if event["result"] is None else event["result"]
+            error = None
+        else:
+            text = ""
+            # ResultMessage.errors (list[str] | None) and .result (str | None) are both optional in the SDK.
+            if event["errors"]:
+                error = "; ".join(event["errors"])
+            elif event["result"]:
+                error = event["result"]
+            else:
+                error = event["subtype"]
+
+    before = started.out_before.items()
+    out_dir = CONVERSATIONS_DIR / started.conversation_id / "out"
+    files = sorted(
+        (p for p in out_dir.iterdir() if p.is_file() and (p.name, p.stat().st_mtime_ns) not in before),
+        key=lambda p: p.stat().st_mtime_ns,
+    )
+    return TurnOutput(text, files, error, interrupted)

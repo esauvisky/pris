@@ -1,10 +1,11 @@
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
-PRIS_ROOT = Path(os.environ.get("PRIS_ROOT", "/root/pris"))
-CONFIG_PATH = Path(os.environ.get("PRIS_CONFIG", str(PRIS_ROOT / "config.json")))
+PRIS_ROOT = Path(os.environ["PRIS_ROOT"])
+CONFIG_PATH = PRIS_ROOT / "config.json"
 BRAIN_DIR = PRIS_ROOT / "brain"
 SKILLS_DIR = BRAIN_DIR / "skills"
 MEMORY_DIR = BRAIN_DIR / "memory"
@@ -60,6 +61,22 @@ class Config:
     @property
     def telegram_home_channel(self) -> str:
         return str(self.raw["telegram"]["home_channel"])
+
+    def resolve_telegram_target(self, target: str) -> tuple[int, int | None]:
+        """(chat_id, topic_id) for "<chat_id>", "<chat_id>:<topic_id>" or the name of an allowed user.
+        Only chats in telegram.allowed_users and the chat of telegram.home_channel can be targeted."""
+        target = target.strip()
+        allowed = self.telegram_allowed_users
+        numeric = re.fullmatch(r"(-?\d+)(?::(\d+))?", target)
+        if numeric is None:
+            ids = [uid for uid, name in allowed.items() if name.casefold() == target.casefold()]
+            if len(ids) != 1:
+                raise ValueError(f"Telegram target {target!r} matches {len(ids)} names in telegram.allowed_users")
+            return int(ids[0]), None
+        chat_id, topic_id = numeric.groups()
+        if chat_id not in allowed and chat_id != self.telegram_home_channel.partition(":")[0]:
+            raise ValueError(f"Telegram chat {chat_id} is neither in telegram.allowed_users nor telegram.home_channel")
+        return int(chat_id), None if topic_id is None else int(topic_id)
 
     @property
     def dashboard_host(self) -> str:
@@ -154,9 +171,12 @@ class Config:
             "ANTHROPIC_BASE_URL": self.cpa_base_url,
             "ANTHROPIC_API_KEY": self.cpa_api_key,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            # A turn ends at its result and the CLI is closed there, which kills whatever it left in the
+            # background. Without this the CLI starts the worker subagent in the background by default: the
+            # turn then ends with "the worker is still running" and its findings never arrive.
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
             "CLAUDE_CONFIG_DIR": str(CLAUDE_CONFIG_DIR),
             "PRIS_ROOT": str(PRIS_ROOT),
-            "PRIS_CONFIG": str(CONFIG_PATH),
             "PRIS_BRAIN": str(BRAIN_DIR),
             "PRIS_WORKSPACE": str(WORKSPACE_DIR),
             "HASS_URL": self.ha_url,
@@ -164,8 +184,6 @@ class Config:
             "TRALHA_URL": self.tralha_url,
             "TRALHA_API_TOKEN": self.tralha_api_token,
             "GROQ_API_KEY": self.groq_api_key,
-            "ELEVENLABS_API_KEY": self.elevenlabs_api_key,
-            "GROK_API_KEY": self.raw["xai"]["api_key"],
             "TZ": "America/Sao_Paulo",
         }
 
@@ -176,8 +194,7 @@ def load_config() -> Config:
 
 def load_prompt(name: str, /, **values: str) -> str:
     """The text of brain/prompts/<name>.md, read on every call so an edit applies to the next turn.
-    Each {{key}} marker in the file is replaced by the value passed for that key."""
+    Each {{key}} marker in the file is replaced by the value passed for that key, in one pass over the
+    file text: a value is never scanned for markers. A marker without a value raises KeyError."""
     text = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8").strip()
-    for key, value in values.items():
-        text = text.replace("{{" + key + "}}", value)
-    return text
+    return re.sub(r"\{\{(\w+)\}\}", lambda marker: values[marker.group(1)], text)

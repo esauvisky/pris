@@ -456,6 +456,7 @@ const MAX_IMAGES = 5;
 const MAX_FILES = 10;
 // What the browser can redraw and the model can see; any other file goes to the agent as a file.
 const RASTER = /^image\/(png|jpeg|webp|gif)$/;
+const BROWSER_TOOL = "mcp__chrome-devtools__";
 
 function markdown(text) {
   const html = DOMPurify.sanitize(marked.parse(text));
@@ -485,7 +486,7 @@ function markdown(text) {
     a.append(img);
   }
   // Relative links name files the agent wrote for this conversation; HTML ones (interactive charts)
-  // are also shown inline, in a frame with scripts but no access to the Pris's origin.
+  // are also shown inline, in a frame with scripts but no access to this page's origin.
   for (const a of holder.querySelectorAll("a[href]")) {
     const href = a.getAttribute("href");
     if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) continue;
@@ -497,15 +498,17 @@ function markdown(text) {
     frame.title = a.textContent;
     frame.loading = "lazy";
     frame.setAttribute("sandbox", "allow-scripts allow-popups");
-    (a.closest("p, li") || a).after(frame);
+    // An <a> may sit directly under a block element rather than inside <p> or <li>.
+    const host = a.closest("p, li");
+    (host !== null ? host : a).after(frame);
   }
   return holder.innerHTML;
 }
 
-// kind is "uploads" (staff images) or "out" (files the agent made for its answer).
+// kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
 function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
 
-// Markdown markup out, identifiers (root_solution, *.png) intact.
+// Markdown markup out, identifiers (snake_case, *.png) intact.
 function plain(text) {
   return text
     .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
@@ -524,28 +527,30 @@ function clock(ms) {
 // Plain-words label for one step. Bash's description is optional in the tool's schema.
 function label(ev) {
   const i = ev.input;
-  const gateway = ev.name.match(/^mcp__(?!dozzle__)(\w+?)__(list_sources|describe|sql|search)$/);
-  if (gateway) {
-    const [, host, tool] = gateway;
-    if (tool === "list_sources") return `Listando bases do ${host}`;
-    if (tool === "describe") return `Olhando ${i.table ? `tabela ${i.table}` : (i.database ? `base ${i.database}` : i.source)} no ${host}`;
-    return `${tool === "sql" ? "Consultando" : "Buscando"} ${i.source} no ${host}`;
-  }
+  const base = (path) => path.split("/").pop();
+  if (ev.name.startsWith(BROWSER_TOOL)) return `Navegador: ${ev.name.slice(BROWSER_TOOL.length).replaceAll("_", " ")}`;
   switch (ev.name) {
     case "Bash": return i.description ? i.description : i.command.split("\n")[0];
-    case "Agent": return `Soltando um investigador: ${i.description}`;
-    case "Read": return `Lendo ${i.file_path.split("/").pop()}`;
-    case "Write": return `Escrevendo ${i.file_path.split("/").pop()}`;
-    case "Edit": return `Editando ${i.file_path.split("/").pop()}`;
-    case "Grep": return i.path ? `Buscando em ${i.path.split("/").pop()}` : "Buscando no workspace"; // path is optional
-    case "WebSearch": return `Busca na web: ${i.query}`;
-    case "WebFetch": return `Abrindo ${new URL(i.url).hostname}`;
-    case "mcp__dozzle__list_hosts": return "Listando servidores";
-    case "mcp__dozzle__list_containers": return "Listando containers";
-    case "mcp__dozzle__get_container_logs": return "Lendo logs do container";
-    case "mcp__dozzle__search_container_logs": return `Buscando “${i.query}” nos logs`;
-    case "mcp__dozzle__get_container_stats": return "Checando CPU e memória do container";
-    case "Glob": return "Varrendo o workspace";
+    case "Agent": return `Subagente: ${i.description}`;
+    case "Skill": return `Usando a skill ${i.skill}`;
+    case "Read": return `Lendo ${base(i.file_path)}`;
+    case "Write": return `Escrevendo ${base(i.file_path)}`;
+    case "Edit": return `Editando ${base(i.file_path)}`;
+    case "Grep": return `Procurando “${i.pattern}”`;
+    case "Glob": return `Listando ${i.pattern}`;
+    case "WebSearch": return `Pesquisando na web: ${i.query}`;
+    case "WebFetch": return `Lendo ${new URL(i.url).hostname}`;
+    case "mcp__pris__ha_list_entities": return "Listando entidades do Home Assistant";
+    case "mcp__pris__ha_get_state": return `Consultando ${i.entity_id}`;
+    case "mcp__pris__ha_call_service": return `Home Assistant: ${i.domain}.${i.service}`;
+    case "mcp__pris__ha_list_services": return "Listando serviços do Home Assistant";
+    case "mcp__pris__session_search": return `Procurando nas conversas: ${i.query}`;
+    case "mcp__pris__cron_list": return "Listando os agendamentos";
+    case "mcp__pris__cron_add": return `Agendando: ${i.name}`;
+    case "mcp__pris__cron_update": return "Alterando um agendamento";
+    case "mcp__pris__cron_delete": return "Removendo um agendamento";
+    case "mcp__pris__send_telegram": return `Enviando no Telegram para ${i.target}`;
+    case "mcp__pris__speak_tts": return "Gerando áudio";
     default: return ev.name;
   }
 }
@@ -591,7 +596,7 @@ class Turn {
     t.classList.add("swap");
   }
 
-  // ev is the turn's user event. Events stored before file uploads existed have no files.
+  // ev is a user event: the turn's own, shown with what was attached to it.
   attachments(ev) {
     this.asked = true;
     const box = this.$(".shots");
@@ -603,7 +608,7 @@ class Turn {
       a.append(img);
       box.append(a);
     }
-    for (const file of "files" in ev ? ev.files : []) {
+    for (const file of ev.files) {
       const a = document.createElement("a");
       a.className = "file-chip";
       a.href = fileUrl("uploads", file.stored); a.target = "_blank"; a.rel = "noopener";
@@ -642,9 +647,23 @@ class Turn {
     this.pendingText = null;
   }
 
+  // One event that cannot be drawn becomes a note in its turn; the rest of the conversation still renders.
+  render(ev) {
+    try {
+      this.event(ev);
+    } catch (err) {
+      console.error(err, ev);
+      this.addNote("Erro ao exibir", `${ev.type}: ${err.message}`);
+      this.$(".steps").lastElementChild.classList.add("failed");
+    }
+  }
+
   event(ev) {
-    const who = ev.agent ? "Investigador" : null;
+    const who = ev.agent ? "Subagente" : null;
     switch (ev.type) {
+      case "user":
+        this.attachments(ev);
+        return;
       case "thinking": {
         // Summaries can be empty (the model thought but left nothing to summarise).
         const text = plain(ev.text);
@@ -665,7 +684,7 @@ class Turn {
         return;
       }
       case "text":
-        if (ev.agent) { this.addNote(who, ev.text); this.status(`${who}: ${ev.text.split("\n")[0]}`); return; }
+        if (ev.agent) { this.addNote(who, ev.text); this.status(`Subagente: ${ev.text.split("\n")[0]}`); return; }
         this.flushText();
         this.pendingText = ev.text;
         this.status(ev.text.split("\n")[0]);
@@ -675,13 +694,19 @@ class Turn {
         return;
       case "tool_use": {
         if (!ev.agent) this.flushText();
-        const what = label(ev);
-        const d = this.addStep(who, what, false);
-        const pre = document.createElement("pre");
-        pre.textContent = ev.name === "Bash" ? ev.input.command : JSON.stringify(ev.input, null, 2);
-        d.append(pre);
+        // Listed under the tool's name first: a label that cannot be built still leaves the call, its input, and later its result in the list.
+        const d = this.addStep(who, ev.name, false);
         this.steps.set(ev.id, d);
-        this.status(ev.agent ? `${who}: ${what}` : what);
+        this.status(ev.agent ? `Subagente: ${ev.name}` : ev.name);
+        const pre = document.createElement("pre");
+        // Bash shows the raw command string when present; malformed or non-Bash inputs fall back to JSON.
+        pre.textContent = ev.name === "Bash" && ev.input !== null && typeof ev.input === "object" && typeof ev.input.command === "string"
+          ? ev.input.command
+          : JSON.stringify(ev.input, null, 2);
+        d.append(pre);
+        const what = label(ev);
+        d.querySelector(".what").textContent = what;
+        this.status(ev.agent ? `Subagente: ${what}` : what);
         return;
       }
       case "tool_result": {
@@ -696,12 +721,13 @@ class Turn {
       }
       case "result":
         this.finish(ev.duration_ms);
-        if (ev.interrupted) this.fail("Parei aqui", "");
-        else if (ev.is_error) this.fail(`A Pris parou (${ev.subtype})`, ev.errors && ev.errors.length ? ev.errors.join("\n") : ev.result);
+        if (ev.interrupted) this.fail("Interrompido aqui", "");
+        // ResultMessage.errors is optional (null when the error detail is in ev.result instead).
+        else if (ev.is_error) this.fail(`A Pris parou (${ev.subtype})`, ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result);
         return;
       case "error":
-        this.finish(Date.now() - this.started);
-        this.fail("A Pris quebrou", ev.message);
+        this.finish(this.elapsed());
+        this.fail("Deu erro", ev.message);
         return;
       case "other":
         this.addNote(who, `(${ev.kind})`);
@@ -709,6 +735,18 @@ class Turn {
       default:
         throw new Error(`unknown event type ${ev.type}`);
     }
+  }
+
+  // For a turn that ended without a result event: a live one is timed by the page, a replayed one has no known duration.
+  elapsed() {
+    return this.live ? Date.now() - this.started : 0;
+  }
+
+  // The next message, or the end of the conversation, came before this turn had a result.
+  abandon() {
+    if (this.done) return;
+    this.finish(this.elapsed());
+    this.fail("Esta resposta não terminou", "");
   }
 
   finish(ms) {
@@ -724,7 +762,7 @@ class Turn {
       this.pendingText = null;
     }
     const n = this.$(".steps").children.length;
-    this.$(".steps-toggle").textContent = `Ver passos (${n})`;
+    this.$(".steps-toggle").textContent = `Mostrar etapas (${n})`;
     this.$(".stats").textContent = clock(ms);
     this.$(".when").textContent = clock(ms);
     this.$(".turn-foot").hidden = n === 0;
@@ -744,7 +782,7 @@ class Turn {
     const b = this.$(".steps-toggle");
     list.hidden = !list.hidden;
     b.setAttribute("aria-expanded", String(!list.hidden));
-    b.textContent = `${list.hidden ? "Ver" : "Ocultar"} passos (${list.children.length})`;
+    b.textContent = `${list.hidden ? "Mostrar" : "Ocultar"} etapas (${list.children.length})`;
   }
 }
 
@@ -798,7 +836,8 @@ function detach() {
 }
 
 // Feeds an SSE response into the running turn until the response ends or its connection drops. A user
-// event after the turn's own is a message that steered it: it opens the next turn.
+// event after the turn's own is a message that steered it: it opens the next turn. A ping only keeps
+// the connection open.
 async function follow(r, mine) {
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
@@ -806,8 +845,10 @@ async function follow(r, mine) {
     let chunk;
     try {
       chunk = await reader.read();
-    } catch {
-      return; // the connection dropped (a phone switching apps, a detach): the caller decides what follows
+    } catch (err) {
+      // AbortError is an expected detach(); any other error is a dropped stream that watch() will recover by reloading.
+      if (err.name !== "AbortError") console.warn("SSE stream read failed:", err);
+      return;
     }
     if (chunk.done) return;
     buffer += chunk.value;
@@ -815,17 +856,15 @@ async function follow(r, mine) {
     while ((i = buffer.indexOf("\n\n")) >= 0) {
       const ev = JSON.parse(buffer.slice(0, i).replace(/^data: /, ""));
       buffer = buffer.slice(i + 2);
+      if (ev.type === "ping") continue;
       if (ev.type === "conversation") { setConversation(ev.id); stopBtn.hidden = false; continue; }
-      if (ev.type === "user") {
-        if (mine.turn.asked) {
-          collapseAll();
-          mine.turn = new Turn(ev.text, ev.at * 1000);
-          mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
-        }
-        mine.turn.attachments(ev);
-        continue;
+      if (ev.type === "user" && mine.turn.asked) {
+        mine.turn.abandon();
+        collapseAll();
+        mine.turn = new Turn(ev.text, ev.at * 1000);
+        mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
       }
-      mine.turn.event(ev);
+      mine.turn.render(ev);
     }
   }
 }
@@ -851,17 +890,18 @@ async function watch(r, turn, controller) {
   if (turn.done) { setBusy(false); input.focus(); return; }
   if (current === null) {
     turn.finish(Date.now() - turn.started);
-    turn.fail("A conexão caiu antes de eu começar", "Manda de novo.");
+    turn.fail("A conexão caiu antes de a Pris começar", "Envie de novo.");
     setBusy(false);
     return;
   }
   turn.status("Reconectando");
+  stopBtn.hidden = true;
   await visible();
   try {
     await openConversation(current);
   } catch (err) {
     turn.finish(Date.now() - turn.started);
-    turn.fail("Não consegui reconectar", `${err}\nAbre essa pergunta no histórico pra ver até onde eu cheguei.`);
+    turn.fail("Não foi possível reconectar", `${err}\nAbra esta conversa pelo histórico para ver onde ela parou.`);
     setBusy(false);
     throw err;
   }
@@ -884,66 +924,82 @@ async function ask(question, images, files) {
     });
   } catch (err) {
     turn.finish(Date.now() - turn.started);
-    turn.fail("Não alcancei a Pris", String(err));
+    turn.fail("Não foi possível falar com a Pris", String(err));
     setBusy(false);
     throw err;
   }
   if (!r.ok) {
     turn.finish(Date.now() - turn.started);
-    turn.fail(`A Pris recusou a pergunta (HTTP ${r.status})`, await r.text());
+    turn.fail(`A Pris recusou a mensagem (HTTP ${r.status})`, await r.text());
     setBusy(false);
     return;
   }
   await watch(r, turn, controller);
 }
 
-// The running turn's stream shows the message as its own turn once the agent takes it.
+// The running turn's stream shows the message as its own turn once the agent takes it. The answer to a
+// steer is the conversation frame alone. Anything after that frame means the turn had already ended when
+// the message arrived and the server started a new one: it is loaded like any running conversation.
 async function steer(question, images, files) {
   const turn = stream.turn;
-  turn.status("Trocando pra sua mensagem nova");
+  turn.status("Passando para a nova mensagem");
+  const controller = new AbortController();
   const r = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ conversation_id: current, message: question, images, files }),
+    signal: controller.signal,
   });
   if (!r.ok) {
     turn.fail(`A Pris recusou a mensagem (HTTP ${r.status})`, await r.text());
     return;
   }
-  await r.text();
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let received = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) return;
+    received += chunk.value;
+    const end = received.indexOf("\n\n");
+    if (end >= 0 && end + 2 < received.length) break;
+  }
+  controller.abort();
+  // Detach the finished stream before reloading so its watch() does not also trigger openConversation.
+  detach();
+  await openConversation(current);
 }
 
 async function stopTurn() {
+  if (stream === null) return; // stream already closed while reconnecting
   stream.turn.status("Parando");
   const r = await fetch(`/api/conversations/${current}/stop`, { method: "POST" });
+  if (r.status === 409) return; // the turn ended by itself before the stop arrived, and its stream has said so
   if (!r.ok) throw new Error(`stop: HTTP ${r.status} ${await r.text()}`);
 }
 
 async function openConversation(id) {
   const r = await fetch(`/api/conversations/${id}`);
   if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
-  const { events, running, mine } = await r.json();
+  const { events, running } = await r.json();
   detach();
   setConversation(id);
-  body.classList.toggle("readonly", !mine);
   thread.replaceChildren();
   const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
   let turn = null;
   events.forEach((ev, n) => {
     if (ev.type === "user") {
-      if (turn && !turn.done) { turn.finish(0); turn.fail("Essa resposta não terminou", ""); }
+      if (turn) turn.abandon();
       turn = new Turn(ev.text, running && n === lastQuestion ? ev.at * 1000 : null);
-      turn.attachments(ev);
-      return;
     }
-    turn.event(ev);
+    turn.render(ev);
   });
   for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
   closeDrawer();
   transition(() => setEmpty(false));
-  thread.lastElementChild.scrollIntoView({ block: "start" });
-  if (!running) {
-    if (turn && !turn.done) { turn.finish(0); turn.fail("Essa resposta não terminou", ""); }
+  // A conversation row may exist with zero stored events (for instance if a process died before writing the first event).
+  if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
+  if (!running || turn === null) {
+    if (turn !== null) turn.abandon();
     setBusy(false);
     return;
   }
@@ -958,7 +1014,6 @@ async function openConversation(id) {
 function reset() {
   detach();
   setConversation(null);
-  body.classList.remove("readonly");
   setBusy(false);
   thread.replaceChildren();
   closeDrawer();
@@ -1019,7 +1074,7 @@ function renderTray(overflow) {
     let shown;
     if (a.kind === "image") {
       shown = document.createElement("img");
-      shown.src = a.url; shown.alt = `Image ${i + 1}`;
+      shown.src = a.url; shown.alt = `Imagem ${i + 1}`;
     } else {
       shown = document.createElement("span");
       shown.className = "file-chip";
@@ -1027,7 +1082,7 @@ function renderTray(overflow) {
     }
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.setAttribute("aria-label", `Remover ${a.kind === "image" ? `imagem ${i + 1}` : a.name}`);
+    rm.setAttribute("aria-label", `Remover ${a.kind === "image" ? `a imagem ${i + 1}` : a.name}`);
     rm.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
     rm.onclick = () => { attachments.splice(i, 1); renderTray(false); input.focus(); };
     box.append(shown, rm);
@@ -1049,9 +1104,9 @@ function renderTray(overflow) {
 function when(ts) {
   const d = new Date(ts * 1000);
   const days = Math.floor((Date.now() - d) / 86400000);
-  if (days < 1) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (days < 7) return d.toLocaleDateString([], { weekday: "long" });
-  return d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+  if (days < 1) return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  if (days < 7) return d.toLocaleDateString("pt-BR", { weekday: "long" });
+  return d.toLocaleDateString("pt-BR", { day: "numeric", month: "short", year: "numeric" });
 }
 
 async function loadHistory() {
@@ -1062,7 +1117,7 @@ async function loadHistory() {
   if (items.length === 0) {
     const li = document.createElement("li");
     li.className = "history-empty";
-    li.textContent = "Nada ainda. Cada pergunta que você fizer fica aqui.";
+    li.textContent = "Nenhuma conversa ainda.";
     historyList.append(li);
     return;
   }
@@ -1086,7 +1141,9 @@ async function openDrawer() {
   drawer.inert = false;
   historyBtn.setAttribute("aria-expanded", "true");
   await loadHistory();
-  (historyList.querySelector("button") || document.getElementById("drawer-close")).focus();
+  // An empty history list renders no conversation buttons, so focus moves to the close button.
+  const firstItem = historyList.querySelector("button");
+  (firstItem !== null ? firstItem : document.getElementById("drawer-close")).focus();
 }
 
 function closeDrawer() {
@@ -1111,7 +1168,7 @@ form.onsubmit = (e) => {
   const files = attachments.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data }));
   attachments = [];
   renderTray(false);
-  if (busy) steer(q, images, files);
+  if (busy && stream !== null) steer(q, images, files);
   else ask(q, images, files);
 };
 stopBtn.onclick = stopTurn;
@@ -1156,7 +1213,7 @@ shareBtn.onclick = async () => {
   await navigator.clipboard.writeText(`${location.origin}/c/${current}`);
   shareBtn.classList.add("copied");
   shareBtn.setAttribute("aria-label", "Link copiado");
-  setTimeout(() => { shareBtn.classList.remove("copied"); shareBtn.setAttribute("aria-label", "Copiar link desta conversa"); }, 1600);
+  setTimeout(() => { shareBtn.classList.remove("copied"); shareBtn.setAttribute("aria-label", "Copiar o link desta conversa"); }, 1600);
 };
 const mark = document.getElementById("mark");
 mark.onanimationend = () => mark.classList.remove("spin");
