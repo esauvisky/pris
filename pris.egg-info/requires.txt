@@ -1,0 +1,9 @@
+claude-agent-sdk>=0.2.176
+fastapi
+uvicorn[standard]
+aiogram
+httpx
+croniter
+mcp
+python-multipart
+websockify

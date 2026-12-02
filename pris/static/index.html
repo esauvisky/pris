@@ -1,0 +1,1176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pris</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✦</text></svg>">
+<link rel="preload" href="/assets/fonts/titillium-web-latin-300.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/assets/vendor/marked.min.js" defer></script>
+<script src="/assets/vendor/purify.min.js" defer></script>
+<style>
+  @font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url(/assets/fonts/inter-latin-wght-normal.woff2) format("woff2"); }
+  @font-face { font-family: "Inter"; font-weight: 100 900; font-style: italic; font-display: swap; src: url(/assets/fonts/inter-latin-wght-italic.woff2) format("woff2"); }
+  /* Titillium Web stays for the home heading only: the Pokemod website's display voice. */
+  @font-face { font-family: "Titillium Web"; font-weight: 300; font-display: swap; src: url(/assets/fonts/titillium-web-latin-300.woff2) format("woff2"); }
+
+  :root {
+    --band: #eef1f4;
+    --band-deep: #e2e7ec;
+    --card: #ffffff;
+    --ink: #212529;
+    --ink-soft: #3d4248;
+    --muted: #66625c;
+    --line: #dce1e7;
+    --line-soft: #e9edf1;
+    --red: #dc3545;
+    --red-press: #bd032e;
+    --deep: #a33340;
+    --deep-tint: #f8e9eb;
+    --code-bg: #f3f5f8;
+    --placeholder: #78746d;
+    --focus-ring: #ecc1c6;
+    --failure-ink: #7d1f2a;
+    --scrollbar: #c3cad3;
+    --scrim: rgba(23, 30, 41, .22);
+    --sans: "Inter", "Segoe UI", system-ui, sans-serif;
+    --display: "Titillium Web", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --shadow-card: 0 1px 2px rgba(23, 30, 41, .07), 0 2px 6px -1px rgba(23, 30, 41, .07);
+    --shadow-dock: 0 1px 2px rgba(23, 30, 41, .06), 0 10px 28px -14px rgba(23, 30, 41, .22);
+    --shadow-lift: 0 2px 4px rgba(23, 30, 41, .06), 0 18px 40px -16px rgba(23, 30, 41, .28);
+    --ease-out: cubic-bezier(.16, 1, .3, 1);
+    --column: min(60rem, max(50rem, 46vw));
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; font-size: clamp(16px, calc(.35vw + 10.9px), 19px); }
+  body {
+    margin: 0; min-height: 100dvh; background: var(--band); color: var(--ink);
+    font: 400 1rem/1.6 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  }
+  ::selection { background: rgba(220, 53, 69, .18); }
+  * { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
+  textarea, input { caret-color: var(--red); }
+  :focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  img { display: block; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  /* ---------- corners ---------- */
+  .corner {
+    position: fixed; top: max(14px, env(safe-area-inset-top)); z-index: 20;
+    width: 2.625rem; height: 2.625rem; display: grid; place-items: center;
+    border: 0; border-radius: 10px; background: transparent; color: var(--ink-soft);
+    transition: background-color .18s var(--ease-out), color .18s var(--ease-out);
+  }
+  .corner svg { width: 1.3rem; height: 1.3rem; }
+  #history-btn { left: max(14px, env(safe-area-inset-left)); }
+  #new-btn { right: max(14px, env(safe-area-inset-right)); }
+  #share-btn { right: calc(max(14px, env(safe-area-inset-right)) + 2.625rem + 6px); }
+  #share-btn .done, #share-btn.copied .link { display: none; }
+  #share-btn.copied .done { display: block; }
+  body.empty #new-btn { visibility: hidden; }
+
+  /* ---------- layout ---------- */
+  main { width: min(var(--column), 100% - 2.5rem); margin: 0 auto; }
+
+  #intro { text-align: center; padding-top: max(13vh, 72px); }
+  #intro img { width: 52px; height: 52px; margin: 0 auto 1.4rem; cursor: pointer; }
+  /* the website's own logo-spin, played on load and when the mark is clicked */
+  #intro img.spin { animation: logo-spin 2.4s ease-in-out; }
+  @keyframes logo-spin {
+    0% { transform: rotate(0deg); }
+    10% { transform: rotate(-25deg); }
+    20% { transform: rotate(47deg); }
+    30% { transform: rotate(-125deg); }
+    40% { transform: rotate(-25deg); }
+    50% { transform: rotate(25deg); }
+    60% { transform: rotate(165deg); }
+    70% { transform: rotate(42deg); }
+    80% { transform: rotate(180deg); }
+    90% { transform: rotate(-300deg); }
+    100% { transform: rotate(360deg); }
+  }
+  #intro h2 {
+    margin: 0; font-family: var(--display); font-weight: 300; font-size: clamp(2rem, 4.2vw, 2.75rem); line-height: 1.12;
+    letter-spacing: -.012em; color: var(--ink); text-wrap: balance;
+  }
+  #intro p { margin: .7rem auto 0; max-width: 34rem; color: var(--muted); font-size: 1.02rem; font-weight: 300; font-style: italic; text-wrap: balance; }
+  body:not(.empty) #intro, body:not(.empty) #examples { display: none; }
+
+  #thread { display: flex; flex-direction: column; gap: 14px; padding: 76px 0 calc(var(--dock-h, 120px) + 28px); }
+  body.empty #thread { display: none; }
+
+  /* ---------- composer ---------- */
+  #dock { margin-top: 2.2rem; }
+  body:not(.empty) #dock {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; margin: 0;
+    padding: 28px 0 max(18px, env(safe-area-inset-bottom));
+    background: linear-gradient(to bottom, rgba(238, 241, 244, 0), var(--band) 34%);
+  }
+  #composer {
+    view-transition-name: composer;
+    width: min(var(--column), 100% - 2.5rem); margin: 0 auto;
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 6px;
+    background: var(--card); border-radius: 14px;
+    padding: 12px; box-shadow: var(--shadow-dock);
+    transition: box-shadow .25s var(--ease-out);
+  }
+  #composer:focus-within { box-shadow: var(--shadow-lift), 0 0 0 1px var(--focus-ring), 0 0 0 5px rgba(220, 53, 69, .07); }
+  #composer.dropping { box-shadow: var(--shadow-lift), 0 0 0 1px var(--deep), 0 0 0 5px var(--deep-tint); }
+  #tray { flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 0 2px 4px; }
+  .attached { position: relative; }
+  .attached img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; box-shadow: 0 0 0 1px var(--line); }
+  .attached button {
+    position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+    display: grid; place-items: center; background: var(--ink-soft); color: #fff;
+    box-shadow: 0 0 0 2px var(--card); transition: background-color .15s var(--ease-out);
+  }
+  .attached button svg { width: 11px; height: 11px; }
+  .tray-note { font-size: .85rem; color: var(--muted); }
+  .file-chip {
+    display: inline-flex; align-items: center; height: 56px; max-width: 14rem; padding: 0 14px; border-radius: 8px;
+    box-shadow: 0 0 0 1px var(--line); font-size: .85rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .shots .file-chip { height: 40px; color: var(--deep); text-decoration: none; }
+  #attach {
+    flex: none; width: 40px; height: 40px; border: 0; border-radius: 9px; display: grid; place-items: center;
+    background: transparent; color: var(--ink-soft); transition: background-color .15s var(--ease-out), color .15s var(--ease-out), opacity .2s;
+  }
+  #attach:disabled { opacity: .35; cursor: default; }
+  #attach svg { width: 21px; height: 21px; }
+  #input {
+    flex: 1; min-height: 28px; max-height: 40vh; resize: none; border: 0; outline: none; background: transparent;
+    font: 400 1.05rem/1.55 var(--sans); color: var(--ink); padding: 6px 0 6px 2px;
+  }
+  #input::placeholder { color: var(--placeholder); }
+  #send {
+    flex: none; width: 40px; height: 40px; border: 0; border-radius: 9px; display: grid; place-items: center;
+    background: var(--red); color: #fff; box-shadow: 0 1px 0 rgba(114, 28, 36, .35), 0 6px 14px -6px rgba(220, 53, 69, .55);
+    transition: background-color .15s var(--ease-out), transform .15s var(--ease-out), opacity .2s;
+  }
+  #send:active { transform: translateY(1px); }
+  #send:disabled { opacity: .35; cursor: default; box-shadow: none; }
+  #send svg { width: 20px; height: 20px; }
+  #stop {
+    flex: none; width: 40px; height: 40px; border: 0; border-radius: 9px; display: grid; place-items: center;
+    background: var(--band-deep); color: var(--ink); transition: background-color .15s var(--ease-out);
+  }
+  #stop svg { width: 16px; height: 16px; }
+
+  #readonly-note { width: min(var(--column), 100% - 2.5rem); margin: 0 auto; padding: 12px 16px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow-dock); color: var(--muted); font-size: .95rem; text-align: center; }
+  body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
+
+  #examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 1.1rem 0 0 50%; width: min(64rem, 100vw - 2rem); transform: translateX(-50%); }
+  .pill {
+    border: 1px solid var(--deep); border-radius: 5px; background: transparent; color: var(--deep);
+    font-size: .9rem; padding: .3rem .8rem; line-height: 1.4;
+    transition: background-color .15s var(--ease-out), color .15s var(--ease-out);
+  }
+
+  /* ---------- turns ---------- */
+  .turn { background: var(--card); border-radius: 12px; box-shadow: var(--shadow-card); }
+  .turn > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 14px;
+    padding: 16px 20px; border-radius: 12px;
+  }
+  .turn > summary::-webkit-details-marker { display: none; }
+  .q { flex: 1; font-weight: 600; font-size: 1.05rem; line-height: 1.45; color: var(--ink); transition: color .15s; overflow-wrap: anywhere; }
+  .turn:not([open]) .q { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .when { flex: none; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .chev { flex: none; width: 16px; height: 16px; color: var(--muted); align-self: center; transition: transform .25s var(--ease-out); }
+  .turn[open] .chev { transform: rotate(180deg); }
+  .turn[open] .when { display: none; }
+  .turn-body { padding: 0 20px 18px; }
+  .turn[open] > summary { padding-bottom: 10px; }
+
+  /* the one thing visible while working */
+  .live { display: flex; align-items: center; gap: 12px; padding: 10px 0 4px; min-height: 40px; }
+  /* the Pokemod mark spins with an elastic overshoot until the answer lands */
+  .working-mark { flex: none; width: 22px; height: 22px; }
+  .working-mark img { width: 22px; height: 22px; animation: elastic-spin 1.7s cubic-bezier(.5, 0, .3, 1) infinite; }
+  @keyframes elastic-spin {
+    0% { transform: rotate(0deg); }
+    42% { transform: rotate(395deg); }
+    56% { transform: rotate(342deg); }
+    68% { transform: rotate(368deg); }
+    79% { transform: rotate(357deg); }
+    88%, 100% { transform: rotate(360deg); }
+  }
+  .live-label { flex: 1; min-width: 0; color: var(--ink-soft); font-size: .98rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .live-label.swap { animation: swap .32s var(--ease-out); }
+  @keyframes swap { from { opacity: 0; transform: translateY(4px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
+  .elapsed { flex: none; color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+  .thought {
+    margin: 0 0 4px 34px; color: var(--muted); font-size: .88rem; font-style: italic; line-height: 1.5;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .thought.swap { animation: swap .32s var(--ease-out); }
+  .thought { cursor: pointer; }
+  .thought.full { display: block; -webkit-line-clamp: unset; }
+
+  .shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
+  .shots img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; box-shadow: 0 0 0 1px var(--line); transition: box-shadow .15s var(--ease-out); }
+
+  /* the answer */
+  .answer { color: var(--ink); font-size: 1rem; line-height: 1.62; overflow-wrap: anywhere; }
+  .answer > :first-child { margin-top: 6px; }
+  .answer > :last-child { margin-bottom: 0; }
+  .answer p, .answer ul, .answer ol { margin: 0 0 .85em; }
+  .answer ul, .answer ol { padding-left: 1.35em; }
+  .answer li { margin: .2em 0; }
+  .answer li::marker { color: var(--deep); }
+  .answer h1, .answer h2, .answer h3, .answer h4 { color: var(--deep); font-weight: 600; line-height: 1.3; margin: 1.5em 0 .5em; }
+  .answer h1 { font-size: 1.3rem; } .answer h2 { font-size: 1.18rem; } .answer h3, .answer h4 { font-size: 1.05rem; }
+  .answer strong { font-weight: 600; color: var(--ink); }
+  .answer a { color: var(--deep); text-underline-offset: 3px; }
+  .answer code { font-family: var(--mono); font-size: .84em; background: var(--code-bg); border: 1px solid var(--line-soft); border-radius: 4px; padding: .08em .35em; }
+  .answer pre { border: 1px solid var(--line-soft); border-radius: 8px; padding: 12px 14px; overflow-x: auto; margin: 0 0 1em; }
+  .answer pre, .table-scroll {
+    background:
+      linear-gradient(to right, var(--code-bg) 30%, rgba(243, 245, 248, 0)) left / 28px 100% no-repeat local,
+      linear-gradient(to left, var(--code-bg) 30%, rgba(243, 245, 248, 0)) right / 28px 100% no-repeat local,
+      radial-gradient(farthest-side at 0 50%, rgba(23, 30, 41, .14), transparent) left / 10px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgba(23, 30, 41, .14), transparent) right / 10px 100% no-repeat scroll,
+      var(--code-bg);
+  }
+  .answer pre code { background: none; border: 0; padding: 0; font-size: .82rem; line-height: 1.6; }
+  .table-scroll { overflow-x: auto; margin: 0 0 1em; border: 1px solid var(--line); border-radius: 8px; }
+  .answer table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: .9rem; font-variant-numeric: tabular-nums; overflow-wrap: normal; word-break: normal; }
+  .answer td { max-width: 24rem; }
+  .answer th { white-space: nowrap; }
+  .answer th { background: var(--band); text-align: left; font-weight: 600; color: var(--ink-soft); }
+  .answer th, .answer td { padding: 7px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  .answer tr:last-child td { border-bottom: 0; }
+  .answer td + td, .answer th + th { border-left: 1px solid var(--line-soft); }
+  .answer blockquote { margin: 0 0 1em; padding: .1em 0 .1em 1em; border-left: 1px solid var(--line); color: var(--ink-soft); }
+  .answer hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
+  .answer .embed { display: block; width: 100%; height: min(70vh, 560px); margin: 0 0 1em; border: 0; border-radius: 8px; box-shadow: 0 0 0 1px var(--line-soft); background: var(--card); }
+  .answer img { max-width: 100%; height: auto; border-radius: 8px; box-shadow: 0 0 0 1px var(--line-soft); }
+
+  .failure { margin: 8px 0 0; padding: 12px 14px; border-radius: 8px; background: var(--deep-tint); color: var(--failure-ink); font-size: .95rem; }
+  .failure strong { display: block; font-weight: 600; margin-bottom: 2px; }
+  .failure pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font: .82rem/1.5 var(--mono); }
+
+  /* the process, on demand */
+  .turn-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); font-size: .86rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .steps-toggle { border: 0; background: none; padding: 0; color: var(--deep); font-size: .86rem; text-underline-offset: 3px; }
+  .steps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 2px; }
+  .step > summary, .step.note { display: flex; gap: 10px; align-items: baseline; padding: 5px 8px; border-radius: 6px; font-size: .88rem; color: var(--ink-soft); }
+  .step > summary { cursor: pointer; list-style: none; }
+  .step > summary::-webkit-details-marker { display: none; }
+  .step .who { flex: none; color: var(--deep); font-size: .8rem; }
+  .step > summary::before, .step.note::before { content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 2px 0; align-self: center; }
+  .step > summary::before { border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform .2s var(--ease-out); }
+  .step[open] > summary::before { transform: rotate(45deg); }
+  .step .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .step.failed .what { color: var(--deep); }
+  .step pre { margin: 4px 8px 10px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--line-soft); border-radius: 6px; font: .78rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--ink-soft); }
+  .step pre.out { color: var(--ink); }
+  .step.reasoning .what { font-style: italic; color: var(--muted); }
+  .step.reasoning p { margin: 4px 8px 10px 22px; font-size: .88rem; font-style: italic; line-height: 1.55; color: var(--ink-soft); }
+
+  /* ---------- history drawer ---------- */
+  #scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity .3s var(--ease-out); }
+  #drawer {
+    position: fixed; z-index: 40; top: 0; bottom: 0; left: 0; width: min(380px, 88vw);
+    background: var(--card); box-shadow: 0 0 0 1px var(--line-soft), 24px 0 60px -30px rgba(23, 30, 41, .45);
+    display: flex; flex-direction: column; transform: translateX(-102%); visibility: hidden;
+    transition: transform .38s var(--ease-out), visibility 0s linear .38s;
+  }
+  body.drawer-open #scrim { opacity: 1; pointer-events: auto; }
+  body.drawer-open #drawer { transform: none; visibility: visible; transition: transform .38s var(--ease-out); }
+  .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 14px 10px 22px; }
+  .drawer-head h2 { margin: 0; font-size: 1.15rem; font-weight: 600; color: var(--deep); }
+  .drawer-head .close { position: static; }
+  #history { list-style: none; margin: 0; padding: 4px 10px 24px; overflow-y: auto; flex: 1; }
+  #history button {
+    width: 100%; text-align: left; border: 0; background: none; border-radius: 8px; padding: 9px 12px;
+    display: grid; gap: 1px; transition: background-color .15s;
+  }
+  #history button[aria-current="true"] { background: var(--deep-tint); }
+  #history button[aria-current="true"] .t { color: var(--deep); }
+  #history .t { font-size: .95rem; line-height: 1.4; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #history .d { font-size: .8rem; color: var(--muted); }
+  .history-empty { padding: 8px 22px; color: var(--muted); font-size: .95rem; }
+
+  @media (hover: hover) {
+    .corner:hover { background: var(--band-deep); color: var(--ink); }
+    #send:hover:not(:disabled) { background: var(--red-press); }
+    #attach:hover:not(:disabled) { background: var(--band-deep); color: var(--ink); }
+    #stop:hover { background: var(--line); }
+    .attached button:hover { background: var(--deep); }
+    .shots a:hover img { box-shadow: 0 0 0 1px var(--deep); }
+    .pill:hover { background: var(--deep); color: #fff; }
+    .turn > summary:hover .q { color: var(--deep); }
+    .steps-toggle:hover { text-decoration: underline; }
+    .step > summary:hover { background: var(--band); }
+    #history button:hover { background: var(--band); }
+  }
+
+  ::view-transition-group(composer) { animation-duration: .55s; animation-timing-function: var(--ease-out); }
+
+  @media (max-width: 600px) {
+    main, #composer { width: calc(100% - 1.75rem); }
+    #intro { padding-top: 92px; }
+    #thread { padding-top: 70px; }
+    .turn > summary { padding: 14px 16px; }
+    .turn[open] > summary { padding-bottom: 4px; }
+    .turn-body { padding: 0 16px 16px; }
+    .when { display: none; }
+  }
+  @media (pointer: coarse) {
+    .corner, #attach, #send, #stop { width: 44px; height: 44px; }
+    #share-btn { right: calc(max(14px, env(safe-area-inset-right)) + 44px + 6px); }
+    .pill { min-height: 44px; }
+    .steps-toggle { padding: 11px 0; }
+    .step > summary { min-height: 44px; align-items: center; }
+    .attached button::before { content: ""; position: absolute; inset: -12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after { animation: none !important; transition: none !important; }
+    ::view-transition-group(*) { animation: none !important; }
+  }
+</style>
+</head>
+<body class="empty">
+<button class="corner" id="history-btn" type="button" aria-label="History" aria-expanded="false" aria-controls="drawer">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4.5V8H7"/><path d="M12 7.5V12l3 2"/></svg>
+</button>
+<button class="corner" id="share-btn" type="button" aria-label="Copy link to this conversation" title="Copy link" hidden>
+  <svg class="link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
+  <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+</button>
+<button class="corner" id="new-btn" type="button" aria-label="New question">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+</button>
+
+<main>
+  <h1 class="sr-only">Pris</h1>
+  <section id="intro">
+    <img id="mark" class="spin" src="/assets/pokemod-mark.png" alt="" width="52" height="52">
+    <h2>What should we check?</h2>
+    <p>Ask about a Pokemod user, device or game account. Answers come from Signals. Ask a follow-up for the rows or the query behind them.</p>
+  </section>
+
+  <div id="thread"></div>
+
+  <div id="dock">
+    <form id="composer">
+      <div id="tray" hidden></div>
+      <button id="attach" type="button" aria-label="Attach images or files">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 15.5-4.8-4.8L7 19.5"/></svg>
+      </button>
+      <input id="files" type="file" multiple hidden>
+      <textarea id="input" rows="1" placeholder="Describe the user's claim, or ask about an email, device or account" aria-label="Question" required></textarea>
+      <button id="stop" type="button" aria-label="Stop" title="Stop" hidden>
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
+      </button>
+      <button id="send" type="submit" aria-label="Ask">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+      </button>
+    </form>
+    <p id="readonly-note">A colleague's conversation, shared with you to read. Start your own with +.</p>
+    <div id="examples">
+      <button class="pill" type="button" data-select="user@example.com">Was a banned user running other tools?</button>
+      <button class="pill" type="button" data-select="user@example.com">What happened to a user's game accounts?</button>
+      <button class="pill" type="button" data-select="0123456789abcdef">Which tools were seen on a device?</button>
+    </div>
+  </div>
+</main>
+
+<div id="scrim"></div>
+<aside id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" inert>
+  <div class="drawer-head">
+    <h2 id="drawer-title">History</h2>
+    <button class="corner close" id="drawer-close" type="button" aria-label="Close history">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <ol id="history"></ol>
+</aside>
+
+<template id="turn-tpl">
+  <details class="turn" open>
+    <summary>
+      <span class="q"></span>
+      <span class="when"></span>
+      <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+    </summary>
+    <div class="turn-body">
+      <div class="shots" hidden></div>
+      <div class="live"><span class="working-mark"><img src="/assets/pokemod-mark.png" alt=""></span><span class="live-label" role="status">Reading the question</span><span class="elapsed" aria-hidden="true">0:00</span></div>
+      <p class="thought" role="button" tabindex="0" aria-expanded="false" title="Show the full reasoning" hidden></p>
+      <div class="answer" hidden></div>
+      <div class="failure" hidden></div>
+      <div class="turn-foot" hidden>
+        <button class="steps-toggle" type="button" aria-expanded="false"></button>
+        <span class="stats"></span>
+      </div>
+      <ol class="steps" hidden></ol>
+    </div>
+  </details>
+</template>
+
+<script>
+const EXAMPLES = [
+  "user@example.com says he was banned without using any other tools. Check it.",
+  "What happened to the game accounts of user@example.com in the last 30 days?",
+  "Which tools were seen on the device with SSAID 0123456789abcdef, and when?",
+];
+
+const body = document.body;
+const thread = document.getElementById("thread");
+const dock = document.getElementById("dock");
+const form = document.getElementById("composer");
+const input = document.getElementById("input");
+const send = document.getElementById("send");
+const tray = document.getElementById("tray");
+const attachBtn = document.getElementById("attach");
+const stopBtn = document.getElementById("stop");
+const filesInput = document.getElementById("files");
+const historyList = document.getElementById("history");
+const historyBtn = document.getElementById("history-btn");
+const drawer = document.getElementById("drawer");
+const tpl = document.getElementById("turn-tpl");
+const shareBtn = document.getElementById("share-btn");
+const behindDrawer = [document.querySelector("main"), historyBtn, shareBtn, document.getElementById("new-btn")];
+
+let current = null;   // conversation id
+let busy = false;
+let stream = null;    // {controller, turn} of the response feeding the running turn
+let attachments = []; // waiting in the composer: {kind: "image", media_type, data (base64), url} or {kind: "file", name, data}
+
+const MAX_IMAGES = 5;
+const MAX_FILES = 10;
+// What the browser can redraw and the model can see; any other file goes to the agent as a file.
+const RASTER = /^image\/(png|jpeg|webp|gif)$/;
+
+function markdown(text) {
+  const html = DOMPurify.sanitize(marked.parse(text));
+  const holder = document.createElement("div");
+  holder.innerHTML = html;
+  for (const table of holder.querySelectorAll("table")) {
+    const wrap = document.createElement("div");
+    wrap.className = "table-scroll";
+    table.replaceWith(wrap);
+    wrap.append(table);
+  }
+  // The agent names the PNGs it wrote for this conversation; they are served per conversation.
+  for (const img of holder.querySelectorAll("img")) {
+    const src = img.getAttribute("src");
+    if (/^([a-z][a-z0-9+.-]*:|\/)/i.test(src) && !src.startsWith("/api/files/")) {
+      const link = document.createElement("a");
+      link.href = src; link.rel = "noopener noreferrer"; link.target = "_blank";
+      link.textContent = img.alt ? `Image: ${img.alt}` : "External image";
+      img.replaceWith(link);
+      continue;
+    }
+    if (!src.startsWith("/api/files/")) img.src = fileUrl("out", src);
+    img.loading = "lazy";
+    const a = document.createElement("a");
+    a.href = img.src; a.target = "_blank"; a.rel = "noopener";
+    img.replaceWith(a);
+    a.append(img);
+  }
+  // Relative links name files the agent wrote for this conversation; HTML ones (interactive charts)
+  // are also shown inline, in a frame with scripts but no access to the Pris's origin.
+  for (const a of holder.querySelectorAll("a[href]")) {
+    const href = a.getAttribute("href");
+    if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) continue;
+    a.href = fileUrl("out", href); a.target = "_blank"; a.rel = "noopener";
+    if (!/\.html?$/i.test(href)) continue;
+    const frame = document.createElement("iframe");
+    frame.className = "embed";
+    frame.src = a.href;
+    frame.title = a.textContent;
+    frame.loading = "lazy";
+    frame.setAttribute("sandbox", "allow-scripts allow-popups");
+    (a.closest("p, li") || a).after(frame);
+  }
+  return holder.innerHTML;
+}
+
+// kind is "uploads" (staff images) or "out" (files the agent made for its answer).
+function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
+
+// Markdown markup out, identifiers (root_solution, *.png) intact.
+function plain(text) {
+  return text
+    .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
+    .replace(/(^|\W)\*(\S(?:.*?\S)?)\*(?=\W|$)/g, "$1$2")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s*(#+|>)\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function clock(ms) {
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// Plain-words label for one step. Bash's description is optional in the tool's schema.
+function label(ev) {
+  const i = ev.input;
+  const gateway = ev.name.match(/^mcp__(?!dozzle__)(\w+?)__(list_sources|describe|sql|search)$/);
+  if (gateway) {
+    const [, host, tool] = gateway;
+    if (tool === "list_sources") return `Listing ${host}'s databases`;
+    if (tool === "describe") return `Looking at ${i.table ? `table ${i.table}` : (i.database ? `database ${i.database}` : i.source)} on ${host}`;
+    return `${tool === "sql" ? "Querying" : "Searching"} ${i.source} on ${host}`;
+  }
+  switch (ev.name) {
+    case "Bash": return i.description ? i.description : i.command.split("\n")[0];
+    case "Agent": return `Starting an investigator: ${i.description}`;
+    case "Read": return i.file_path.endsWith("signals-README.md") ? "Reading the Signals data model" : `Reading ${i.file_path.split("/").pop()}`;
+    case "Write": return `Writing ${i.file_path.split("/").pop()}`;
+    case "Edit": return `Editing ${i.file_path.split("/").pop()}`;
+    case "Grep": return i.path && !i.path.endsWith("signals-README.md") ? `Searching ${i.path.split("/").pop()}` : "Searching the Signals data model"; // path is optional
+    case "WebSearch": return `Searching the web: ${i.query}`;
+    case "WebFetch": return `Reading ${new URL(i.url).hostname}`;
+    case "mcp__dozzle__list_hosts": return "Listing the servers";
+    case "mcp__dozzle__list_containers": return "Listing containers";
+    case "mcp__dozzle__get_container_logs": return "Reading container logs";
+    case "mcp__dozzle__search_container_logs": return `Searching container logs for “${i.query}”`;
+    case "mcp__dozzle__get_container_stats": return "Checking container CPU and memory";
+    case "Glob": return "Looking through the workspace";
+    default: return ev.name;
+  }
+}
+
+// One question and its answer. Events stream in; only the latest step is visible until the result.
+// started is when the question was asked (ms since epoch) for a running turn, null for a finished one.
+class Turn {
+  constructor(question, started) {
+    this.el = tpl.content.firstElementChild.cloneNode(true);
+    this.$ = (s) => this.el.querySelector(s);
+    this.$(".q").textContent = question;
+    this.live = started !== null;
+    this.steps = new Map();        // tool_use_id -> step <details>
+    this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
+    this.started = started;
+    this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
+    this.done = false;
+    this.$(".steps-toggle").onclick = () => this.toggleSteps();
+    const thought = this.$(".thought");
+    const expand = () => thought.setAttribute("aria-expanded", String(thought.classList.toggle("full")));
+    thought.onclick = expand;
+    thought.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); expand(); } };
+    if (this.live) this.timer = setInterval(() => { this.$(".elapsed").textContent = clock(Date.now() - this.started); }, 1000);
+    else this.$(".live").hidden = true;
+    thread.append(this.el);
+  }
+
+  status(text) {
+    const l = this.$(".live-label");
+    l.textContent = plain(text);
+    l.classList.remove("swap");
+    void l.offsetWidth;
+    l.classList.add("swap");
+  }
+
+  // The live thinking line only exists while this turn runs; the steps list keeps the thoughts.
+  muse(text) {
+    const t = this.$(".thought");
+    t.textContent = text;
+    t.hidden = false;
+    t.classList.remove("swap");
+    void t.offsetWidth;
+    t.classList.add("swap");
+  }
+
+  // ev is the turn's user event. Events stored before file uploads existed have no files.
+  attachments(ev) {
+    this.asked = true;
+    const box = this.$(".shots");
+    for (const name of ev.images) {
+      const a = document.createElement("a");
+      a.href = fileUrl("uploads", name); a.target = "_blank"; a.rel = "noopener";
+      const img = document.createElement("img");
+      img.src = a.href; img.alt = "Attached image";
+      a.append(img);
+      box.append(a);
+    }
+    for (const file of "files" in ev ? ev.files : []) {
+      const a = document.createElement("a");
+      a.className = "file-chip";
+      a.href = fileUrl("uploads", file.stored); a.target = "_blank"; a.rel = "noopener";
+      a.textContent = file.name;
+      box.append(a);
+    }
+    box.hidden = box.children.length === 0;
+  }
+
+  addStep(who, what, failed) {
+    const li = document.createElement("li");
+    const d = document.createElement("details");
+    d.className = "step" + (failed ? " failed" : "");
+    const s = document.createElement("summary");
+    if (who !== null) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; s.append(w); }
+    const t = document.createElement("span"); t.className = "what"; t.textContent = what;
+    s.append(t);
+    d.append(s);
+    li.append(d);
+    this.$(".steps").append(li);
+    return d;
+  }
+
+  addNote(who, text) {
+    const li = document.createElement("li");
+    li.className = "step note";
+    if (who !== null) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; li.append(w); }
+    const t = document.createElement("span"); t.className = "what"; t.textContent = text;
+    li.append(t);
+    this.$(".steps").append(li);
+  }
+
+  flushText() {
+    if (this.pendingText === null) return;
+    this.addNote(null, this.pendingText);
+    this.pendingText = null;
+  }
+
+  event(ev) {
+    const who = ev.agent ? "Investigator" : null;
+    switch (ev.type) {
+      case "thinking": {
+        // Summaries can be empty (the model thought but left nothing to summarise).
+        const text = plain(ev.text);
+        if (!text) return;
+        if (this.live) this.muse(text);
+        const label = who === null ? "Thinking" : `${who} · thinking`;
+        const first = text.split(/(?<=[.!?])\s/)[0];
+        if (first === text) {
+          this.addNote(label, text);
+          this.$(".steps").lastElementChild.classList.add("reasoning");
+          return;
+        }
+        const d = this.addStep(label, `${first} …`, false);
+        d.classList.add("reasoning");
+        const p = document.createElement("p");
+        p.textContent = text;
+        d.append(p);
+        return;
+      }
+      case "text":
+        if (ev.agent) { this.addNote(who, ev.text); this.status(`Investigator: ${ev.text.split("\n")[0]}`); return; }
+        this.flushText();
+        this.pendingText = ev.text;
+        this.status(ev.text.split("\n")[0]);
+        return;
+      case "prompt":
+        if (ev.agent) this.addNote("Task", ev.text);
+        return;
+      case "tool_use": {
+        if (!ev.agent) this.flushText();
+        const what = label(ev);
+        const d = this.addStep(who, what, false);
+        const pre = document.createElement("pre");
+        pre.textContent = ev.name === "Bash" ? ev.input.command : JSON.stringify(ev.input, null, 2);
+        d.append(pre);
+        this.steps.set(ev.id, d);
+        this.status(ev.agent ? `Investigator: ${what}` : what);
+        return;
+      }
+      case "tool_result": {
+        const d = this.steps.get(ev.tool_use_id);
+        if (d === undefined) throw new Error(`result for unknown step ${ev.tool_use_id}`);
+        if (ev.is_error) d.classList.add("failed");
+        const pre = document.createElement("pre");
+        pre.className = "out";
+        pre.textContent = ev.content;
+        d.append(pre);
+        return;
+      }
+      case "result":
+        this.finish(ev.duration_ms);
+        if (ev.interrupted) this.fail("Stopped here", "");
+        else if (ev.is_error) this.fail(`The Pris stopped (${ev.subtype})`, (ev.errors || []).join("\n"));
+        return;
+      case "error":
+        this.finish(Date.now() - this.started);
+        this.fail("The Pris hit an error", ev.message);
+        return;
+      case "other":
+        this.addNote(who, `(${ev.kind})`);
+        return;
+      default:
+        throw new Error(`unknown event type ${ev.type}`);
+    }
+  }
+
+  finish(ms) {
+    if (this.done) return;
+    this.done = true;
+    clearInterval(this.timer);
+    this.$(".live").hidden = true;
+    this.$(".thought").hidden = true;
+    if (this.pendingText !== null) {
+      const a = this.$(".answer");
+      a.innerHTML = markdown(this.pendingText);
+      a.hidden = false;
+      this.pendingText = null;
+    }
+    const n = this.$(".steps").children.length;
+    this.$(".steps-toggle").textContent = `Show steps (${n})`;
+    this.$(".stats").textContent = clock(ms);
+    this.$(".when").textContent = clock(ms);
+    this.$(".turn-foot").hidden = n === 0;
+  }
+
+  fail(title, detail) {
+    const f = this.$(".failure");
+    f.replaceChildren();
+    const s = document.createElement("strong"); s.textContent = title;
+    f.append(s);
+    if (detail) { const p = document.createElement("pre"); p.textContent = detail; f.append(p); }
+    f.hidden = false;
+  }
+
+  toggleSteps() {
+    const list = this.$(".steps");
+    const b = this.$(".steps-toggle");
+    list.hidden = !list.hidden;
+    b.setAttribute("aria-expanded", String(!list.hidden));
+    b.textContent = `${list.hidden ? "Show" : "Hide"} steps (${list.children.length})`;
+  }
+}
+
+// ---------- state changes ----------
+
+// The composer travels between the centre and the dock. View transitions are an optional browser
+// feature; without them the layout simply switches.
+function transition(change) {
+  if (document.startViewTransition) document.startViewTransition(change);
+  else change();
+}
+
+function setEmpty(empty) {
+  body.classList.toggle("empty", empty);
+  measureDock();
+}
+
+function measureDock() {
+  document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+}
+
+function fitInput() {
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+  measureDock();
+}
+
+// While a turn runs, a new message steers it and the stop button cuts it short; both wait for the
+// conversation to exist (the stop button shows once it does).
+function setBusy(b) {
+  busy = b;
+  if (!b) stopBtn.hidden = true;
+}
+
+function collapseAll() {
+  for (const t of thread.querySelectorAll(".turn")) t.open = false;
+}
+
+function setConversation(id) {
+  current = id;
+  shareBtn.hidden = id === null;
+  const path = id === null ? "/" : `/c/${id}`;
+  if (location.pathname !== path) history.pushState(null, "", path);
+}
+
+// Stops feeding the running turn from its response; the turn itself keeps running on the server.
+function detach() {
+  if (stream === null) return;
+  stream.controller.abort();
+  stream = null;
+}
+
+// Feeds an SSE response into the running turn until the response ends or its connection drops. A user
+// event after the turn's own is a message that steered it: it opens the next turn.
+async function follow(r, mine) {
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch {
+      return; // the connection dropped (a phone switching apps, a detach): the caller decides what follows
+    }
+    if (chunk.done) return;
+    buffer += chunk.value;
+    let i;
+    while ((i = buffer.indexOf("\n\n")) >= 0) {
+      const ev = JSON.parse(buffer.slice(0, i).replace(/^data: /, ""));
+      buffer = buffer.slice(i + 2);
+      if (ev.type === "conversation") { setConversation(ev.id); stopBtn.hidden = false; continue; }
+      if (ev.type === "user") {
+        if (mine.turn.asked) {
+          collapseAll();
+          mine.turn = new Turn(ev.text, ev.at * 1000);
+          mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+        }
+        mine.turn.attachments(ev);
+        continue;
+      }
+      mine.turn.event(ev);
+    }
+  }
+}
+
+function visible() {
+  if (document.visibilityState === "visible") return Promise.resolve();
+  return new Promise((resolve) => document.addEventListener("visibilitychange", function wait() {
+    if (document.visibilityState !== "visible") return;
+    document.removeEventListener("visibilitychange", wait);
+    resolve();
+  }));
+}
+
+// The turn runs on the server whether or not this page is connected: when the stream ends early,
+// reload the conversation once the page is visible again and pick the turn up where it is.
+async function watch(r, turn, controller) {
+  const mine = { controller, turn };
+  stream = mine;
+  await follow(r, mine);
+  if (stream !== mine) return; // detached: another conversation, or a reload, took over the page
+  stream = null;
+  turn = mine.turn;
+  if (turn.done) { setBusy(false); input.focus(); return; }
+  if (current === null) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail("The connection closed before the Pris started", "Ask again.");
+    setBusy(false);
+    return;
+  }
+  turn.status("Reconnecting");
+  await visible();
+  try {
+    await openConversation(current);
+  } catch (err) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail("Couldn't reconnect to the Pris", `${err}\nOpen this question from History to see where it got to.`);
+    setBusy(false);
+    throw err;
+  }
+}
+
+async function ask(question, images, files) {
+  setBusy(true);
+  if (body.classList.contains("empty")) transition(() => setEmpty(false));
+  collapseAll();
+  const turn = new Turn(question, Date.now());
+  turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+  const controller = new AbortController();
+  let r;
+  try {
+    r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: current, message: question, images, files }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail("Couldn't reach the Pris", String(err));
+    setBusy(false);
+    throw err;
+  }
+  if (!r.ok) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail(`The Pris refused the question (HTTP ${r.status})`, await r.text());
+    setBusy(false);
+    return;
+  }
+  await watch(r, turn, controller);
+}
+
+// The running turn's stream shows the message as its own turn once the agent takes it.
+async function steer(question, images, files) {
+  const turn = stream.turn;
+  turn.status("Switching to your new message");
+  const r = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_id: current, message: question, images, files }),
+  });
+  if (!r.ok) {
+    turn.fail(`The Pris refused the message (HTTP ${r.status})`, await r.text());
+    return;
+  }
+  await r.text();
+}
+
+async function stopTurn() {
+  stream.turn.status("Stopping");
+  const r = await fetch(`/api/conversations/${current}/stop`, { method: "POST" });
+  if (!r.ok) throw new Error(`stop: HTTP ${r.status} ${await r.text()}`);
+}
+
+async function openConversation(id) {
+  const r = await fetch(`/api/conversations/${id}`);
+  if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
+  const { events, running, mine } = await r.json();
+  detach();
+  setConversation(id);
+  body.classList.toggle("readonly", !mine);
+  thread.replaceChildren();
+  const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
+  let turn = null;
+  events.forEach((ev, n) => {
+    if (ev.type === "user") {
+      if (turn && !turn.done) { turn.finish(0); turn.fail("This answer never finished", ""); }
+      turn = new Turn(ev.text, running && n === lastQuestion ? ev.at * 1000 : null);
+      turn.attachments(ev);
+      return;
+    }
+    turn.event(ev);
+  });
+  for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
+  closeDrawer();
+  transition(() => setEmpty(false));
+  thread.lastElementChild.scrollIntoView({ block: "start" });
+  if (!running) {
+    if (turn && !turn.done) { turn.finish(0); turn.fail("This answer never finished", ""); }
+    setBusy(false);
+    return;
+  }
+  setBusy(true);
+  stopBtn.hidden = false;
+  const controller = new AbortController();
+  const tail = await fetch(`/api/conversations/${id}/events?after=${events.length}`, { signal: controller.signal });
+  if (!tail.ok) throw new Error(`conversation ${id} events: HTTP ${tail.status}`);
+  await watch(tail, turn, controller);
+}
+
+function reset() {
+  detach();
+  setConversation(null);
+  body.classList.remove("readonly");
+  setBusy(false);
+  thread.replaceChildren();
+  closeDrawer();
+  transition(() => setEmpty(true));
+  input.value = "";
+  attachments = [];
+  renderTray(false);
+  fitInput();
+  input.focus();
+}
+
+// ---------- attachments ----------
+
+// Long edge at most 1568px (beyond that the model downscales anyway) and well under the API's 5 MB per image.
+async function prepare(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1568 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext("2d");
+  const result = (url, type) => ({ media_type: type, data: url.slice(url.indexOf(",") + 1), url });
+  if (file.type === "image/png") {
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const png = canvas.toDataURL("image/png");
+    if (png.length * 0.75 < 3.5e6) return result(png, "image/png");
+  }
+  ctx.fillStyle = "#fff"; // JPEG has no alpha: transparent pixels would turn black
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return result(canvas.toDataURL("image/jpeg", 0.9), "image/jpeg");
+}
+
+async function readFile(file) {
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return { kind: "file", name: file.name, data: url.slice(url.indexOf(",") + 1) };
+}
+
+async function attach(files) {
+  const images = await Promise.all(files.filter((f) => RASTER.test(f.type)).map(prepare));
+  const others = await Promise.all(files.filter((f) => !RASTER.test(f.type)).map(readFile));
+  const imageRoom = MAX_IMAGES - attachments.filter((a) => a.kind === "image").length;
+  const fileRoom = MAX_FILES - attachments.filter((a) => a.kind === "file").length;
+  attachments.push(...images.slice(0, imageRoom).map((a) => ({ kind: "image", ...a })), ...others.slice(0, fileRoom));
+  renderTray(images.length > imageRoom || others.length > fileRoom);
+}
+
+function renderTray(overflow) {
+  tray.replaceChildren();
+  attachments.forEach((a, i) => {
+    const box = document.createElement("div");
+    box.className = "attached";
+    let shown;
+    if (a.kind === "image") {
+      shown = document.createElement("img");
+      shown.src = a.url; shown.alt = `Image ${i + 1}`;
+    } else {
+      shown = document.createElement("span");
+      shown.className = "file-chip";
+      shown.textContent = a.name;
+    }
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.setAttribute("aria-label", `Remove ${a.kind === "image" ? `image ${i + 1}` : a.name}`);
+    rm.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
+    rm.onclick = () => { attachments.splice(i, 1); renderTray(false); input.focus(); };
+    box.append(shown, rm);
+    tray.append(box);
+  });
+  if (overflow) {
+    const note = document.createElement("span");
+    note.className = "tray-note";
+    note.textContent = `Up to ${MAX_IMAGES} images and ${MAX_FILES} files per message`;
+    tray.append(note);
+  }
+  tray.hidden = tray.children.length === 0;
+  attachBtn.disabled = attachments.length === MAX_IMAGES + MAX_FILES;
+  measureDock();
+}
+
+// ---------- history ----------
+
+function when(ts) {
+  const d = new Date(ts * 1000);
+  const days = Math.floor((Date.now() - d) / 86400000);
+  if (days < 1) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (days < 7) return d.toLocaleDateString([], { weekday: "long" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+
+async function loadHistory() {
+  const r = await fetch("/api/conversations");
+  if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
+  const items = await r.json();
+  historyList.replaceChildren();
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "history-empty";
+    li.textContent = "No questions yet. Each one you ask is kept here.";
+    historyList.append(li);
+    return;
+  }
+  for (const c of items) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("aria-current", String(c.id === current));
+    const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
+    const d = document.createElement("span"); d.className = "d"; d.textContent = when(c.created_at);
+    b.append(t, d);
+    b.onclick = () => openConversation(c.id);
+    li.append(b);
+    historyList.append(li);
+  }
+}
+
+async function openDrawer() {
+  body.classList.add("drawer-open");
+  for (const el of behindDrawer) el.inert = true;
+  drawer.inert = false;
+  historyBtn.setAttribute("aria-expanded", "true");
+  await loadHistory();
+  (historyList.querySelector("button") || document.getElementById("drawer-close")).focus();
+}
+
+function closeDrawer() {
+  if (!body.classList.contains("drawer-open")) return;
+  body.classList.remove("drawer-open");
+  drawer.inert = true;
+  for (const el of behindDrawer) el.inert = false;
+  historyBtn.setAttribute("aria-expanded", "false");
+  historyBtn.focus();
+}
+
+// ---------- wiring ----------
+
+form.onsubmit = (e) => {
+  e.preventDefault();
+  const q = input.value.trim();
+  if (!q) return;
+  if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
+  input.value = "";
+  fitInput();
+  const images = attachments.filter((a) => a.kind === "image").map(({ media_type, data }) => ({ media_type, data }));
+  const files = attachments.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data }));
+  attachments = [];
+  renderTray(false);
+  if (busy) steer(q, images, files);
+  else ask(q, images, files);
+};
+stopBtn.onclick = stopTurn;
+input.oninput = fitInput;
+input.onpaste = (e) => {
+  const files = [...e.clipboardData.files];
+  if (files.length === 0) return;
+  e.preventDefault();
+  attach(files);
+};
+attachBtn.onclick = () => filesInput.click();
+filesInput.onchange = () => { attach([...filesInput.files]); filesInput.value = ""; };
+form.ondragover = (e) => {
+  if (!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  form.classList.add("dropping");
+};
+form.ondragleave = (e) => { if (!form.contains(e.relatedTarget)) form.classList.remove("dropping"); };
+form.ondrop = (e) => {
+  e.preventDefault();
+  form.classList.remove("dropping");
+  attach([...e.dataTransfer.files]);
+};
+input.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+};
+document.querySelectorAll("#examples .pill").forEach((pill, i) => {
+  pill.onclick = () => {
+    const text = EXAMPLES[i];
+    input.value = text;
+    fitInput();
+    input.focus();
+    const at = text.indexOf(pill.dataset.select);
+    input.setSelectionRange(at, at + pill.dataset.select.length);
+  };
+});
+historyBtn.onclick = () => (body.classList.contains("drawer-open") ? closeDrawer() : openDrawer());
+document.getElementById("drawer-close").onclick = closeDrawer;
+document.getElementById("scrim").onclick = closeDrawer;
+document.getElementById("new-btn").onclick = reset;
+shareBtn.onclick = async () => {
+  await navigator.clipboard.writeText(`${location.origin}/c/${current}`);
+  shareBtn.classList.add("copied");
+  shareBtn.setAttribute("aria-label", "Link copied");
+  setTimeout(() => { shareBtn.classList.remove("copied"); shareBtn.setAttribute("aria-label", "Copy link to this conversation"); }, 1600);
+};
+const mark = document.getElementById("mark");
+mark.onanimationend = () => mark.classList.remove("spin");
+mark.onclick = () => mark.classList.add("spin");
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+window.addEventListener("resize", measureDock);
+// A phone that comes back to the page may hold a stream that silently stopped: reload the running turn.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && stream !== null && current !== null) openConversation(current);
+});
+
+function route() {
+  const m = location.pathname.match(/^\/c\/([0-9a-f-]+)$/);
+  if (m) openConversation(m[1]);
+  else if (current !== null) reset();
+}
+window.addEventListener("popstate", route);
+
+fitInput();
+input.focus();
+route();
+</script>
+</body>
+</html>
