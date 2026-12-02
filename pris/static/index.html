@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pris</title>
+<title>Pris ✦</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✦</text></svg>">
 <link rel="preload" href="/assets/fonts/titillium-web-latin-300.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -12,37 +12,37 @@
 <style>
   @font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url(/assets/fonts/inter-latin-wght-normal.woff2) format("woff2"); }
   @font-face { font-family: "Inter"; font-weight: 100 900; font-style: italic; font-display: swap; src: url(/assets/fonts/inter-latin-wght-italic.woff2) format("woff2"); }
-  /* Titillium Web stays for the home heading only: the Pokemod website's display voice. */
+  /* Titillium Web stays for the home heading only: a thin display voice for the opening line. */
   @font-face { font-family: "Titillium Web"; font-weight: 300; font-display: swap; src: url(/assets/fonts/titillium-web-latin-300.woff2) format("woff2"); }
 
   :root {
-    --band: #eef1f4;
-    --band-deep: #e2e7ec;
-    --card: #ffffff;
-    --ink: #212529;
-    --ink-soft: #3d4248;
-    --muted: #66625c;
-    --line: #dce1e7;
-    --line-soft: #e9edf1;
-    --red: #dc3545;
-    --red-press: #bd032e;
-    --deep: #a33340;
-    --deep-tint: #f8e9eb;
-    --code-bg: #f3f5f8;
-    --placeholder: #78746d;
-    --focus-ring: #ecc1c6;
-    --failure-ink: #7d1f2a;
-    --scrollbar: #c3cad3;
-    --scrim: rgba(23, 30, 41, .22);
+    /* Pris: graphite band, raised dark cards, one amber accent (✦). */
+    --band: #0c0d0f;
+    --band-deep: #14161a;
+    --card: #1a1c20;
+    --ink: #e9e6e1;
+    --ink-soft: #cdc9c3;
+    --muted: #8d8984;
+    --line: #2a2d32;
+    --line-soft: #232529;
+    --accent: #e2b455;
+    --accent-press: #f0c26a;
+    --accent-tint: #2b2417;
+    --code-bg: #101214;
+    --placeholder: #6b6763;
+    --focus-ring: rgba(226, 180, 85, .45);
+    --failure-ink: #f0c26a;
+    --scrollbar: #35383d;
+    --scrim: rgba(0, 0, 0, .66);
     --sans: "Inter", "Segoe UI", system-ui, sans-serif;
     --display: "Titillium Web", "Segoe UI", system-ui, sans-serif;
     --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-    --shadow-card: 0 1px 2px rgba(23, 30, 41, .07), 0 2px 6px -1px rgba(23, 30, 41, .07);
-    --shadow-dock: 0 1px 2px rgba(23, 30, 41, .06), 0 10px 28px -14px rgba(23, 30, 41, .22);
-    --shadow-lift: 0 2px 4px rgba(23, 30, 41, .06), 0 18px 40px -16px rgba(23, 30, 41, .28);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, .35), 0 2px 8px -2px rgba(0, 0, 0, .45);
+    --shadow-dock: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 32px -16px rgba(0, 0, 0, .75);
+    --shadow-lift: 0 2px 4px rgba(0, 0, 0, .35), 0 18px 44px -16px rgba(0, 0, 0, .8);
     --ease-out: cubic-bezier(.16, 1, .3, 1);
     --column: min(60rem, max(50rem, 46vw));
-    color-scheme: light;
+    color-scheme: dark;
   }
 
   * { box-sizing: border-box; }
@@ -52,10 +52,10 @@
     margin: 0; min-height: 100dvh; background: var(--band); color: var(--ink);
     font: 400 1rem/1.6 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   }
-  ::selection { background: rgba(220, 53, 69, .18); }
+  ::selection { background: rgba(226, 180, 85, .30); }
   * { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
-  textarea, input { caret-color: var(--red); }
-  :focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+  textarea, input { caret-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button { font: inherit; color: inherit; cursor: pointer; }
   img { display: block; }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
@@ -79,9 +79,13 @@
   main { width: min(var(--column), 100% - 2.5rem); margin: 0 auto; }
 
   #intro { text-align: center; padding-top: max(13vh, 72px); }
-  #intro img { width: 52px; height: 52px; margin: 0 auto 1.4rem; cursor: pointer; }
-  /* the website's own logo-spin, played on load and when the mark is clicked */
-  #intro img.spin { animation: logo-spin 2.4s ease-in-out; }
+  #intro .mark {
+    display: block; margin: 0 auto 1.4rem; font-size: 2.3rem; line-height: 1; color: var(--accent);
+    cursor: pointer; text-shadow: 0 0 26px rgba(226, 180, 85, .45);
+  }
+  /* the mark spins on load and when clicked */
+  #intro .mark.spin { animation: logo-spin 2.4s ease-in-out; }
+  @media (hover: hover) { #intro .mark:hover { color: var(--accent-press); } }
   @keyframes logo-spin {
     0% { transform: rotate(0deg); }
     10% { transform: rotate(-25deg); }
@@ -100,6 +104,8 @@
     letter-spacing: -.012em; color: var(--ink); text-wrap: balance;
   }
   #intro p { margin: .7rem auto 0; max-width: 34rem; color: var(--muted); font-size: 1.02rem; font-weight: 300; font-style: italic; text-wrap: balance; }
+  #intro p .accent { color: var(--accent); font-style: normal; }
+  #intro .rule { width: 44px; height: 1px; margin: 1.5rem auto 0; background: linear-gradient(to right, transparent, var(--accent), transparent); }
   body:not(.empty) #intro, body:not(.empty) #examples { display: none; }
 
   #thread { display: flex; flex-direction: column; gap: 14px; padding: 76px 0 calc(var(--dock-h, 120px) + 28px); }
@@ -110,24 +116,24 @@
   body:not(.empty) #dock {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; margin: 0;
     padding: 28px 0 max(18px, env(safe-area-inset-bottom));
-    background: linear-gradient(to bottom, rgba(238, 241, 244, 0), var(--band) 34%);
+    background: linear-gradient(to bottom, rgba(12, 13, 15, 0), var(--band) 34%);
   }
   #composer {
     view-transition-name: composer;
     width: min(var(--column), 100% - 2.5rem); margin: 0 auto;
     display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 6px;
-    background: var(--card); border-radius: 14px;
+    background: var(--card); border-radius: 14px; border: 1px solid var(--line-soft);
     padding: 12px; box-shadow: var(--shadow-dock);
     transition: box-shadow .25s var(--ease-out);
   }
-  #composer:focus-within { box-shadow: var(--shadow-lift), 0 0 0 1px var(--focus-ring), 0 0 0 5px rgba(220, 53, 69, .07); }
-  #composer.dropping { box-shadow: var(--shadow-lift), 0 0 0 1px var(--deep), 0 0 0 5px var(--deep-tint); }
+  #composer:focus-within { box-shadow: var(--shadow-lift), 0 0 0 1px var(--focus-ring), 0 0 0 5px rgba(226, 180, 85, .10); }
+  #composer.dropping { box-shadow: var(--shadow-lift), 0 0 0 1px var(--accent), 0 0 0 5px var(--accent-tint); }
   #tray { flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 0 2px 4px; }
   .attached { position: relative; }
   .attached img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; box-shadow: 0 0 0 1px var(--line); }
   .attached button {
     position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
-    display: grid; place-items: center; background: var(--ink-soft); color: #fff;
+    display: grid; place-items: center; background: var(--ink-soft); color: var(--card);
     box-shadow: 0 0 0 2px var(--card); transition: background-color .15s var(--ease-out);
   }
   .attached button svg { width: 11px; height: 11px; }
@@ -136,7 +142,7 @@
     display: inline-flex; align-items: center; height: 56px; max-width: 14rem; padding: 0 14px; border-radius: 8px;
     box-shadow: 0 0 0 1px var(--line); font-size: .85rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .shots .file-chip { height: 40px; color: var(--deep); text-decoration: none; }
+  .shots .file-chip { height: 40px; color: var(--accent); text-decoration: none; }
   #attach {
     flex: none; width: 40px; height: 40px; border: 0; border-radius: 9px; display: grid; place-items: center;
     background: transparent; color: var(--ink-soft); transition: background-color .15s var(--ease-out), color .15s var(--ease-out), opacity .2s;
@@ -150,7 +156,7 @@
   #input::placeholder { color: var(--placeholder); }
   #send {
     flex: none; width: 40px; height: 40px; border: 0; border-radius: 9px; display: grid; place-items: center;
-    background: var(--red); color: #fff; box-shadow: 0 1px 0 rgba(114, 28, 36, .35), 0 6px 14px -6px rgba(220, 53, 69, .55);
+    background: var(--accent); color: var(--band); box-shadow: 0 1px 0 rgba(0, 0, 0, .45), 0 6px 14px -6px rgba(226, 180, 85, .40);
     transition: background-color .15s var(--ease-out), transform .15s var(--ease-out), opacity .2s;
   }
   #send:active { transform: translateY(1px); }
@@ -162,18 +168,18 @@
   }
   #stop svg { width: 16px; height: 16px; }
 
-  #readonly-note { width: min(var(--column), 100% - 2.5rem); margin: 0 auto; padding: 12px 16px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow-dock); color: var(--muted); font-size: .95rem; text-align: center; }
+  #readonly-note { width: min(var(--column), 100% - 2.5rem); margin: 0 auto; padding: 12px 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line-soft); box-shadow: var(--shadow-dock); color: var(--muted); font-size: .95rem; text-align: center; }
   body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 
   #examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 1.1rem 0 0 50%; width: min(64rem, 100vw - 2rem); transform: translateX(-50%); }
   .pill {
-    border: 1px solid var(--deep); border-radius: 5px; background: transparent; color: var(--deep);
+    border: 1px solid var(--accent); border-radius: 5px; background: transparent; color: var(--accent);
     font-size: .9rem; padding: .3rem .8rem; line-height: 1.4;
     transition: background-color .15s var(--ease-out), color .15s var(--ease-out);
   }
 
   /* ---------- turns ---------- */
-  .turn { background: var(--card); border-radius: 12px; box-shadow: var(--shadow-card); }
+  .turn { background: var(--card); border-radius: 12px; box-shadow: var(--shadow-card); border: 1px solid var(--line-soft); }
   .turn > summary {
     list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 14px;
     padding: 16px 20px; border-radius: 12px;
@@ -190,9 +196,9 @@
 
   /* the one thing visible while working */
   .live { display: flex; align-items: center; gap: 12px; padding: 10px 0 4px; min-height: 40px; }
-  /* the Pokemod mark spins with an elastic overshoot until the answer lands */
-  .working-mark { flex: none; width: 22px; height: 22px; }
-  .working-mark img { width: 22px; height: 22px; animation: elastic-spin 1.7s cubic-bezier(.5, 0, .3, 1) infinite; }
+  /* the mark spins with an elastic overshoot until the answer lands */
+  .working-mark { flex: none; width: 22px; height: 22px; display: grid; place-items: center; color: var(--accent); font-size: 1.05rem; }
+  .working-mark .glyph { display: inline-block; animation: elastic-spin 1.7s cubic-bezier(.5, 0, .3, 1) infinite; }
   @keyframes elastic-spin {
     0% { transform: rotate(0deg); }
     42% { transform: rotate(395deg); }
@@ -223,19 +229,19 @@
   .answer p, .answer ul, .answer ol { margin: 0 0 .85em; }
   .answer ul, .answer ol { padding-left: 1.35em; }
   .answer li { margin: .2em 0; }
-  .answer li::marker { color: var(--deep); }
-  .answer h1, .answer h2, .answer h3, .answer h4 { color: var(--deep); font-weight: 600; line-height: 1.3; margin: 1.5em 0 .5em; }
+  .answer li::marker { color: var(--accent); }
+  .answer h1, .answer h2, .answer h3, .answer h4 { color: var(--accent); font-weight: 600; line-height: 1.3; margin: 1.5em 0 .5em; }
   .answer h1 { font-size: 1.3rem; } .answer h2 { font-size: 1.18rem; } .answer h3, .answer h4 { font-size: 1.05rem; }
   .answer strong { font-weight: 600; color: var(--ink); }
-  .answer a { color: var(--deep); text-underline-offset: 3px; }
+  .answer a { color: var(--accent); text-underline-offset: 3px; }
   .answer code { font-family: var(--mono); font-size: .84em; background: var(--code-bg); border: 1px solid var(--line-soft); border-radius: 4px; padding: .08em .35em; }
   .answer pre { border: 1px solid var(--line-soft); border-radius: 8px; padding: 12px 14px; overflow-x: auto; margin: 0 0 1em; }
   .answer pre, .table-scroll {
     background:
-      linear-gradient(to right, var(--code-bg) 30%, rgba(243, 245, 248, 0)) left / 28px 100% no-repeat local,
-      linear-gradient(to left, var(--code-bg) 30%, rgba(243, 245, 248, 0)) right / 28px 100% no-repeat local,
-      radial-gradient(farthest-side at 0 50%, rgba(23, 30, 41, .14), transparent) left / 10px 100% no-repeat scroll,
-      radial-gradient(farthest-side at 100% 50%, rgba(23, 30, 41, .14), transparent) right / 10px 100% no-repeat scroll,
+      linear-gradient(to right, var(--code-bg) 30%, rgba(16, 18, 21, 0)) left / 28px 100% no-repeat local,
+      linear-gradient(to left, var(--code-bg) 30%, rgba(16, 18, 21, 0)) right / 28px 100% no-repeat local,
+      radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, .35), transparent) left / 10px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, .35), transparent) right / 10px 100% no-repeat scroll,
       var(--code-bg);
   }
   .answer pre code { background: none; border: 0; padding: 0; font-size: .82rem; line-height: 1.6; }
@@ -252,23 +258,23 @@
   .answer .embed { display: block; width: 100%; height: min(70vh, 560px); margin: 0 0 1em; border: 0; border-radius: 8px; box-shadow: 0 0 0 1px var(--line-soft); background: var(--card); }
   .answer img { max-width: 100%; height: auto; border-radius: 8px; box-shadow: 0 0 0 1px var(--line-soft); }
 
-  .failure { margin: 8px 0 0; padding: 12px 14px; border-radius: 8px; background: var(--deep-tint); color: var(--failure-ink); font-size: .95rem; }
+  .failure { margin: 8px 0 0; padding: 12px 14px; border-radius: 8px; background: var(--accent-tint); color: var(--failure-ink); font-size: .95rem; }
   .failure strong { display: block; font-weight: 600; margin-bottom: 2px; }
   .failure pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font: .82rem/1.5 var(--mono); }
 
   /* the process, on demand */
   .turn-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); font-size: .86rem; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .steps-toggle { border: 0; background: none; padding: 0; color: var(--deep); font-size: .86rem; text-underline-offset: 3px; }
+  .steps-toggle { border: 0; background: none; padding: 0; color: var(--accent); font-size: .86rem; text-underline-offset: 3px; }
   .steps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 2px; }
   .step > summary, .step.note { display: flex; gap: 10px; align-items: baseline; padding: 5px 8px; border-radius: 6px; font-size: .88rem; color: var(--ink-soft); }
   .step > summary { cursor: pointer; list-style: none; }
   .step > summary::-webkit-details-marker { display: none; }
-  .step .who { flex: none; color: var(--deep); font-size: .8rem; }
+  .step .who { flex: none; color: var(--accent); font-size: .8rem; }
   .step > summary::before, .step.note::before { content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 2px 0; align-self: center; }
   .step > summary::before { border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform .2s var(--ease-out); }
   .step[open] > summary::before { transform: rotate(45deg); }
   .step .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .step.failed .what { color: var(--deep); }
+  .step.failed .what { color: var(--accent); }
   .step pre { margin: 4px 8px 10px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--line-soft); border-radius: 6px; font: .78rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--ink-soft); }
   .step pre.out { color: var(--ink); }
   .step.reasoning .what { font-style: italic; color: var(--muted); }
@@ -278,35 +284,35 @@
   #scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity .3s var(--ease-out); }
   #drawer {
     position: fixed; z-index: 40; top: 0; bottom: 0; left: 0; width: min(380px, 88vw);
-    background: var(--card); box-shadow: 0 0 0 1px var(--line-soft), 24px 0 60px -30px rgba(23, 30, 41, .45);
+    background: var(--card); box-shadow: 0 0 0 1px var(--line-soft), 24px 0 60px -30px rgba(0, 0, 0, .60);
     display: flex; flex-direction: column; transform: translateX(-102%); visibility: hidden;
     transition: transform .38s var(--ease-out), visibility 0s linear .38s;
   }
   body.drawer-open #scrim { opacity: 1; pointer-events: auto; }
   body.drawer-open #drawer { transform: none; visibility: visible; transition: transform .38s var(--ease-out); }
   .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 14px 10px 22px; }
-  .drawer-head h2 { margin: 0; font-size: 1.15rem; font-weight: 600; color: var(--deep); }
+  .drawer-head h2 { margin: 0; font-size: 1.15rem; font-weight: 600; color: var(--accent); }
   .drawer-head .close { position: static; }
   #history { list-style: none; margin: 0; padding: 4px 10px 24px; overflow-y: auto; flex: 1; }
   #history button {
     width: 100%; text-align: left; border: 0; background: none; border-radius: 8px; padding: 9px 12px;
     display: grid; gap: 1px; transition: background-color .15s;
   }
-  #history button[aria-current="true"] { background: var(--deep-tint); }
-  #history button[aria-current="true"] .t { color: var(--deep); }
+  #history button[aria-current="true"] { background: var(--accent-tint); }
+  #history button[aria-current="true"] .t { color: var(--accent); }
   #history .t { font-size: .95rem; line-height: 1.4; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   #history .d { font-size: .8rem; color: var(--muted); }
   .history-empty { padding: 8px 22px; color: var(--muted); font-size: .95rem; }
 
   @media (hover: hover) {
     .corner:hover { background: var(--band-deep); color: var(--ink); }
-    #send:hover:not(:disabled) { background: var(--red-press); }
+    #send:hover:not(:disabled) { background: var(--accent-press); }
     #attach:hover:not(:disabled) { background: var(--band-deep); color: var(--ink); }
     #stop:hover { background: var(--line); }
-    .attached button:hover { background: var(--deep); }
-    .shots a:hover img { box-shadow: 0 0 0 1px var(--deep); }
-    .pill:hover { background: var(--deep); color: #fff; }
-    .turn > summary:hover .q { color: var(--deep); }
+    .attached button:hover { background: var(--accent); }
+    .shots a:hover img { box-shadow: 0 0 0 1px var(--accent); }
+    .pill:hover { background: var(--accent); color: var(--band); }
+    .turn > summary:hover .q { color: var(--accent); }
     .steps-toggle:hover { text-decoration: underline; }
     .step > summary:hover { background: var(--band); }
     #history button:hover { background: var(--band); }
@@ -338,23 +344,24 @@
 </style>
 </head>
 <body class="empty">
-<button class="corner" id="history-btn" type="button" aria-label="History" aria-expanded="false" aria-controls="drawer">
+<button class="corner" id="history-btn" type="button" aria-label="Histórico" aria-expanded="false" aria-controls="drawer">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4.5V8H7"/><path d="M12 7.5V12l3 2"/></svg>
 </button>
-<button class="corner" id="share-btn" type="button" aria-label="Copy link to this conversation" title="Copy link" hidden>
+<button class="corner" id="share-btn" type="button" aria-label="Copiar link desta conversa" title="Copiar link" hidden>
   <svg class="link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
   <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
 </button>
-<button class="corner" id="new-btn" type="button" aria-label="New question">
+<button class="corner" id="new-btn" type="button" aria-label="Nova conversa">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
 </button>
 
 <main>
   <h1 class="sr-only">Pris</h1>
   <section id="intro">
-    <img id="mark" class="spin" src="/assets/pokemod-mark.png" alt="" width="52" height="52">
-    <h2>What should we check?</h2>
-    <p>Ask about a Pokemod user, device or game account. Answers come from Signals. Ask a follow-up for the rows or the query behind them.</p>
+    <span id="mark" class="mark spin" aria-hidden="true">✦</span>
+    <h2>O que a gente vai caçar hoje?</h2>
+    <div class="rule" aria-hidden="true"></div>
+    <p>Pergunte o que quiser: código, caixa de entrada, casa, inventário, preço, praia. Eu abro o caminho, executo e devolvo o resultado. Sem encheção de linguiça, sem disclaimer. <span class="accent">✦</span></p>
   </section>
 
   <div id="thread"></div>
@@ -362,23 +369,23 @@
   <div id="dock">
     <form id="composer">
       <div id="tray" hidden></div>
-      <button id="attach" type="button" aria-label="Attach images or files">
+      <button id="attach" type="button" aria-label="Anexar imagens ou arquivos">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 15.5-4.8-4.8L7 19.5"/></svg>
       </button>
       <input id="files" type="file" multiple hidden>
-      <textarea id="input" rows="1" placeholder="Describe the user's claim, or ask about an email, device or account" aria-label="Question" required></textarea>
-      <button id="stop" type="button" aria-label="Stop" title="Stop" hidden>
+      <textarea id="input" rows="1" placeholder="Manda o que precisa. Se for técnico, vai direto." aria-label="Pergunta" required></textarea>
+      <button id="stop" type="button" aria-label="Parar" title="Parar" hidden>
         <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
       </button>
-      <button id="send" type="submit" aria-label="Ask">
+      <button id="send" type="submit" aria-label="Enviar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
       </button>
     </form>
-    <p id="readonly-note">A colleague's conversation, shared with you to read. Start your own with +.</p>
+    <p id="readonly-note">Conversa de outra pessoa, só leitura. Comece a sua com +.</p>
     <div id="examples">
-      <button class="pill" type="button" data-select="user@example.com">Was a banned user running other tools?</button>
-      <button class="pill" type="button" data-select="user@example.com">What happened to a user's game accounts?</button>
-      <button class="pill" type="button" data-select="0123456789abcdef">Which tools were seen on a device?</button>
+      <button class="pill" type="button" data-select="P10">Quantos P10 eu ainda tenho?</button>
+      <button class="pill" type="button" data-select="SSD 2TB">Quanto está o SSD 2TB no Mercado Livre?</button>
+      <button class="pill" type="button" data-select="maré baixa">Qual a maré baixa mais baixa em Floripa essa semana?</button>
     </div>
   </div>
 </main>
@@ -386,8 +393,8 @@
 <div id="scrim"></div>
 <aside id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" inert>
   <div class="drawer-head">
-    <h2 id="drawer-title">History</h2>
-    <button class="corner close" id="drawer-close" type="button" aria-label="Close history">
+    <h2 id="drawer-title">Histórico</h2>
+    <button class="corner close" id="drawer-close" type="button" aria-label="Fechar histórico">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
   </div>
@@ -403,8 +410,8 @@
     </summary>
     <div class="turn-body">
       <div class="shots" hidden></div>
-      <div class="live"><span class="working-mark"><img src="/assets/pokemod-mark.png" alt=""></span><span class="live-label" role="status">Reading the question</span><span class="elapsed" aria-hidden="true">0:00</span></div>
-      <p class="thought" role="button" tabindex="0" aria-expanded="false" title="Show the full reasoning" hidden></p>
+      <div class="live"><span class="working-mark"><span class="glyph">✦</span></span><span class="live-label" role="status">Lendo a pergunta</span><span class="elapsed" aria-hidden="true">0:00</span></div>
+      <p class="thought" role="button" tabindex="0" aria-expanded="false" title="Ver o raciocínio inteiro" hidden></p>
       <div class="answer" hidden></div>
       <div class="failure" hidden></div>
       <div class="turn-foot" hidden>
@@ -418,9 +425,9 @@
 
 <script>
 const EXAMPLES = [
-  "user@example.com says he was banned without using any other tools. Check it.",
-  "What happened to the game accounts of user@example.com in the last 30 days?",
-  "Which tools were seen on the device with SSAID 0123456789abcdef, and when?",
+  "Quantos P10 eu ainda tenho? Confere no inventário.",
+  "Quanto está o SSD 2TB no Mercado Livre agora?",
+  "Qual a maré baixa mais baixa em Floripa essa semana?",
 ];
 
 const body = document.body;
@@ -466,7 +473,7 @@ function markdown(text) {
     if (/^([a-z][a-z0-9+.-]*:|\/)/i.test(src) && !src.startsWith("/api/files/")) {
       const link = document.createElement("a");
       link.href = src; link.rel = "noopener noreferrer"; link.target = "_blank";
-      link.textContent = img.alt ? `Image: ${img.alt}` : "External image";
+      link.textContent = img.alt ? `Imagem: ${img.alt}` : "Imagem externa";
       img.replaceWith(link);
       continue;
     }
@@ -520,25 +527,25 @@ function label(ev) {
   const gateway = ev.name.match(/^mcp__(?!dozzle__)(\w+?)__(list_sources|describe|sql|search)$/);
   if (gateway) {
     const [, host, tool] = gateway;
-    if (tool === "list_sources") return `Listing ${host}'s databases`;
-    if (tool === "describe") return `Looking at ${i.table ? `table ${i.table}` : (i.database ? `database ${i.database}` : i.source)} on ${host}`;
-    return `${tool === "sql" ? "Querying" : "Searching"} ${i.source} on ${host}`;
+    if (tool === "list_sources") return `Listando bases do ${host}`;
+    if (tool === "describe") return `Olhando ${i.table ? `tabela ${i.table}` : (i.database ? `base ${i.database}` : i.source)} no ${host}`;
+    return `${tool === "sql" ? "Consultando" : "Buscando"} ${i.source} no ${host}`;
   }
   switch (ev.name) {
     case "Bash": return i.description ? i.description : i.command.split("\n")[0];
-    case "Agent": return `Starting an investigator: ${i.description}`;
-    case "Read": return i.file_path.endsWith("signals-README.md") ? "Reading the Signals data model" : `Reading ${i.file_path.split("/").pop()}`;
-    case "Write": return `Writing ${i.file_path.split("/").pop()}`;
-    case "Edit": return `Editing ${i.file_path.split("/").pop()}`;
-    case "Grep": return i.path && !i.path.endsWith("signals-README.md") ? `Searching ${i.path.split("/").pop()}` : "Searching the Signals data model"; // path is optional
-    case "WebSearch": return `Searching the web: ${i.query}`;
-    case "WebFetch": return `Reading ${new URL(i.url).hostname}`;
-    case "mcp__dozzle__list_hosts": return "Listing the servers";
-    case "mcp__dozzle__list_containers": return "Listing containers";
-    case "mcp__dozzle__get_container_logs": return "Reading container logs";
-    case "mcp__dozzle__search_container_logs": return `Searching container logs for “${i.query}”`;
-    case "mcp__dozzle__get_container_stats": return "Checking container CPU and memory";
-    case "Glob": return "Looking through the workspace";
+    case "Agent": return `Soltando um investigador: ${i.description}`;
+    case "Read": return `Lendo ${i.file_path.split("/").pop()}`;
+    case "Write": return `Escrevendo ${i.file_path.split("/").pop()}`;
+    case "Edit": return `Editando ${i.file_path.split("/").pop()}`;
+    case "Grep": return i.path ? `Buscando em ${i.path.split("/").pop()}` : "Buscando no workspace"; // path is optional
+    case "WebSearch": return `Busca na web: ${i.query}`;
+    case "WebFetch": return `Abrindo ${new URL(i.url).hostname}`;
+    case "mcp__dozzle__list_hosts": return "Listando servidores";
+    case "mcp__dozzle__list_containers": return "Listando containers";
+    case "mcp__dozzle__get_container_logs": return "Lendo logs do container";
+    case "mcp__dozzle__search_container_logs": return `Buscando “${i.query}” nos logs`;
+    case "mcp__dozzle__get_container_stats": return "Checando CPU e memória do container";
+    case "Glob": return "Varrendo o workspace";
     default: return ev.name;
   }
 }
@@ -592,7 +599,7 @@ class Turn {
       const a = document.createElement("a");
       a.href = fileUrl("uploads", name); a.target = "_blank"; a.rel = "noopener";
       const img = document.createElement("img");
-      img.src = a.href; img.alt = "Attached image";
+      img.src = a.href; img.alt = "Imagem anexada";
       a.append(img);
       box.append(a);
     }
@@ -636,14 +643,14 @@ class Turn {
   }
 
   event(ev) {
-    const who = ev.agent ? "Investigator" : null;
+    const who = ev.agent ? "Investigador" : null;
     switch (ev.type) {
       case "thinking": {
         // Summaries can be empty (the model thought but left nothing to summarise).
         const text = plain(ev.text);
         if (!text) return;
         if (this.live) this.muse(text);
-        const label = who === null ? "Thinking" : `${who} · thinking`;
+        const label = who === null ? "Pensando" : `${who} · pensando`;
         const first = text.split(/(?<=[.!?])\s/)[0];
         if (first === text) {
           this.addNote(label, text);
@@ -658,13 +665,13 @@ class Turn {
         return;
       }
       case "text":
-        if (ev.agent) { this.addNote(who, ev.text); this.status(`Investigator: ${ev.text.split("\n")[0]}`); return; }
+        if (ev.agent) { this.addNote(who, ev.text); this.status(`${who}: ${ev.text.split("\n")[0]}`); return; }
         this.flushText();
         this.pendingText = ev.text;
         this.status(ev.text.split("\n")[0]);
         return;
       case "prompt":
-        if (ev.agent) this.addNote("Task", ev.text);
+        if (ev.agent) this.addNote("Tarefa", ev.text);
         return;
       case "tool_use": {
         if (!ev.agent) this.flushText();
@@ -674,7 +681,7 @@ class Turn {
         pre.textContent = ev.name === "Bash" ? ev.input.command : JSON.stringify(ev.input, null, 2);
         d.append(pre);
         this.steps.set(ev.id, d);
-        this.status(ev.agent ? `Investigator: ${what}` : what);
+        this.status(ev.agent ? `${who}: ${what}` : what);
         return;
       }
       case "tool_result": {
@@ -689,12 +696,12 @@ class Turn {
       }
       case "result":
         this.finish(ev.duration_ms);
-        if (ev.interrupted) this.fail("Stopped here", "");
-        else if (ev.is_error) this.fail(`The Pris stopped (${ev.subtype})`, ev.errors && ev.errors.length ? ev.errors.join("\n") : ev.result);
+        if (ev.interrupted) this.fail("Parei aqui", "");
+        else if (ev.is_error) this.fail(`A Pris parou (${ev.subtype})`, ev.errors && ev.errors.length ? ev.errors.join("\n") : ev.result);
         return;
       case "error":
         this.finish(Date.now() - this.started);
-        this.fail("The Pris hit an error", ev.message);
+        this.fail("A Pris quebrou", ev.message);
         return;
       case "other":
         this.addNote(who, `(${ev.kind})`);
@@ -717,7 +724,7 @@ class Turn {
       this.pendingText = null;
     }
     const n = this.$(".steps").children.length;
-    this.$(".steps-toggle").textContent = `Show steps (${n})`;
+    this.$(".steps-toggle").textContent = `Ver passos (${n})`;
     this.$(".stats").textContent = clock(ms);
     this.$(".when").textContent = clock(ms);
     this.$(".turn-foot").hidden = n === 0;
@@ -737,7 +744,7 @@ class Turn {
     const b = this.$(".steps-toggle");
     list.hidden = !list.hidden;
     b.setAttribute("aria-expanded", String(!list.hidden));
-    b.textContent = `${list.hidden ? "Show" : "Hide"} steps (${list.children.length})`;
+    b.textContent = `${list.hidden ? "Ver" : "Ocultar"} passos (${list.children.length})`;
   }
 }
 
@@ -844,17 +851,17 @@ async function watch(r, turn, controller) {
   if (turn.done) { setBusy(false); input.focus(); return; }
   if (current === null) {
     turn.finish(Date.now() - turn.started);
-    turn.fail("The connection closed before the Pris started", "Ask again.");
+    turn.fail("A conexão caiu antes de eu começar", "Manda de novo.");
     setBusy(false);
     return;
   }
-  turn.status("Reconnecting");
+  turn.status("Reconectando");
   await visible();
   try {
     await openConversation(current);
   } catch (err) {
     turn.finish(Date.now() - turn.started);
-    turn.fail("Couldn't reconnect to the Pris", `${err}\nOpen this question from History to see where it got to.`);
+    turn.fail("Não consegui reconectar", `${err}\nAbre essa pergunta no histórico pra ver até onde eu cheguei.`);
     setBusy(false);
     throw err;
   }
@@ -877,13 +884,13 @@ async function ask(question, images, files) {
     });
   } catch (err) {
     turn.finish(Date.now() - turn.started);
-    turn.fail("Couldn't reach the Pris", String(err));
+    turn.fail("Não alcancei a Pris", String(err));
     setBusy(false);
     throw err;
   }
   if (!r.ok) {
     turn.finish(Date.now() - turn.started);
-    turn.fail(`The Pris refused the question (HTTP ${r.status})`, await r.text());
+    turn.fail(`A Pris recusou a pergunta (HTTP ${r.status})`, await r.text());
     setBusy(false);
     return;
   }
@@ -893,21 +900,21 @@ async function ask(question, images, files) {
 // The running turn's stream shows the message as its own turn once the agent takes it.
 async function steer(question, images, files) {
   const turn = stream.turn;
-  turn.status("Switching to your new message");
+  turn.status("Trocando pra sua mensagem nova");
   const r = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ conversation_id: current, message: question, images, files }),
   });
   if (!r.ok) {
-    turn.fail(`The Pris refused the message (HTTP ${r.status})`, await r.text());
+    turn.fail(`A Pris recusou a mensagem (HTTP ${r.status})`, await r.text());
     return;
   }
   await r.text();
 }
 
 async function stopTurn() {
-  stream.turn.status("Stopping");
+  stream.turn.status("Parando");
   const r = await fetch(`/api/conversations/${current}/stop`, { method: "POST" });
   if (!r.ok) throw new Error(`stop: HTTP ${r.status} ${await r.text()}`);
 }
@@ -924,7 +931,7 @@ async function openConversation(id) {
   let turn = null;
   events.forEach((ev, n) => {
     if (ev.type === "user") {
-      if (turn && !turn.done) { turn.finish(0); turn.fail("This answer never finished", ""); }
+      if (turn && !turn.done) { turn.finish(0); turn.fail("Essa resposta não terminou", ""); }
       turn = new Turn(ev.text, running && n === lastQuestion ? ev.at * 1000 : null);
       turn.attachments(ev);
       return;
@@ -936,7 +943,7 @@ async function openConversation(id) {
   transition(() => setEmpty(false));
   thread.lastElementChild.scrollIntoView({ block: "start" });
   if (!running) {
-    if (turn && !turn.done) { turn.finish(0); turn.fail("This answer never finished", ""); }
+    if (turn && !turn.done) { turn.finish(0); turn.fail("Essa resposta não terminou", ""); }
     setBusy(false);
     return;
   }
@@ -1020,7 +1027,7 @@ function renderTray(overflow) {
     }
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.setAttribute("aria-label", `Remove ${a.kind === "image" ? `image ${i + 1}` : a.name}`);
+    rm.setAttribute("aria-label", `Remover ${a.kind === "image" ? `imagem ${i + 1}` : a.name}`);
     rm.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
     rm.onclick = () => { attachments.splice(i, 1); renderTray(false); input.focus(); };
     box.append(shown, rm);
@@ -1029,7 +1036,7 @@ function renderTray(overflow) {
   if (overflow) {
     const note = document.createElement("span");
     note.className = "tray-note";
-    note.textContent = `Up to ${MAX_IMAGES} images and ${MAX_FILES} files per message`;
+    note.textContent = `Até ${MAX_IMAGES} imagens e ${MAX_FILES} arquivos por mensagem`;
     tray.append(note);
   }
   tray.hidden = tray.children.length === 0;
@@ -1055,7 +1062,7 @@ async function loadHistory() {
   if (items.length === 0) {
     const li = document.createElement("li");
     li.className = "history-empty";
-    li.textContent = "No questions yet. Each one you ask is kept here.";
+    li.textContent = "Nada ainda. Cada pergunta que você fizer fica aqui.";
     historyList.append(li);
     return;
   }
@@ -1148,8 +1155,8 @@ document.getElementById("new-btn").onclick = reset;
 shareBtn.onclick = async () => {
   await navigator.clipboard.writeText(`${location.origin}/c/${current}`);
   shareBtn.classList.add("copied");
-  shareBtn.setAttribute("aria-label", "Link copied");
-  setTimeout(() => { shareBtn.classList.remove("copied"); shareBtn.setAttribute("aria-label", "Copy link to this conversation"); }, 1600);
+  shareBtn.setAttribute("aria-label", "Link copiado");
+  setTimeout(() => { shareBtn.classList.remove("copied"); shareBtn.setAttribute("aria-label", "Copiar link desta conversa"); }, 1600);
 };
 const mark = document.getElementById("mark");
 mark.onanimationend = () => mark.classList.remove("spin");
