@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -10,6 +11,8 @@ from croniter import croniter
 from pris.config import DB_PATH
 
 TZ = ZoneInfo("America/Sao_Paulo")
+
+DELIVER_TARGET = re.compile(r"-?\d+(:\d+)?")
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -156,6 +159,8 @@ def conversation_events(conversation_id: str, after: int = 0) -> list[dict]:
 
 
 def search_sessions(query: str, limit: int = 15) -> list[dict]:
+    # Raw text is not valid FTS5 syntax ("wi-fi" parses as column "fi"), so each word is matched as a quoted phrase.
+    match = "text : (" + " ".join('"' + t.replace('"', '""') + '"' for t in query.split()) + ")"
     rows = _conn.execute(
         """
         SELECT events_fts.conversation_id, c.source, c.user_id, c.title, events_fts.role,
@@ -167,7 +172,7 @@ def search_sessions(query: str, limit: int = 15) -> list[dict]:
         ORDER BY events_fts.ts DESC
         LIMIT ?
         """,
-        (query, limit),
+        (match, limit),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -227,11 +232,15 @@ def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None, n
         return croniter(schedule_expr, now_dt).get_next(datetime).timestamp()
     if kind == "interval":
         minutes = int(schedule_expr)
+        if minutes < 1:
+            raise ValueError(f"interval must be at least 1 minute, got {schedule_expr!r}")
         return (now_dt + timedelta(minutes=minutes)).timestamp()
     if kind == "once":
         dt = datetime.fromisoformat(run_at)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=TZ)
+        if dt <= now_dt:
+            raise ValueError(f"run_at is in the past: {run_at}")
         return dt.timestamp()
     raise ValueError(f"Unknown cron kind: {kind}")
 
@@ -251,6 +260,8 @@ def add_cron_job(
     job_id: str | None = None,
     enabled: bool = True,
 ) -> dict:
+    if DELIVER_TARGET.fullmatch(deliver_chat_id) is None:
+        raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {deliver_chat_id!r}")
     jid = job_id or uuid.uuid4().hex[:12]
     next_ts = compute_next_run(kind, schedule_expr, run_at) if enabled else None
     _conn.execute(
@@ -269,6 +280,8 @@ def update_cron_job(job_id: str, **fields) -> dict | None:
     for k in ("name", "enabled", "kind", "schedule_expr", "run_at", "prompt", "deliver_chat_id"):
         if k in fields and fields[k] is not None:
             cur[k] = 1 if (k == "enabled" and fields[k]) else (0 if k == "enabled" else fields[k])
+    if DELIVER_TARGET.fullmatch(cur["deliver_chat_id"]) is None:
+        raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {cur['deliver_chat_id']!r}")
     cur["next_run_at"] = compute_next_run(cur["kind"], cur["schedule_expr"], cur["run_at"]) if cur["enabled"] else None
     _conn.execute(
         "UPDATE cron_jobs SET name=?, enabled=?, kind=?, schedule_expr=?, run_at=?, prompt=?, deliver_chat_id=?, next_run_at=? WHERE id=?",
@@ -293,7 +306,13 @@ def due_cron_jobs(now_ts: float | None = None) -> list[dict]:
 
 def mark_cron_ran(job: dict, status: str) -> None:
     now = time.time()
-    if job["kind"] == "once":
+    if status == "running":
+        # A job stays due while it runs, so a restart in the middle of the run fires it again.
+        _conn.execute(
+            "UPDATE cron_jobs SET last_run_at = ?, last_status = ? WHERE id = ?",
+            (now, status, job["id"]),
+        )
+    elif job["kind"] == "once":
         _conn.execute(
             "UPDATE cron_jobs SET enabled = 0, last_run_at = ?, last_status = ?, next_run_at = NULL WHERE id = ?",
             (now, status, job["id"]),

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import sys
 from collections.abc import AsyncIterable, AsyncIterator
 from pathlib import Path
@@ -36,6 +37,8 @@ from pris.config import (
 TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill", "Agent"]
 SUBAGENT_TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill"]
 
+log = logging.getLogger("pris.agent")
+
 PRIS_MCP_TOOLS = [
     "mcp__pris__ha_list_entities",
     "mcp__pris__ha_get_state",
@@ -49,12 +52,6 @@ PRIS_MCP_TOOLS = [
     "mcp__pris__send_telegram",
     "mcp__pris__speak_tts",
 ]
-
-
-def _skills() -> list[str]:
-    if not SKILLS_DIR.is_dir():
-        return []
-    return sorted(p.name for p in SKILLS_DIR.iterdir() if (p / "SKILL.md").is_file())
 
 
 def _memory_topics() -> list[str]:
@@ -173,7 +170,6 @@ def _options(
                 description=load_prompt("worker-description"),
                 prompt=sys_prompt + "\n\n" + load_prompt("worker"),
                 tools=SUBAGENT_TOOLS + PRIS_MCP_TOOLS,
-                skills=_skills(),
                 model=cfg.subagent_model,
             )
         },
@@ -183,6 +179,8 @@ def _options(
         },
         resume=conversation_id if resume else None,
         session_id=None if resume else conversation_id,
+        # The CLI writes an inline screenshot twice on one stdout line, which passes the SDK's 1 MB default.
+        max_buffer_size=16 * 1024 * 1024,
     )
 
 
@@ -275,44 +273,62 @@ class Turn:
         self.in_flight = False
         self.interrupting = False
         self.finished = False
+        self.failed: BaseException | None = None
 
     async def events(self) -> AsyncIterator[dict]:
-        CLAUDE_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        options = _options(
-            self.cfg,
-            self.conversation_id,
-            self.user_name,
-            self.channel,
-            self.model,
-            self.conversation,
-            self.resume,
-            enable_browser=self.enable_browser,
-        )
-        async with ClaudeSDKClient(options) as client:
-            self.client = client
-            await client.query(_user_message(self.prompt, self.images))
-            self.in_flight = True
-            self.ready.set()
-            async for message in client.receive_messages():
-                events = _browser_events(message)
-                if not isinstance(message, ResultMessage):
-                    for event in events:
-                        yield event
-                    continue
-                self.in_flight = False
-                yield events[0] | {"interrupted": self.interrupting}
-                self.interrupting = False
-                if not self.pending:
-                    self.finished = True
-                    return
-                steered, self.pending = self.pending, []
-                for _, _, user_event in steered:
-                    yield user_event
-                await client.query(_user_message(
-                    "\n\n".join(prompt for prompt, _, _ in steered),
-                    [image for _, images, _ in steered for image in images],
-                ))
+        try:
+            CLAUDE_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            options = _options(
+                self.cfg,
+                self.conversation_id,
+                self.user_name,
+                self.channel,
+                self.model,
+                self.conversation,
+                self.resume,
+                enable_browser=self.enable_browser,
+            )
+            async with ClaudeSDKClient(options) as client:
+                self.client = client
+                await client.query(_user_message(self.prompt, self.images))
                 self.in_flight = True
+                self.ready.set()
+                async for message in client.receive_messages():
+                    if isinstance(message, SystemMessage) and message.subtype == "init":
+                        # Init can still list a server as pending and never carries the failure reason.
+                        if any(server["status"] != "connected" for server in message.data["mcp_servers"]):
+                            for server in (await client.get_mcp_status())["mcpServers"]:
+                                if server["status"] != "connected":
+                                    # The SDK sets "error" only on a failed server.
+                                    log.error(
+                                        "MCP server %s is %s in conversation %s: %s",
+                                        server["name"], server["status"], self.conversation_id, server.get("error"),
+                                    )
+                    events = _browser_events(message)
+                    if not isinstance(message, ResultMessage):
+                        for event in events:
+                            yield event
+                        continue
+                    self.in_flight = False
+                    yield events[0] | {"interrupted": self.interrupting}
+                    self.interrupting = False
+                    if not self.pending:
+                        self.finished = True
+                        return
+                    steered, self.pending = self.pending, []
+                    for _, _, user_event in steered:
+                        yield user_event
+                    await client.query(_user_message(
+                        "\n\n".join(prompt for prompt, _, _ in steered),
+                        [image for _, images, _ in steered for image in images],
+                    ))
+                    self.in_flight = True
+        except BaseException as e:
+            self.failed = e
+            raise
+        finally:
+            # Wakes a stop or steer that arrived while the turn was still starting.
+            self.ready.set()
 
     async def _interrupt(self) -> None:
         await self.ready.wait()
@@ -328,3 +344,5 @@ class Turn:
     async def steer(self, prompt: str, images: list[dict], user_event: dict) -> None:
         self.pending.append((prompt, images, user_event))
         await self._interrupt()
+        if self.failed is not None:
+            raise RuntimeError("the turn died before the message could be steered into it") from self.failed

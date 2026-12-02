@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hmac
 import json
+import logging
 import re
 import time
 import uuid
@@ -18,6 +19,8 @@ from pris import db
 from pris.agent import Turn
 from pris.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.runtime import RUNS, Run, _drive, _log_failure, collect_turn_output, ensure_conv_dirs, start_or_steer
+
+log = logging.getLogger("pris.app")
 
 STATIC = Path(__file__).parent / "static"
 INDEX = STATIC / "index.html"
@@ -54,7 +57,8 @@ async def _tail(conversation_id: str, after: int):
         await changed.wait()
 
 
-web_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+# Uploads arrive base64-encoded inside the JSON body of /api/chat, which is buffered whole in memory.
+web_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, max_body_size=64 * 1024 * 1024)
 if (STATIC / "assets").is_dir():
     web_app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 
@@ -232,9 +236,13 @@ def _clean_tts(text: str) -> str:
     return _MD_STRIP.sub("", text).strip()
 
 
-async def _announce_when_done(collecting: asyncio.Task) -> None:
+async def _announce_when_done(collecting: asyncio.Task, conversation_id: str, after: int) -> None:
     cfg = load_config()
     text, _, error = await collecting
+    # A turn that did not fail ends with its result event. One interrupted by shutdown or a stop has no answer.
+    if not error and db.conversation_events(conversation_id, after)[-1]["interrupted"]:
+        log.warning("Voice turn %s interrupted: nothing to announce", conversation_id)
+        return
     async with httpx.AsyncClient(timeout=30.0) as client:
         r = await client.post(
             f"{cfg.ha_url}/api/services/assist_satellite/announce",
@@ -297,7 +305,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
         if conv_id is not None and (busy or time.time() - db.get_conversation(conv_id)["last_activity_at"] > 1200):
             conv_id = None
 
-        user_event = {"type": "user", "text": user_text.strip(), "at": time.time()}
+        user_event = {"type": "user", "text": user_text.strip(), "images": [], "files": [], "at": time.time()}
         actual_id, after, _, _ = await start_or_steer(
             cfg=cfg,
             conversation_id=conv_id,
@@ -318,7 +326,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
         text, _, error = collecting.result()
         reply = _clean_tts(f"Erro: {error}" if error else text)
     else:
-        late = asyncio.create_task(_announce_when_done(collecting))
+        late = asyncio.create_task(_announce_when_done(collecting, actual_id, after))
         _late_answers.add(late)
         late.add_done_callback(_late_answers.discard)
         late.add_done_callback(_log_failure)

@@ -45,6 +45,9 @@ async def _drive(conversation_id: str, run: Run) -> None:
         async for event in run.turn.events():
             db.append_event(conversation_id, event)
             run.notify()
+    except asyncio.CancelledError:
+        db.append_event(conversation_id, {"type": "error", "message": "interrupted by shutdown"})
+        raise
     except Exception as e:
         db.append_event(conversation_id, {"type": "error", "message": f"{type(e).__name__}: {e}"})
         raise
@@ -131,6 +134,9 @@ async def collect_turn_output(conversation_id: str, after: int) -> tuple[str, li
             seen += 1
             if ev["type"] == "error":
                 error = ev["message"]
+            elif ev["type"] == "result" and ev["interrupted"]:
+                # A stop or steer ends the turn with an error_during_execution result; that is not a failure.
+                continue
             elif ev["type"] == "result" and ev["is_error"]:
                 # A failed API call has no errors list; its message is the result text.
                 error = "; ".join(str(x) for x in ev["errors"]) if ev["errors"] else ev["result"]

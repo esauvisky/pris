@@ -1,10 +1,12 @@
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
 import httpx
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from pris import db
 from pris.config import load_config
@@ -17,13 +19,19 @@ def _ha_headers(cfg) -> dict[str, str]:
     return {"Authorization": f"Bearer {cfg.ha_token}", "Content-Type": "application/json"}
 
 
+def _raise_for_status(r: httpx.Response) -> None:
+    # The model only sees the text of a ToolError. Not httpx's own message: it carries the URL, and Telegram's has the bot token.
+    if not r.is_success:
+        raise ToolError(f"HTTP {r.status_code}: {r.text[:500]}")
+
+
 @mcp.tool()
 async def ha_list_entities(domain: str = "", search: str = "") -> str:
     """List Home Assistant entities, optionally filtered by domain (e.g. light, switch, climate) or substring search."""
     cfg = load_config()
     async with httpx.AsyncClient(timeout=20.0) as client:
         r = await client.get(f"{cfg.ha_url}/api/states", headers=_ha_headers(cfg))
-    r.raise_for_status()
+    _raise_for_status(r)
     items = r.json()
     dom = domain.strip().lower()
     q = search.strip().lower()
@@ -45,7 +53,7 @@ async def ha_get_state(entity_id: str) -> str:
     cfg = load_config()
     async with httpx.AsyncClient(timeout=20.0) as client:
         r = await client.get(f"{cfg.ha_url}/api/states/{entity_id}", headers=_ha_headers(cfg))
-    r.raise_for_status()
+    _raise_for_status(r)
     return json.dumps(r.json(), ensure_ascii=False)
 
 
@@ -59,7 +67,7 @@ async def ha_call_service(domain: str, service: str, data: dict | None = None) -
             headers=_ha_headers(cfg),
             json=data or {},
         )
-    r.raise_for_status()
+    _raise_for_status(r)
     return json.dumps(r.json(), ensure_ascii=False)
 
 
@@ -69,7 +77,7 @@ async def ha_list_services(domain: str = "") -> str:
     cfg = load_config()
     async with httpx.AsyncClient(timeout=20.0) as client:
         r = await client.get(f"{cfg.ha_url}/api/services", headers=_ha_headers(cfg))
-    r.raise_for_status()
+    _raise_for_status(r)
     services = r.json()
     if domain:
         d = domain.strip().lower()
@@ -79,8 +87,11 @@ async def ha_list_services(domain: str = "") -> str:
 
 @mcp.tool()
 def session_search(query: str, limit: int = 15) -> str:
-    """Full-text search across past Pris conversations (FTS5 syntax supported)."""
-    rows = db.search_sessions(query, limit=limit)
+    """Full-text search across past Pris conversations. Matches messages containing every word of the query."""
+    try:
+        rows = db.search_sessions(query, limit=limit)
+    except sqlite3.OperationalError as e:
+        raise ToolError(f"invalid search query: {e}") from e
     return json.dumps(rows, ensure_ascii=False)
 
 
@@ -99,16 +110,19 @@ def cron_add(
     run_at: str | None = None,
     deliver_chat_id: str | None = None,
 ) -> str:
-    """Add a cron job. kind: cron (5-field expr in schedule_expr) | interval (minutes in schedule_expr) | once (ISO timestamp in run_at)."""
+    """Add a cron job. kind: cron (5-field expr in schedule_expr) | interval (minutes in schedule_expr) | once (ISO timestamp in run_at). deliver_chat_id: <chat_id> or <chat_id>:<topic_id>."""
     cfg = load_config()
-    job = db.add_cron_job(
-        name=name,
-        kind=kind,
-        prompt=prompt,
-        deliver_chat_id=deliver_chat_id or cfg.telegram_home_channel,
-        schedule_expr=schedule_expr,
-        run_at=run_at,
-    )
+    try:
+        job = db.add_cron_job(
+            name=name,
+            kind=kind,
+            prompt=prompt,
+            deliver_chat_id=deliver_chat_id or cfg.telegram_home_channel,
+            schedule_expr=schedule_expr,
+            run_at=run_at,
+        )
+    except (ValueError, TypeError) as e:
+        raise ToolError(f"invalid cron job: {e}") from e
     return json.dumps(job, ensure_ascii=False)
 
 
@@ -124,18 +138,21 @@ def cron_update(
     deliver_chat_id: str | None = None,
 ) -> str:
     """Update an existing cron job by id."""
-    job = db.update_cron_job(
-        job_id,
-        name=name,
-        enabled=enabled,
-        kind=kind,
-        schedule_expr=schedule_expr,
-        run_at=run_at,
-        prompt=prompt,
-        deliver_chat_id=deliver_chat_id,
-    )
+    try:
+        job = db.update_cron_job(
+            job_id,
+            name=name,
+            enabled=enabled,
+            kind=kind,
+            schedule_expr=schedule_expr,
+            run_at=run_at,
+            prompt=prompt,
+            deliver_chat_id=deliver_chat_id,
+        )
+    except (ValueError, TypeError) as e:
+        raise ToolError(f"invalid cron job: {e}") from e
     if job is None:
-        raise ValueError(f"cron job not found: {job_id}")
+        raise ToolError(f"cron job not found: {job_id}")
     return json.dumps(job, ensure_ascii=False)
 
 
@@ -144,7 +161,7 @@ def cron_delete(job_id: str) -> str:
     """Delete a cron job by id."""
     ok = db.delete_cron_job(job_id)
     if not ok:
-        raise ValueError(f"cron job not found: {job_id}")
+        raise ToolError(f"cron job not found: {job_id}")
     return json.dumps({"deleted": job_id})
 
 
@@ -169,7 +186,7 @@ async def send_telegram(target: str, text: str = "", file_path: str | None = Non
                 )
         else:
             r = await client.post(f"{base}/sendMessage", json={"chat_id": chat_id, "text": text})
-    r.raise_for_status()
+    _raise_for_status(r)
     return json.dumps(r.json(), ensure_ascii=False)
 
 

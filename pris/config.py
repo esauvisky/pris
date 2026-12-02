@@ -165,6 +165,7 @@ class Config:
             "TRALHA_API_TOKEN": self.tralha_api_token,
             "GROQ_API_KEY": self.groq_api_key,
             "ELEVENLABS_API_KEY": self.elevenlabs_api_key,
+            "GROK_API_KEY": self.raw["xai"]["api_key"],
             "TZ": "America/Sao_Paulo",
         }
 

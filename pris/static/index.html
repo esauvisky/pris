@@ -690,7 +690,7 @@ class Turn {
       case "result":
         this.finish(ev.duration_ms);
         if (ev.interrupted) this.fail("Stopped here", "");
-        else if (ev.is_error) this.fail(`The Pris stopped (${ev.subtype})`, (ev.errors || []).join("\n"));
+        else if (ev.is_error) this.fail(`The Pris stopped (${ev.subtype})`, ev.errors && ev.errors.length ? ev.errors.join("\n") : ev.result);
         return;
       case "error":
         this.finish(Date.now() - this.started);
