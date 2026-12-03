@@ -1,0 +1,3015 @@
+"use strict";
+
+const SECRET_MASK = "••••••••";
+const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
+const MAX_LOG_ROWS = 1000;
+
+const view = document.getElementById("view");
+const banner = document.getElementById("banner");
+const nav = document.getElementById("nav");
+const adminUserEl = document.getElementById("admin-user");
+const menuBtn = document.getElementById("menu-btn");
+const navScrim = document.getElementById("nav-scrim");
+
+let me = null;
+let renderSeq = 0;
+let teardownFns = [];
+
+class AuthRedirectError extends Error {}
+
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// ---------- DOM & formatting helpers ----------
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  if (attrs !== null && attrs !== undefined) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "className") node.className = v;
+      else if (k === "textContent") node.textContent = v;
+      else if (k === "value") node.value = v;
+      else if (k === "checked") node.checked = Boolean(v);
+      else if (k === "disabled") node.disabled = Boolean(v);
+      else if (k === "readOnly") node.readOnly = Boolean(v);
+      else if (k === "required") node.required = Boolean(v);
+      else if (k === "open") node.open = Boolean(v);
+      else if (k === "hidden") node.hidden = Boolean(v);
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2).toLowerCase(), v);
+      else node.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    if (Array.isArray(child)) {
+      for (const item of child) {
+        if (item !== null && item !== undefined && item !== false) node.append(item);
+      }
+    } else {
+      node.append(child);
+    }
+  }
+  return node;
+}
+
+// Empty text inputs represent unset optional fields in config and cron payloads.
+function trimOrNull(value) {
+  const s = value.trim();
+  return s === "" ? null : s;
+}
+
+function badge(text, variant) {
+  return el("span", { className: `badge badge-${variant}`, textContent: text });
+}
+
+function stateBadge(state) {
+  if (state === "up" || state === "connected" || state === "ok") return badge(state, "ok");
+  if (state === "starting" || state === "degraded" || state === "running") return badge(state, "warn");
+  if (state === "down" || state === "failed" || state === "error") return badge(state, "err");
+  if (state === "disabled" || state === "not_started" || state === "unknown") return badge(state, "muted");
+  return badge(state, "warn");
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function fmtRelative(ts) {
+  const diff = Math.round(Date.now() / 1000 - ts);
+  const abs = Math.abs(diff);
+  const suffix = diff >= 0 ? "ago" : "from now";
+  if (abs < 60) return `${abs}s ${suffix}`;
+  if (abs < 3600) return `${Math.floor(abs / 60)}m ${suffix}`;
+  if (abs < 86400) return `${Math.floor(abs / 3600)}h ${suffix}`;
+  return `${Math.floor(abs / 86400)}d ${suffix}`;
+}
+
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+function timeEl(ts) {
+  if (ts === null || ts === undefined) return el("span", { className: "muted", textContent: "—" });
+  return el("span", { title: fmtTime(ts), textContent: fmtRelative(ts) });
+}
+
+function renderDiffPre(diffText) {
+  const pre = el("pre", { className: "diff-pre" });
+  const lines = diffText.replace(/\n$/, "").split("\n");
+  for (const line of lines) {
+    let cls = "";
+    if (line.startsWith("diff --git") || line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+      cls = "diff-meta";
+    } else if (line.startsWith("@@")) {
+      cls = "diff-hunk";
+    } else if (line.startsWith("+")) {
+      cls = "diff-add";
+    } else if (line.startsWith("-")) {
+      cls = "diff-del";
+    }
+    pre.append(el("span", { className: cls, textContent: line }));
+  }
+  return pre;
+}
+
+function renderMarkdown(text, convId) {
+  const html = DOMPurify.sanitize(marked.parse(text));
+  const holder = document.createElement("div");
+  holder.innerHTML = html;
+  for (const table of holder.querySelectorAll("table")) {
+    const wrap = el("div", { className: "table-scroll" });
+    table.replaceWith(wrap);
+    wrap.append(table);
+  }
+  for (const img of holder.querySelectorAll("img")) {
+    const src = img.getAttribute("src");
+    if (src === null) continue;
+    if (/^([a-z][a-z0-9+.-]*:|\/)/i.test(src) && !src.startsWith("/api/files/")) {
+      const link = el("a", {
+        href: src,
+        rel: "noopener noreferrer",
+        target: "_blank",
+        textContent: img.alt ? `Image: ${img.alt}` : "External image",
+      });
+      img.replaceWith(link);
+      continue;
+    }
+    if (!src.startsWith("/api/files/")) img.src = `/api/files/${encodeURIComponent(convId)}/out/${encodeURIComponent(src)}`;
+    img.loading = "lazy";
+    const a = el("a", { href: img.src, target: "_blank", rel: "noopener" });
+    img.replaceWith(a);
+    a.append(img);
+  }
+  for (const a of holder.querySelectorAll("a[href]")) {
+    const href = a.getAttribute("href");
+    if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) continue;
+    a.href = `/api/files/${encodeURIComponent(convId)}/out/${encodeURIComponent(href)}`;
+    a.target = "_blank";
+    a.rel = "noopener";
+  }
+  return holder.innerHTML;
+}
+
+// ---------- Banner & API client ----------
+
+function clearBanner() {
+  banner.hidden = true;
+  banner.className = "";
+  banner.replaceChildren();
+}
+
+function showBanner(kind, message) {
+  banner.className = `banner-${kind}`;
+  banner.replaceChildren(
+    el("div", { className: "banner-msg", textContent: message }),
+    el("button", {
+      type: "button",
+      className: "banner-close",
+      "aria-label": "Dismiss",
+      textContent: "×",
+      onClick: clearBanner,
+    }),
+  );
+  banner.hidden = false;
+}
+
+function showError(err) {
+  if (err instanceof AuthRedirectError) return;
+  console.error(err);
+  showBanner("error", err instanceof Error ? err.message : String(err));
+}
+
+function showOk(message) {
+  showBanner("ok", message);
+}
+
+async function api(path, opts) {
+  const fetchOpts = { method: "GET", headers: { Accept: "application/json" } };
+  if (opts !== undefined) {
+    if (opts.method !== undefined) fetchOpts.method = opts.method;
+    if (opts.body !== undefined) {
+      fetchOpts.headers["Content-Type"] = "application/json";
+      fetchOpts.body = JSON.stringify(opts.body);
+    }
+  }
+  const r = await fetch(path, fetchOpts);
+  if (r.status === 401) {
+    location.href = "/admin/login";
+    throw new AuthRedirectError("admin authentication required");
+  }
+  if (!r.ok) {
+    const text = await r.text();
+    const ct = r.headers.get("content-type");
+    let detail = text !== "" ? text : `HTTP ${r.status}`;
+    if (ct !== null && ct.includes("application/json")) {
+      const data = JSON.parse(text);
+      if (typeof data.detail === "string") detail = data.detail;
+      else if (Array.isArray(data.detail)) {
+        detail = data.detail.map((item) => {
+          const loc = Array.isArray(item.loc) ? item.loc.join(".") : "";
+          return loc ? `${loc}: ${item.msg}` : item.msg;
+        }).join("; ");
+      }
+    }
+    throw new ApiError(r.status, detail);
+  }
+  return r.json();
+}
+
+// Proxy model catalog is optional on #agents and #cron: a 502 shows a terse notice while allowing typed model ids.
+async function fetchModelsOptional() {
+  try {
+    const data = await api("/api/admin/models");
+    return { models: data.models, error: null };
+  } catch (err) {
+    if (err instanceof AuthRedirectError) throw err;
+    return { models: [], error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function runAction(btn, fn) {
+  clearBanner();
+  const prevDisabled = btn !== null ? btn.disabled : false;
+  if (btn !== null) btn.disabled = true;
+  try {
+    await fn();
+  } catch (err) {
+    showError(err);
+  } finally {
+    if (btn !== null && btn.isConnected) btn.disabled = prevDisabled;
+  }
+}
+
+function registerTeardown(fn) {
+  teardownFns.push(fn);
+}
+
+function runTeardowns() {
+  const fns = teardownFns;
+  teardownFns = [];
+  for (const fn of fns) fn();
+}
+
+// ---------- Key-value pair editor (for headers / env) ----------
+
+function createKvEditor(initialMap, { keyPlaceholder, valuePlaceholder, addLabel }) {
+  const container = el("div", { className: "kv-list" });
+  const rowsWrap = el("div", { className: "kv-list" });
+
+  function addRow(k, v) {
+    const kInput = el("input", { type: "text", className: "inline-input mono", placeholder: keyPlaceholder, value: k });
+    const vInput = el("input", { type: "text", className: "inline-input mono", placeholder: valuePlaceholder, value: v });
+    const row = el(
+      "div",
+      { className: "kv-row" },
+      kInput,
+      vInput,
+      el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: "Remove",
+        onClick: () => row.remove(),
+      }),
+    );
+    row._k = kInput;
+    row._v = vInput;
+    rowsWrap.append(row);
+  }
+
+  for (const [k, v] of Object.entries(initialMap)) {
+    addRow(k, v);
+  }
+
+  const addBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    textContent: addLabel,
+    onClick: () => addRow("", ""),
+  });
+
+  container.append(rowsWrap, el("div", null, addBtn));
+  container.readMap = () => {
+    const out = {};
+    for (const row of rowsWrap.children) {
+      const k = row._k.value.trim();
+      const v = row._v.value;
+      if (k === "" && v === "") continue;
+      if (k === "") throw new Error("Header/env key cannot be empty");
+      out[k] = v;
+    }
+    return out;
+  };
+  return container;
+}
+
+// ============================================================
+// Section 1: #status
+// ============================================================
+
+async function renderStatus(seq) {
+  const data = await api("/api/admin/status");
+  if (seq !== renderSeq) return;
+  runTeardowns();
+
+  const refreshBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    textContent: "Refresh",
+    onClick: () => navigate(),
+  });
+
+  // Channels table
+  const channelRows = Object.entries(data.channels).map(([name, ch]) =>
+    el(
+      "tr",
+      null,
+      el("td", { className: "mono", textContent: name }),
+      el("td", null, stateBadge(ch.state)),
+      el("td", null, ch.configured ? "Yes" : el("span", { className: "muted", textContent: "No" })),
+      el("td", null, ch.detail !== null ? el("span", { className: "mono", textContent: ch.detail }) : el("span", { className: "muted", textContent: "—" })),
+      el("td", null, timeEl(ch.updated_at)),
+    ),
+  );
+  const channelsCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Channels" })),
+    el(
+      "div",
+      { className: "table-wrap" },
+      el(
+        "table",
+        { className: "admin-table" },
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", { textContent: "Channel" }),
+            el("th", { textContent: "State" }),
+            el("th", { textContent: "Configured" }),
+            el("th", { textContent: "Detail" }),
+            el("th", { textContent: "Updated" }),
+          ),
+        ),
+        el("tbody", null, channelRows),
+      ),
+    ),
+  );
+
+  // MCP servers table
+  const mcpRows = data.mcp_servers.map((srv) => {
+    const flags = [];
+    if (srv.restricted) flags.push(badge("restricted", "accent"));
+    if (srv.subagent) flags.push(badge("subagent", "muted"));
+    return el(
+      "tr",
+      null,
+      el("td", { className: "mono", textContent: srv.name }),
+      el("td", { className: "mono muted", textContent: srv.type }),
+      el("td", null, flags.length > 0 ? el("div", { className: "badge-row" }, flags) : el("span", { className: "muted", textContent: "—" })),
+      el("td", null, stateBadge(srv.state)),
+      el("td", null, srv.error !== null ? el("span", { className: "mono", style: "color:var(--err-ink)", textContent: srv.error }) : el("span", { className: "muted", textContent: "—" })),
+      el("td", null, timeEl(srv.checked_at)),
+    );
+  });
+  const mcpCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "MCP servers" })),
+    el(
+      "div",
+      { className: "table-wrap" },
+      el(
+        "table",
+        { className: "admin-table" },
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", { textContent: "Server" }),
+            el("th", { textContent: "Type" }),
+            el("th", { textContent: "Flags" }),
+            el("th", { textContent: "State" }),
+            el("th", { textContent: "Error" }),
+            el("th", { textContent: "Checked" }),
+          ),
+        ),
+        el("tbody", null, mcpRows),
+      ),
+    ),
+  );
+
+  // Running turns
+  const elapsedCells = [];
+  let turnsContent;
+  if (data.running_turns.length === 0) {
+    turnsContent = el("div", { className: "empty-state", textContent: "No turns running." });
+  } else {
+    const rows = data.running_turns.map((turn) => {
+      const elapsedCell = el("td", { className: "mono", textContent: fmtElapsed(Date.now() - turn.started_at * 1000) });
+      elapsedCells.push({ cell: elapsedCell, startedAt: turn.started_at });
+      const stopBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        disabled: turn.interrupting,
+        textContent: turn.interrupting ? "Stopping..." : "Stop",
+        onClick: () => runAction(stopBtn, async () => {
+          await api(`/api/admin/turns/${encodeURIComponent(turn.conversation_id)}/stop`, { method: "POST" });
+          showOk(`Stop requested for ${turn.conversation_id.slice(0, 8)}.`);
+          await renderStatus(seq);
+        }),
+      });
+      return el(
+        "tr",
+        null,
+        el("td", null, el("a", { href: `#history/${encodeURIComponent(turn.conversation_id)}`, className: "mono", textContent: turn.conversation_id.slice(0, 12) })),
+        el("td", null, badge(turn.source, "muted")),
+        el("td", { textContent: turn.user_id }),
+        el("td", { className: "mono", textContent: `${turn.model} · ${turn.effort}` }),
+        el("td", null, turn.full_access ? badge("full", "ok") : badge("restricted", "warn")),
+        elapsedCell,
+        el("td", { className: "actions" }, stopBtn),
+      );
+    });
+    turnsContent = el(
+      "div",
+      { className: "table-wrap" },
+      el(
+        "table",
+        { className: "admin-table" },
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", { textContent: "Conversation" }),
+            el("th", { textContent: "Channel" }),
+            el("th", { textContent: "User" }),
+            el("th", { textContent: "Model / Effort" }),
+            el("th", { textContent: "Access" }),
+            el("th", { textContent: "Elapsed" }),
+            el("th", { className: "actions", textContent: "Action" }),
+          ),
+        ),
+        el("tbody", null, rows),
+      ),
+    );
+    const timer = setInterval(() => {
+      for (const item of elapsedCells) {
+        item.cell.textContent = fmtElapsed(Date.now() - item.startedAt * 1000);
+      }
+    }, 1000);
+    registerTeardown(() => clearInterval(timer));
+  }
+
+  const turnsCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: `Running turns (${data.running_turns.length})` }),
+    ),
+    turnsContent,
+  );
+
+  // Recent errors
+  let errContent;
+  if (data.recent_errors.length === 0) {
+    errContent = el("div", { className: "empty-state", textContent: "No recent errors." });
+  } else {
+    errContent = el(
+      "div",
+      { className: "card-body err-list" },
+      data.recent_errors.map((rec) =>
+        el(
+          "div",
+          { className: "err-item" },
+          el(
+            "div",
+            { className: "err-item-head" },
+            badge(rec.level, "err"),
+            el("span", { className: "mono", textContent: fmtTime(rec.ts) }),
+            el("span", { className: "mono", textContent: rec.logger }),
+          ),
+          el("pre", { textContent: rec.message }),
+        ),
+      ),
+    );
+  }
+  const errorsCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: `Recent errors (${data.recent_errors.length})` }),
+      el("a", { href: "#logs", className: "btn btn-ghost btn-sm", textContent: "Open live logs" }),
+    ),
+    errContent,
+  );
+
+  view.replaceChildren(
+    el(
+      "div",
+      { className: "page-head" },
+      el(
+        "div",
+        null,
+        el("h1", { textContent: "Status" }),
+        el("div", { className: "page-sub", textContent: `Process started ${fmtTime(data.started_at)} (${fmtRelative(data.started_at)})` }),
+      ),
+      el("div", { className: "head-actions" }, refreshBtn),
+    ),
+    el("div", { className: "stack" }, turnsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), errorsCard),
+  );
+}
+
+// ============================================================
+// Section 2: #users
+// ============================================================
+
+async function renderUsers(seq) {
+  const data = await api("/api/admin/users");
+  if (seq !== renderSeq) return;
+
+  const formHost = el("div");
+
+  function openUserForm(existing) {
+    const isEdit = existing !== null;
+    const nameInput = el("input", {
+      type: "text",
+      id: "u-name",
+      required: true,
+      disabled: isEdit,
+      value: isEdit ? existing.name : "",
+      placeholder: "username",
+    });
+    const roleSelect = el(
+      "select",
+      { id: "u-role" },
+      data.roles.map((r) => el("option", { value: r, textContent: r })),
+    );
+    roleSelect.value = isEdit ? existing.role : "user";
+
+    const tgInput = el("input", {
+      type: "text",
+      id: "u-tg",
+      value: isEdit && existing.telegram_id !== null ? existing.telegram_id : "",
+      placeholder: "Optional numeric Telegram ID",
+    });
+    const fullCheck = el("input", {
+      type: "checkbox",
+      id: "u-full",
+      checked: isEdit ? existing.full_access : true,
+    });
+    const pwInput = el("input", {
+      type: "password",
+      id: "u-pw",
+      autocomplete: "new-password",
+      placeholder: "Optional initial admin password",
+    });
+    const pwField = el("div", { className: "field", hidden: isEdit || roleSelect.value !== "admin" }, el("label", { for: "u-pw", textContent: "Password (admin only)" }), pwInput);
+
+    roleSelect.addEventListener("change", () => {
+      if (!isEdit) pwField.hidden = roleSelect.value !== "admin";
+    });
+
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save changes" : "Create user" });
+    const form = el(
+      "form",
+      {
+        className: "card",
+        onSubmit: (e) => {
+          e.preventDefault();
+          runAction(saveBtn, async () => {
+            if (isEdit) {
+              await api(`/api/admin/users/${encodeURIComponent(existing.name)}`, {
+                method: "PUT",
+                body: {
+                  role: roleSelect.value,
+                  telegram_id: trimOrNull(tgInput.value),
+                  full_access: fullCheck.checked,
+                },
+              });
+              showOk(`Updated user ${existing.name}.`);
+            } else {
+              const name = nameInput.value.trim();
+              await api("/api/admin/users", {
+                method: "POST",
+                body: {
+                  name,
+                  role: roleSelect.value,
+                  telegram_id: trimOrNull(tgInput.value),
+                  full_access: fullCheck.checked,
+                  password: roleSelect.value === "admin" ? (pwInput.value === "" ? null : pwInput.value) : null,
+                },
+              });
+              showOk(`Created user ${name}.`);
+            }
+            await renderUsers(seq);
+          });
+        },
+      },
+      el("div", { className: "card-head" }, el("h2", { textContent: isEdit ? `Edit user: ${existing.name}` : "Add user" })),
+      el(
+        "div",
+        { className: "card-body form-grid" },
+        el("div", { className: "field" }, el("label", { for: "u-name", textContent: "Name" }), nameInput),
+        el("div", { className: "field" }, el("label", { for: "u-role", textContent: "Role" }), roleSelect),
+        el("div", { className: "field" }, el("label", { for: "u-tg", textContent: "Telegram ID" }), tgInput),
+        pwField,
+        el(
+          "div",
+          { className: "field full" },
+          el("label", { className: "check-field" }, fullCheck, el("span", { textContent: "Full access (unrestricted tools and shell)" })),
+        ),
+      ),
+      el(
+        "div",
+        { className: "card-foot" },
+        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => formHost.replaceChildren() }),
+        saveBtn,
+      ),
+    );
+    formHost.replaceChildren(form);
+    (isEdit ? roleSelect : nameInput).focus();
+  }
+
+  function openPasswordForm(user) {
+    const pw1 = el("input", { type: "password", id: "pw-new", required: true, autocomplete: "new-password" });
+    const pw2 = el("input", { type: "password", id: "pw-confirm", required: true, autocomplete: "new-password" });
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Set password" });
+    const form = el(
+      "form",
+      {
+        className: "card",
+        onSubmit: (e) => {
+          e.preventDefault();
+          runAction(saveBtn, async () => {
+            if (pw1.value !== pw2.value) throw new Error("Passwords do not match.");
+            await api(`/api/admin/users/${encodeURIComponent(user.name)}/password`, {
+              method: "POST",
+              body: { password: pw1.value },
+            });
+            showOk(`Password updated for ${user.name}.`);
+            await renderUsers(seq);
+          });
+        },
+      },
+      el("div", { className: "card-head" }, el("h2", { textContent: `Set password: ${user.name}` })),
+      el(
+        "div",
+        { className: "card-body form-grid" },
+        el("div", { className: "field" }, el("label", { for: "pw-new", textContent: "New password" }), pw1),
+        el("div", { className: "field" }, el("label", { for: "pw-confirm", textContent: "Confirm password" }), pw2),
+      ),
+      el(
+        "div",
+        { className: "card-foot" },
+        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => formHost.replaceChildren() }),
+        saveBtn,
+      ),
+    );
+    formHost.replaceChildren(form);
+    pw1.focus();
+  }
+
+  const rows = data.users.map((u) => {
+    const isSelf = u.name === me.name;
+    const isWebUser = data.web_username !== null && u.name === data.web_username;
+    const tags = [];
+    if (isSelf) tags.push(badge("you", "accent"));
+    if (isWebUser) tags.push(badge("web", "muted"));
+
+    const canDelete = !isSelf && !isWebUser;
+    const deleteTitle = isSelf ? "Cannot delete the signed-in admin" : isWebUser ? "Cannot delete web.username" : "";
+
+    const delBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger btn-sm",
+      disabled: !canDelete,
+      title: deleteTitle,
+      textContent: "Delete",
+      onClick: () => {
+        if (!confirm(`Delete user "${u.name}"?`)) return;
+        runAction(delBtn, async () => {
+          await api(`/api/admin/users/${encodeURIComponent(u.name)}`, { method: "DELETE" });
+          showOk(`Deleted user ${u.name}.`);
+          await renderUsers(seq);
+        });
+      },
+    });
+
+    const actions = [
+      el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Edit", onClick: () => openUserForm(u) }),
+    ];
+    if (u.role === "admin") {
+      actions.push(el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Set password", onClick: () => openPasswordForm(u) }));
+    }
+    actions.push(delBtn);
+
+    return el(
+      "tr",
+      null,
+      el("td", null, el("div", { className: "badge-row" }, el("strong", { textContent: u.name }), tags)),
+      el("td", null, badge(u.role, u.role === "admin" ? "accent" : "muted")),
+      el("td", { className: "mono" }, u.telegram_id !== null ? u.telegram_id : el("span", { className: "muted", textContent: "—" })),
+      el("td", null, u.full_access ? badge("Full", "ok") : badge("Restricted", "warn")),
+      el("td", null, u.role === "admin" ? (u.has_password ? badge("Set", "ok") : badge("Unset", "warn")) : el("span", { className: "muted", textContent: "—" })),
+      el("td", { className: "actions" }, el("div", { className: "actions-inner" }, actions)),
+    );
+  });
+
+  const tableCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "table-wrap" },
+      el(
+        "table",
+        { className: "admin-table" },
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", { textContent: "Name" }),
+            el("th", { textContent: "Role" }),
+            el("th", { textContent: "Telegram ID" }),
+            el("th", { textContent: "Access" }),
+            el("th", { textContent: "Password" }),
+            el("th", { className: "actions", textContent: "Actions" }),
+          ),
+        ),
+        el("tbody", null, rows),
+      ),
+    ),
+  );
+
+  view.replaceChildren(
+    el(
+      "div",
+      { className: "page-head" },
+      el("h1", { textContent: "Users" }),
+      el(
+        "div",
+        { className: "head-actions" },
+        el("button", { type: "button", className: "btn btn-primary", textContent: "Add user", onClick: () => openUserForm(null) }),
+      ),
+    ),
+    el("div", { className: "stack" }, formHost, tableCard),
+  );
+}
+
+// ============================================================
+// Section 3: #agents
+// ============================================================
+
+async function renderAgents(seq) {
+  const [data, modelRes] = await Promise.all([api("/api/admin/agents"), fetchModelsOptional()]);
+  if (seq !== renderSeq) return;
+
+  const datalist = el(
+    "datalist",
+    { id: "agents-models-list" },
+    modelRes.models.map((id) => el("option", { value: id })),
+  );
+
+  const controls = {};
+  const cards = data.agent_names.map((name) => {
+    const prof = data.agents[name];
+    const mainModel = el("input", { type: "text", list: "agents-models-list", required: true, value: prof.model });
+    const mainEffort = el("select", null, data.efforts.map((ef) => el("option", { value: ef, textContent: ef })));
+    mainEffort.value = prof.effort;
+
+    const subModel = el("input", { type: "text", list: "agents-models-list", required: true, value: prof.subagent.model });
+    const subEffort = el("select", null, data.efforts.map((ef) => el("option", { value: ef, textContent: ef })));
+    subEffort.value = prof.subagent.effort;
+
+    controls[name] = { mainModel, mainEffort, subModel, subEffort };
+
+    return el(
+      "section",
+      { className: "card" },
+      el("div", { className: "card-head" }, el("h2", { className: "mono", textContent: name })),
+      el(
+        "div",
+        { className: "card-body form-grid" },
+        el("div", { className: "field" }, el("label", { textContent: "Model" }), mainModel),
+        el("div", { className: "field" }, el("label", { textContent: "Effort" }), mainEffort),
+        el("div", { className: "field" }, el("label", { textContent: "Subagent model" }), subModel),
+        el("div", { className: "field" }, el("label", { textContent: "Subagent effort" }), subEffort),
+      ),
+    );
+  });
+
+  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save agent profiles" });
+
+  const form = el(
+    "form",
+    {
+      className: "stack",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(saveBtn, async () => {
+          const agents = {};
+          for (const name of data.agent_names) {
+            const c = controls[name];
+            agents[name] = {
+              model: c.mainModel.value.trim(),
+              effort: c.mainEffort.value,
+              subagent: {
+                model: c.subModel.value.trim(),
+                effort: c.subEffort.value,
+              },
+            };
+          }
+          await api("/api/admin/agents", { method: "PUT", body: { agents } });
+          showOk("Agent profiles saved.");
+        });
+      },
+    },
+    modelRes.error !== null
+      ? el("div", { className: "inline-notice", textContent: `Proxy model list unavailable (${modelRes.error}). Type model IDs directly.` })
+      : null,
+    datalist,
+    cards,
+    el("div", { className: "head-actions", style: "justify-content:flex-end" }, saveBtn),
+  );
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Agents" })),
+    form,
+  );
+}
+
+// ============================================================
+// Section 4: #prompts
+// ============================================================
+
+async function renderPrompts(seq) {
+  let listing = await api("/api/admin/prompts");
+  if (seq !== renderSeq) return;
+
+  let selected = null; // { kind: "persona" | "prompt", name: string }
+  if (listing.persona.length > 0) selected = { kind: "persona", name: listing.persona[0].name };
+  else if (listing.prompts.length > 0) selected = { kind: "prompt", name: listing.prompts[0].name };
+
+  const listScroll = el("div", { className: "list-scroll" });
+  const detailHost = el("div");
+
+  function drawList() {
+    listScroll.replaceChildren();
+    listScroll.append(el("div", { className: "list-group-title", textContent: "Persona files" }));
+    for (const p of listing.persona) {
+      const active = selected !== null && selected.kind === "persona" && selected.name === p.name;
+      const sizeLabel = p.size < 1024
+        ? `${p.size} B`
+        : p.size < 1024 * 1024
+          ? `${(p.size / 1024).toFixed(1)} KB`
+          : `${(p.size / (1024 * 1024)).toFixed(1)} MB`;
+      const b = p.required ? badge("required", "accent") : (p.exists ? badge(sizeLabel, "muted") : badge("missing", "warn"));
+      listScroll.append(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "list-btn",
+            "aria-current": active ? "true" : "false",
+            onClick: () => selectItem("persona", p.name),
+          },
+          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: p.name }), b),
+        ),
+      );
+    }
+
+    listScroll.append(el("div", { className: "list-group-title", textContent: "Prompts" }));
+    for (const pr of listing.prompts) {
+      const active = selected !== null && selected.kind === "prompt" && selected.name === pr.name;
+      const statusBadge = pr.has_override
+        ? badge(pr.has_shipped ? "override" : "custom", "accent")
+        : badge("default", "muted");
+      listScroll.append(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "list-btn",
+            "aria-current": active ? "true" : "false",
+            onClick: () => selectItem("prompt", pr.name),
+          },
+          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: pr.name }), statusBadge),
+        ),
+      );
+    }
+  }
+
+  async function selectItem(kind, name) {
+    selected = { kind, name };
+    drawList();
+    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading..." }));
+    try {
+      if (kind === "persona") await loadPersona(name);
+      else await loadPrompt(name);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function refreshListing() {
+    listing = await api("/api/admin/prompts");
+    drawList();
+  }
+
+  async function loadPersona(name) {
+    const p = await api(`/api/admin/persona/${encodeURIComponent(name)}`);
+    if (seq !== renderSeq) return;
+    const editor = el("textarea", { className: "code-editor", value: p.content });
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save" });
+    const badges = [];
+    if (p.required) badges.push(badge("required", "accent"));
+    if (!p.exists) badges.push(badge("not created yet", "warn"));
+
+    const form = el(
+      "form",
+      {
+        className: "card",
+        onSubmit: (e) => {
+          e.preventDefault();
+          runAction(saveBtn, async () => {
+            const res = await api(`/api/admin/persona/${encodeURIComponent(name)}`, {
+              method: "PUT",
+              body: { content: editor.value },
+            });
+            showOk(res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`);
+            await refreshListing();
+            await loadPersona(name);
+          });
+        },
+      },
+      el(
+        "div",
+        { className: "card-head" },
+        el("div", { className: "badge-row" }, el("h2", { className: "mono", textContent: p.name }), badges),
+        saveBtn,
+      ),
+      el("div", { className: "card-body field" }, editor),
+    );
+    detailHost.replaceChildren(form);
+  }
+
+  async function loadPrompt(name) {
+    const pr = await api(`/api/admin/prompts/${encodeURIComponent(name)}`);
+    if (seq !== renderSeq) return;
+
+    // When no override exists yet, prefill the editor with the shipped default so editing starts from it.
+    const initialOverride = pr.override !== null ? pr.override : (pr.shipped !== null ? pr.shipped : "");
+    const editor = el("textarea", { className: "code-editor", value: initialOverride });
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save override" });
+    const resetBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger",
+      disabled: !pr.has_override || pr.shipped === null,
+      textContent: "Reset to default",
+      onClick: () => {
+        if (!confirm(`Remove override for "${name}" and restore shipped default?`)) return;
+        runAction(resetBtn, async () => {
+          const res = await api(`/api/admin/prompts/${encodeURIComponent(name)}`, { method: "DELETE" });
+          showOk(res.commit !== null ? `Reset ${name} to default (${res.commit.slice(0, 7)}).` : `Reset ${name} to default.`);
+          await refreshListing();
+          await loadPrompt(name);
+        });
+      },
+    });
+
+    const placeholderRow = pr.placeholders.length > 0
+      ? el(
+          "div",
+          { className: "placeholders" },
+          el("span", { className: "muted", textContent: "Placeholders:" }),
+          pr.placeholders.map((ph) => badge(`{{${ph}}}`, "muted")),
+        )
+      : null;
+
+    const shippedPane = el(
+      "div",
+      { className: "field" },
+      el("label", { textContent: "Shipped default (read-only)" }),
+      pr.shipped !== null
+        ? el("pre", { className: "readonly-pre", textContent: pr.shipped })
+        : el("div", { className: "readonly-pre muted", textContent: "No shipped default (custom override only)." }),
+    );
+    const overridePane = el(
+      "div",
+      { className: "field" },
+      el("label", { textContent: pr.has_override ? `Override (brain/prompts/${name}.md)` : "Override (unsaved)" }),
+      editor,
+    );
+
+    const form = el(
+      "form",
+      {
+        className: "card",
+        onSubmit: (e) => {
+          e.preventDefault();
+          runAction(saveBtn, async () => {
+            const res = await api(`/api/admin/prompts/${encodeURIComponent(name)}`, {
+              method: "PUT",
+              body: { content: editor.value },
+            });
+            showOk(res.commit !== null ? `Saved prompt ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`);
+            await refreshListing();
+            await loadPrompt(name);
+          });
+        },
+      },
+      el(
+        "div",
+        { className: "card-head" },
+        el(
+          "div",
+          { className: "badge-row" },
+          el("h2", { className: "mono", textContent: pr.name }),
+          pr.has_override ? badge("override", "accent") : badge("default", "muted"),
+        ),
+        el("div", { className: "head-actions" }, resetBtn, saveBtn),
+      ),
+      el("div", { className: "card-body" }, placeholderRow, el("div", { className: "prompt-compare" }, shippedPane, overridePane)),
+    );
+    detailHost.replaceChildren(form);
+  }
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Prompts & Persona" })),
+    el(
+      "div",
+      { className: "split" },
+      el("section", { className: "card list-panel" }, listScroll),
+      detailHost,
+    ),
+  );
+
+  drawList();
+  if (selected !== null) {
+    await selectItem(selected.kind, selected.name);
+  }
+}
+
+// ============================================================
+// Section 5: #history and #history/<conversation_id>
+// ============================================================
+
+// Plain-words label for one step. Bash's description is optional in the tool's schema.
+function toolStepLabel(ev) {
+  const i = ev.input;
+  const base = (p) => p.split("/").pop();
+  if (ev.name.startsWith("mcp__")) {
+    const rest = ev.name.slice(5);
+    const sep = rest.indexOf("__");
+    if (sep > 0) return `${rest.slice(0, sep)}: ${rest.slice(sep + 2).replaceAll("_", " ")}`;
+  }
+  switch (ev.name) {
+    case "Bash": return i.description ? i.description : i.command.split("\n")[0];
+    case "Agent": return `Subagent: ${i.description}`;
+    case "Skill": return `Skill: ${i.skill}`;
+    case "Read": return `Read ${base(i.file_path)}`;
+    case "Write": return `Write ${base(i.file_path)}`;
+    case "Edit": return `Edit ${base(i.file_path)}`;
+    case "Grep": return `Search "${i.pattern}"`;
+    case "Glob": return `List ${i.pattern}`;
+    case "WebSearch": return `Web search: ${i.query}`;
+    case "WebFetch": return `Fetch ${i.url}`;
+    default: return ev.name;
+  }
+}
+
+function buildTranscript(convId, events) {
+  const container = el("div", { className: "tx-list" });
+  if (events.length === 0) {
+    container.append(el("div", { className: "empty-state", textContent: "No events recorded." }));
+    return container;
+  }
+
+  let turnBody = null;
+  let stepsMap = new Map();
+
+  function ensureTurn(headerText, ts) {
+    stepsMap = new Map();
+    turnBody = el("div", { className: "tx-body" });
+    const head = el(
+      "div",
+      { className: "tx-user" },
+      el("div", { className: "tx-user-text", textContent: headerText }),
+      ts !== null ? el("span", { className: "muted mono", style: "font-size:.78rem;white-space:nowrap", textContent: fmtTime(ts) }) : null,
+    );
+    container.append(el("article", { className: "tx-turn" }, head, turnBody));
+  }
+
+  for (const ev of events) {
+    try {
+      if (ev.type === "user") {
+        ensureTurn(ev.text, ev.at !== undefined ? ev.at : null);
+        const hasImages = Array.isArray(ev.images) && ev.images.length > 0;
+        const hasFiles = Array.isArray(ev.files) && ev.files.length > 0;
+        if (hasImages || hasFiles) {
+          const shots = el("div", { className: "shots" });
+          if (hasImages) {
+            for (const name of ev.images) {
+              const url = `/api/files/${encodeURIComponent(convId)}/uploads/${encodeURIComponent(name)}`;
+              shots.append(el("a", { href: url, target: "_blank", rel: "noopener" }, el("img", { src: url, alt: name })));
+            }
+          }
+          if (hasFiles) {
+            for (const f of ev.files) {
+              const url = `/api/files/${encodeURIComponent(convId)}/uploads/${encodeURIComponent(f.stored)}`;
+              shots.append(el("a", { className: "file-chip", href: url, target: "_blank", rel: "noopener", textContent: f.name }));
+            }
+          }
+          turnBody.append(shots);
+        }
+        continue;
+      }
+
+      if (turnBody === null) ensureTurn("(Turn)", null);
+      const who = ev.agent ? "Subagent" : null;
+
+      switch (ev.type) {
+        case "thinking": {
+          if (!ev.text) break;
+          const d = el(
+            "details",
+            { className: "step reasoning" },
+            el("summary", null, who !== null ? el("span", { className: "who", textContent: who }) : null, el("span", { className: "what", textContent: "Thinking" })),
+            el("p", { textContent: ev.text }),
+          );
+          turnBody.append(d);
+          break;
+        }
+        case "text": {
+          const box = el("div", { className: ev.agent ? "answer tx-subagent" : "answer" });
+          if (ev.agent) box.append(el("div", { style: "margin-bottom:4px" }, badge("Subagent", "accent")));
+          const rendered = el("div");
+          rendered.innerHTML = renderMarkdown(ev.text, convId);
+          box.append(rendered);
+          turnBody.append(box);
+          break;
+        }
+        case "tool_use": {
+          const d = el(
+            "details",
+            { className: "step" },
+            el("summary", null, who !== null ? el("span", { className: "who", textContent: who }) : null, el("span", { className: "what", textContent: toolStepLabel(ev) })),
+            el("pre", {
+              textContent: ev.name === "Bash" ? ev.input.command : JSON.stringify(ev.input, null, 2),
+            }),
+          );
+          stepsMap.set(ev.id, d);
+          turnBody.append(d);
+          break;
+        }
+        case "tool_result": {
+          const d = stepsMap.get(ev.tool_use_id);
+          const outPre = el("pre", { className: "out", textContent: ev.content });
+          if (d !== undefined) {
+            if (ev.is_error) {
+              d.classList.add("failed");
+              d.open = true;
+            }
+            d.append(outPre);
+          } else {
+            const orphan = el(
+              "details",
+              { className: ev.is_error ? "step failed" : "step", open: Boolean(ev.is_error) },
+              el("summary", null, el("span", { className: "what", textContent: `Tool result (${ev.tool_use_id})` })),
+              outPre,
+            );
+            turnBody.append(orphan);
+          }
+          break;
+        }
+        case "brain": {
+          const shortSha = ev.commit.slice(0, 7);
+          const d = el(
+            "details",
+            { className: "brain-diff", open: true },
+            el(
+              "summary",
+              null,
+              el("span", { textContent: `Brain · ${shortSha} · ${ev.files.join(", ")}` }),
+              el("a", {
+                href: `#brain/${encodeURIComponent(ev.commit)}`,
+                className: "btn btn-ghost btn-sm",
+                style: "margin-left:auto",
+                textContent: "Inspect",
+                onClick: (e) => e.stopPropagation(),
+              }),
+            ),
+            renderDiffPre(ev.diff),
+          );
+          turnBody.append(d);
+          break;
+        }
+        case "choices": {
+          const box = el(
+            "div",
+            { className: "choices" },
+            ev.items.map((item) => el("span", { className: item.label.startsWith("✓ ") ? "choice active" : "choice", textContent: item.label })),
+          );
+          turnBody.append(box);
+          break;
+        }
+        case "notice":
+          turnBody.append(el("p", { className: "notice", textContent: ev.text }));
+          break;
+        case "prompt":
+          if (ev.agent) {
+            turnBody.append(
+              el(
+                "details",
+                { className: "step" },
+                el("summary", null, el("span", { className: "who", textContent: "Task" }), el("span", { className: "what", textContent: ev.text.split("\n")[0] })),
+                el("pre", { textContent: ev.text }),
+              ),
+            );
+          }
+          break;
+        case "result": {
+          const foot = el("div", { className: "tx-foot" }, el("span", { className: "mono", textContent: `Duration: ${fmtElapsed(ev.duration_ms)}` }));
+          if (ev.interrupted) {
+            foot.append(badge("Stopped", "warn"));
+          } else if (ev.is_error) {
+            const detail = ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result;
+            turnBody.append(
+              el(
+                "div",
+                { className: "failure" },
+                el("strong", { textContent: `Error (${ev.subtype})` }),
+                detail ? el("pre", { textContent: detail }) : null,
+              ),
+            );
+          }
+          turnBody.append(foot);
+          break;
+        }
+        case "error":
+          turnBody.append(el("div", { className: "failure" }, el("strong", { textContent: "Error" }), el("pre", { textContent: ev.message })));
+          break;
+        case "other":
+          turnBody.append(el("div", { className: "muted mono", style: "font-size:.8rem", textContent: `(${ev.kind})` }));
+          break;
+        default:
+          turnBody.append(el("div", { className: "failure" }, el("strong", { textContent: `Unknown event: ${ev.type}` }), el("pre", { textContent: JSON.stringify(ev, null, 2) })));
+      }
+    } catch (err) {
+      console.error(err, ev);
+      if (turnBody === null) ensureTurn("(Render error)", null);
+      turnBody.append(el("div", { className: "failure" }, el("strong", { textContent: `Render error (${ev.type})` }), el("pre", { textContent: err.message })));
+    }
+  }
+
+  return container;
+}
+
+async function renderHistory(seq, selectedId) {
+  let activeId = selectedId;
+  let sourceFilter = "";
+  let userFilter = "";
+  let queryFilter = "";
+  let offset = 0;
+  const pageLimit = 100;
+  let conversations = [];
+  let facetsLoaded = false;
+
+  const sourceSelect = el("select", { "aria-label": "Filter by channel" }, el("option", { value: "", textContent: "All channels" }));
+  const userSelect = el("select", { "aria-label": "Filter by user" }, el("option", { value: "", textContent: "All users" }));
+  const searchInput = el("input", { type: "search", placeholder: "Search transcripts..." });
+  const searchBtn = el("button", { type: "submit", className: "btn btn-ghost btn-sm", textContent: "Search" });
+  const listScroll = el("div", { className: "list-scroll" });
+  const detailHost = el("div");
+
+  function syncSelectOptions(selectEl, allLabel, values, currentValue) {
+    selectEl.replaceChildren(
+      el("option", { value: "", textContent: allLabel }),
+      ...values.map((v) => el("option", { value: v, textContent: v })),
+    );
+    selectEl.value = currentValue;
+  }
+
+  function drawConversationList(hasMore) {
+    listScroll.replaceChildren();
+    if (conversations.length === 0) {
+      listScroll.append(el("div", { className: "empty-state", textContent: "No matching conversations." }));
+      return;
+    }
+    for (const c of conversations) {
+      const btn = el(
+        "button",
+        {
+          type: "button",
+          className: "list-btn",
+          "aria-current": c.id === activeId ? "true" : "false",
+          onClick: () => {
+            activeId = c.id;
+            history.replaceState(null, "", `#history/${encodeURIComponent(c.id)}`);
+            drawConversationList(hasMore);
+            loadTranscript(c.id);
+          },
+        },
+        el(
+          "div",
+          { className: "list-btn-top" },
+          el("span", { className: "list-btn-title", textContent: c.title }),
+          c.running ? badge("running", "warn") : null,
+        ),
+        el(
+          "div",
+          { className: "list-btn-meta" },
+          badge(c.source, "muted"),
+          el("span", { textContent: c.user_id }),
+          el("span", { textContent: "·" }),
+          timeEl(c.last_activity_at),
+        ),
+        c.snippet !== null && c.snippet !== undefined && c.snippet !== ""
+          ? el("div", { className: "list-btn-snippet", textContent: c.snippet })
+          : null,
+      );
+      listScroll.append(btn);
+    }
+    if (hasMore && queryFilter === "") {
+      const moreBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        style: "margin-top:6px",
+        textContent: "Load more",
+        onClick: () => runAction(moreBtn, async () => {
+          offset += pageLimit;
+          await loadList(true);
+        }),
+      });
+      listScroll.append(moreBtn);
+    }
+  }
+
+  async function loadList(append) {
+    const params = new URLSearchParams();
+    params.set("limit", String(pageLimit));
+    if (sourceFilter !== "") params.set("source", sourceFilter);
+    if (userFilter !== "") params.set("user", userFilter);
+    if (queryFilter !== "") params.set("q", queryFilter);
+    else if (offset > 0) params.set("offset", String(offset));
+
+    const data = await api(`/api/admin/history?${params.toString()}`);
+    if (seq !== renderSeq) return;
+    if (!facetsLoaded) {
+      syncSelectOptions(sourceSelect, "All channels", data.sources, sourceFilter);
+      syncSelectOptions(userSelect, "All users", data.users, userFilter);
+      facetsLoaded = true;
+    }
+    conversations = append ? conversations.concat(data.conversations) : data.conversations;
+    drawConversationList(data.conversations.length === pageLimit);
+  }
+
+  async function loadTranscript(id) {
+    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading transcript..." }));
+    try {
+      const data = await api(`/api/admin/history/${encodeURIComponent(id)}`);
+      if (seq !== renderSeq) return;
+      const c = data.conversation;
+      const actions = [];
+      if (data.running) {
+        const stopBtn = el("button", {
+          type: "button",
+          className: "btn btn-danger btn-sm",
+          textContent: "Stop turn",
+          onClick: () => runAction(stopBtn, async () => {
+            await api(`/api/admin/turns/${encodeURIComponent(c.id)}/stop`, { method: "POST" });
+            showOk("Stop requested.");
+            await loadTranscript(c.id);
+          }),
+        });
+        actions.push(stopBtn);
+      }
+      actions.push(el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Refresh", onClick: () => loadTranscript(c.id) }));
+      actions.push(el("a", { href: `/c/${encodeURIComponent(c.id)}`, target: "_blank", rel: "noopener", className: "btn btn-ghost btn-sm", textContent: "Open in chat ↗" }));
+
+      detailHost.replaceChildren(
+        el(
+          "section",
+          { className: "card" },
+          el(
+            "div",
+            { className: "card-head" },
+            el(
+              "div",
+              null,
+              el("h2", { textContent: c.title }),
+              el(
+                "div",
+                { className: "badge-row", style: "margin-top:6px" },
+                badge(c.source, "accent"),
+                badge(c.user_id, "muted"),
+                badge(c.model, "muted"),
+                data.running ? badge("running", "warn") : null,
+                el("span", { className: "muted mono", style: "font-size:.76rem", textContent: fmtTime(c.created_at) }),
+              ),
+            ),
+            el("div", { className: "head-actions" }, actions),
+          ),
+          el("div", { className: "card-body" }, buildTranscript(c.id, data.events)),
+        ),
+      );
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  const filterForm = el(
+    "form",
+    {
+      className: "list-controls",
+      onSubmit: (e) => {
+        e.preventDefault();
+        queryFilter = searchInput.value.trim();
+        offset = 0;
+        runAction(searchBtn, () => loadList(false));
+      },
+    },
+    el("div", { className: "field" }, sourceSelect),
+    el("div", { className: "field" }, userSelect),
+    el(
+      "div",
+      { style: "display:flex;gap:6px" },
+      el("div", { className: "field", style: "flex:1" }, searchInput),
+      searchBtn,
+    ),
+  );
+
+  sourceSelect.addEventListener("change", () => {
+    sourceFilter = sourceSelect.value;
+    offset = 0;
+    runAction(null, () => loadList(false));
+  });
+  userSelect.addEventListener("change", () => {
+    userFilter = userSelect.value;
+    offset = 0;
+    runAction(null, () => loadList(false));
+  });
+  searchInput.addEventListener("search", () => {
+    if (searchInput.value.trim() === "" && queryFilter !== "") {
+      queryFilter = "";
+      offset = 0;
+      runAction(null, () => loadList(false));
+    }
+  });
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "History" })),
+    el(
+      "div",
+      { className: "split split-wide" },
+      el("section", { className: "card list-panel" }, filterForm, listScroll),
+      detailHost,
+    ),
+  );
+
+  await loadList(false);
+  if (seq !== renderSeq) return;
+
+  if (activeId !== null) {
+    await loadTranscript(activeId);
+  } else if (conversations.length > 0) {
+    activeId = conversations[0].id;
+    drawConversationList(conversations.length === pageLimit);
+    await loadTranscript(activeId);
+  } else {
+    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Select a conversation to view its transcript." }));
+  }
+}
+
+// ============================================================
+// Section 6: #cron
+// ============================================================
+
+async function renderCron(seq) {
+  const [data, modelRes] = await Promise.all([api("/api/admin/cron"), fetchModelsOptional()]);
+  if (seq !== renderSeq) return;
+
+  const datalist = el(
+    "datalist",
+    { id: "cron-models-list" },
+    modelRes.models.map((id) => el("option", { value: id })),
+  );
+  const formHost = el("div");
+
+  function openJobForm(existing) {
+    const isEdit = existing !== null;
+    const nameInput = el("input", { type: "text", id: "c-name", required: true, value: isEdit ? existing.name : "" });
+    const kindSelect = el(
+      "select",
+      { id: "c-kind" },
+      ["cron", "interval", "once"].map((k) => el("option", { value: k, textContent: k })),
+    );
+    kindSelect.value = isEdit ? existing.kind : "cron";
+
+    const schedLabel = el("label", { for: "c-sched", textContent: "Cron expression (5 fields)" });
+    const schedInput = el("input", {
+      type: "text",
+      id: "c-sched",
+      className: "mono",
+      value: isEdit && existing.schedule_expr !== null ? existing.schedule_expr : "",
+      placeholder: "0 8 * * *",
+    });
+    const schedField = el("div", { className: "field" }, schedLabel, schedInput);
+
+    const runAtInput = el("input", {
+      type: "text",
+      id: "c-runat",
+      className: "mono",
+      value: isEdit && existing.run_at !== null ? existing.run_at : "",
+      placeholder: "2026-12-03T18:00:00",
+    });
+    const runAtField = el("div", { className: "field" }, el("label", { for: "c-runat", textContent: "Run at (ISO timestamp)" }), runAtInput);
+
+    function syncKindFields() {
+      const k = kindSelect.value;
+      if (k === "once") {
+        schedField.hidden = true;
+        runAtField.hidden = false;
+      } else {
+        schedField.hidden = false;
+        runAtField.hidden = true;
+        schedLabel.textContent = k === "cron" ? "Cron expression (5 fields)" : "Interval (minutes)";
+        schedInput.placeholder = k === "cron" ? "0 8 * * *" : "30";
+      }
+    }
+    kindSelect.addEventListener("change", syncKindFields);
+    syncKindFields();
+
+    const targetInput = el("input", {
+      type: "text",
+      id: "c-target",
+      value: isEdit ? existing.deliver_chat_id : "",
+      placeholder: data.default_target !== null ? `Default (${data.default_target})` : "<chat_id> or <chat_id>:<topic_id>",
+    });
+    const modelInput = el("input", {
+      type: "text",
+      id: "c-model",
+      list: "cron-models-list",
+      value: isEdit && existing.model !== null ? existing.model : "",
+      placeholder: `Default (${data.default_model})`,
+    });
+    const promptInput = el("textarea", { id: "c-prompt", required: true, value: isEdit ? existing.prompt : "" });
+
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save job" : "Create job" });
+    const form = el(
+      "form",
+      {
+        className: "card",
+        onSubmit: (e) => {
+          e.preventDefault();
+          runAction(saveBtn, async () => {
+            const kind = kindSelect.value;
+            const schedVal = kind === "once" ? null : trimOrNull(schedInput.value);
+            const runAtVal = kind === "once" ? trimOrNull(runAtInput.value) : null;
+            if (isEdit) {
+              const body = {
+                name: nameInput.value.trim(),
+                kind,
+                prompt: promptInput.value.trim(),
+                model: modelInput.value.trim(), // empty string clears custom model back to cron profile default
+              };
+              if (schedVal !== null) body.schedule_expr = schedVal;
+              if (runAtVal !== null) body.run_at = runAtVal;
+              body.deliver_chat_id = targetInput.value.trim(); // empty string resets to default target
+              await api(`/api/admin/cron/${encodeURIComponent(existing.id)}`, { method: "PUT", body });
+              showOk(`Updated job "${body.name}".`);
+            } else {
+              const body = {
+                name: nameInput.value.trim(),
+                kind,
+                prompt: promptInput.value.trim(),
+                schedule_expr: schedVal,
+                run_at: runAtVal,
+                deliver_chat_id: trimOrNull(targetInput.value),
+                model: trimOrNull(modelInput.value),
+              };
+              await api("/api/admin/cron", { method: "POST", body });
+              showOk(`Created job "${body.name}".`);
+            }
+            await renderCron(seq);
+          });
+        },
+      },
+      el("div", { className: "card-head" }, el("h2", { textContent: isEdit ? `Edit job: ${existing.name}` : "Add cron job" })),
+      el(
+        "div",
+        { className: "card-body form-grid" },
+        el("div", { className: "field" }, el("label", { for: "c-name", textContent: "Name" }), nameInput),
+        el("div", { className: "field" }, el("label", { for: "c-kind", textContent: "Kind" }), kindSelect),
+        schedField,
+        runAtField,
+        el("div", { className: "field" }, el("label", { for: "c-target", textContent: "Deliver target" }), targetInput),
+        el("div", { className: "field" }, el("label", { for: "c-model", textContent: "Model (blank = default)" }), modelInput),
+        el("div", { className: "field full" }, el("label", { for: "c-prompt", textContent: "Prompt" }), promptInput),
+      ),
+      el(
+        "div",
+        { className: "card-foot" },
+        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => formHost.replaceChildren() }),
+        saveBtn,
+      ),
+    );
+    formHost.replaceChildren(form);
+    nameInput.focus();
+  }
+
+  let tableBody;
+  if (data.jobs.length === 0) {
+    tableBody = el("div", { className: "empty-state", textContent: "No cron jobs configured." });
+  } else {
+    const rows = data.jobs.map((job) => {
+      const enabled = Boolean(job.enabled);
+      const toggleBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: enabled ? "Disable" : "Enable",
+        onClick: () => runAction(toggleBtn, async () => {
+          await api(`/api/admin/cron/${encodeURIComponent(job.id)}`, { method: "PUT", body: { enabled: !enabled } });
+          showOk(`${enabled ? "Disabled" : "Enabled"} job "${job.name}".`);
+          await renderCron(seq);
+        }),
+      });
+      const runBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        disabled: !data.scheduler_running || job.running,
+        textContent: job.running ? "Running" : "Run now",
+        onClick: () => runAction(runBtn, async () => {
+          await api(`/api/admin/cron/${encodeURIComponent(job.id)}/run`, { method: "POST" });
+          showOk(`Started job "${job.name}".`);
+          await renderCron(seq);
+        }),
+      });
+      const delBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        textContent: "Delete",
+        onClick: () => {
+          if (!confirm(`Delete cron job "${job.name}"?`)) return;
+          runAction(delBtn, async () => {
+            await api(`/api/admin/cron/${encodeURIComponent(job.id)}`, { method: "DELETE" });
+            showOk(`Deleted job "${job.name}".`);
+            await renderCron(seq);
+          });
+        },
+      });
+
+      const schedText = job.kind === "once"
+        ? (job.run_at !== null ? job.run_at : "—")
+        : (job.kind === "interval" ? `every ${job.schedule_expr}m` : job.schedule_expr);
+
+      return el(
+        "tr",
+        null,
+        el(
+          "td",
+          null,
+          el(
+            "div",
+            { className: "badge-row" },
+            el("strong", { textContent: job.name }),
+            job.running ? badge("running", "warn") : null,
+            job.model !== null ? badge(job.model, "muted") : null,
+          ),
+        ),
+        el("td", null, enabled ? badge("enabled", "ok") : badge("disabled", "muted")),
+        el("td", { className: "mono" }, `${job.kind}: ${schedText}`),
+        el("td", { className: "mono", textContent: job.deliver_chat_id }),
+        el("td", null, timeEl(job.next_run_at)),
+        el(
+          "td",
+          null,
+          job.last_status !== null
+            ? el("div", { className: "badge-row" }, stateBadge(job.last_status), timeEl(job.last_run_at))
+            : el("span", { className: "muted", textContent: "Never" }),
+        ),
+        el(
+          "td",
+          { className: "actions" },
+          el(
+            "div",
+            { className: "actions-inner" },
+            toggleBtn,
+            runBtn,
+            el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Edit", onClick: () => openJobForm(job) }),
+            delBtn,
+          ),
+        ),
+      );
+    });
+    tableBody = el(
+      "div",
+      { className: "table-wrap" },
+      el(
+        "table",
+        { className: "admin-table" },
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", { textContent: "Job" }),
+            el("th", { textContent: "State" }),
+            el("th", { textContent: "Schedule" }),
+            el("th", { textContent: "Target" }),
+            el("th", { textContent: "Next run" }),
+            el("th", { textContent: "Last run" }),
+            el("th", { className: "actions", textContent: "Actions" }),
+          ),
+        ),
+        el("tbody", null, rows),
+      ),
+    );
+  }
+
+  const schedBanner = el(
+    "div",
+    { className: "card card-body", style: "display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center" },
+    el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Config:" }), data.enabled ? badge("enabled", "ok") : badge("disabled", "muted")),
+    el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Scheduler:" }), data.scheduler_running ? badge("running", "ok") : badge("stopped", "warn")),
+    el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Default model:" }), el("span", { className: "mono", textContent: data.default_model })),
+    data.default_target !== null
+      ? el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Default target:" }), el("span", { className: "mono", textContent: data.default_target }))
+      : null,
+  );
+
+  view.replaceChildren(
+    el(
+      "div",
+      { className: "page-head" },
+      el("h1", { textContent: "Cron" }),
+      el(
+        "div",
+        { className: "head-actions" },
+        el("button", { type: "button", className: "btn btn-ghost", textContent: "Refresh", onClick: () => navigate() }),
+        el("button", { type: "button", className: "btn btn-primary", textContent: "Add job", onClick: () => openJobForm(null) }),
+      ),
+    ),
+    datalist,
+    el(
+      "div",
+      { className: "stack" },
+      schedBanner,
+      modelRes.error !== null
+        ? el("div", { className: "inline-notice", textContent: `Proxy model list unavailable (${modelRes.error}). Type model IDs directly.` })
+        : null,
+      formHost,
+      el("section", { className: "card" }, tableBody),
+    ),
+  );
+}
+
+// ============================================================
+// Section 7: #brain and #brain/<sha>
+// ============================================================
+
+async function renderBrain(seq, initialSha) {
+  const limit = 50;
+  let offset = 0;
+  let commits = [];
+  let selectedSha = initialSha;
+
+  const listScroll = el("div", { className: "list-scroll" });
+  const detailHost = el("div");
+
+  function drawCommitList(hasMore) {
+    listScroll.replaceChildren();
+    if (commits.length === 0) {
+      listScroll.append(el("div", { className: "empty-state", textContent: "No commits found." }));
+      return;
+    }
+    for (const c of commits) {
+      const active = selectedSha !== null && (selectedSha === c.commit || selectedSha === c.short);
+      listScroll.append(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "list-btn",
+            "aria-current": active ? "true" : "false",
+            onClick: () => {
+              selectedSha = c.commit;
+              history.replaceState(null, "", `#brain/${encodeURIComponent(c.commit)}`);
+              drawCommitList(hasMore);
+              loadCommit(c.commit);
+            },
+          },
+          el(
+            "div",
+            { className: "list-btn-top" },
+            el("span", { className: "list-btn-title", textContent: c.subject }),
+            el("span", { className: "mono muted", style: "font-size:.76rem", textContent: c.short }),
+          ),
+          el(
+            "div",
+            { className: "list-btn-meta" },
+            timeEl(c.timestamp),
+            el("span", { textContent: "·" }),
+            el("span", { textContent: `${c.files.length} file${c.files.length === 1 ? "" : "s"}` }),
+          ),
+        ),
+      );
+    }
+    if (hasMore) {
+      const moreBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        style: "margin-top:6px",
+        textContent: "Load more",
+        onClick: () => runAction(moreBtn, async () => {
+          offset += limit;
+          await loadCommits(true);
+        }),
+      });
+      listScroll.append(moreBtn);
+    }
+  }
+
+  async function loadCommits(append) {
+    const data = await api(`/api/admin/brain/commits?limit=${limit}&offset=${offset}`);
+    if (seq !== renderSeq) return;
+    commits = append ? commits.concat(data.commits) : data.commits;
+    drawCommitList(data.commits.length === limit);
+  }
+
+  async function loadCommit(sha) {
+    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading commit..." }));
+    try {
+      const c = await api(`/api/admin/brain/commits/${encodeURIComponent(sha)}`);
+      if (seq !== renderSeq) return;
+      selectedSha = c.commit;
+      const revertBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger",
+        textContent: "Revert commit",
+        onClick: () => {
+          if (!confirm(`Revert commit ${c.short} (${c.subject})?`)) return;
+          runAction(revertBtn, async () => {
+            const res = await api(`/api/admin/brain/commits/${encodeURIComponent(c.commit)}/revert`, { method: "POST" });
+            showOk(res.commit !== null ? `Reverted ${c.short} in new commit ${res.commit.slice(0, 7)}.` : `Reverted ${c.short} (no net diff).`);
+            offset = 0;
+            selectedSha = res.commit !== null ? res.commit : c.commit;
+            await loadCommits(false);
+            if (selectedSha !== null) await loadCommit(selectedSha);
+          });
+        },
+      });
+
+      detailHost.replaceChildren(
+        el(
+          "section",
+          { className: "card" },
+          el(
+            "div",
+            { className: "card-head" },
+            el(
+              "div",
+              null,
+              el("h2", { textContent: c.subject }),
+              el(
+                "div",
+                { className: "badge-row", style: "margin-top:6px" },
+                el("span", { className: "mono muted", style: "font-size:.78rem", textContent: c.commit }),
+                el("span", { className: "muted", textContent: "·" }),
+                el("span", { className: "muted", style: "font-size:.8rem", textContent: fmtTime(c.timestamp) }),
+              ),
+            ),
+            revertBtn,
+          ),
+          el(
+            "div",
+            { className: "card-body stack" },
+            el("div", { className: "badge-row" }, c.files.map((f) => badge(f, "muted"))),
+            c.diff ? renderDiffPre(c.diff) : el("div", { className: "empty-state", textContent: "Empty diff." }),
+          ),
+        ),
+      );
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Brain" })),
+    el(
+      "div",
+      { className: "split split-wide" },
+      el("section", { className: "card list-panel" }, listScroll),
+      detailHost,
+    ),
+  );
+
+  await loadCommits(false);
+  if (seq !== renderSeq) return;
+
+  if (selectedSha !== null) {
+    await loadCommit(selectedSha);
+  } else if (commits.length > 0) {
+    selectedSha = commits[0].commit;
+    drawCommitList(commits.length === limit);
+    await loadCommit(selectedSha);
+  }
+}
+
+// ============================================================
+// Section 8: #skills
+// ============================================================
+
+async function renderSkills(seq) {
+  let skills = (await api("/api/admin/skills")).skills;
+  if (seq !== renderSeq) return;
+
+  let filterText = "";
+  let selectedName = skills.length > 0 ? skills[0].name : null;
+
+  const filterInput = el("input", { type: "search", placeholder: "Filter skills..." });
+  const listScroll = el("div", { className: "list-scroll" });
+  const detailHost = el("div");
+
+  function drawList() {
+    listScroll.replaceChildren();
+    const q = filterText.toLowerCase();
+    const visible = skills.filter((s) =>
+      s.name.toLowerCase().includes(q) || (s.description !== null && s.description.toLowerCase().includes(q)),
+    );
+    if (visible.length === 0) {
+      listScroll.append(el("div", { className: "empty-state", textContent: "No skills match." }));
+      return;
+    }
+    for (const s of visible) {
+      const badges = [];
+      if (s.shipped) badges.push(badge("shipped", "accent"));
+      if (!s.enabled) badges.push(badge("disabled", "muted"));
+      if (s.model !== null) badges.push(badge(`model: ${s.model}`, "muted"));
+      if (s.effort !== null) badges.push(badge(`effort: ${s.effort}`, "muted"));
+      const usageText = s.use_count > 0 && s.last_used_at !== null
+        ? `${s.use_count} use${s.use_count === 1 ? "" : "s"} · ${fmtRelative(s.last_used_at)}`
+        : "Never used";
+
+      listScroll.append(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "list-btn",
+            "aria-current": s.name === selectedName ? "true" : "false",
+            onClick: () => selectSkill(s.name),
+          },
+          el(
+            "div",
+            { className: "list-btn-top" },
+            el("span", { className: "list-btn-title mono", textContent: s.name }),
+            s.enabled ? badge("on", "ok") : badge("off", "muted"),
+          ),
+          s.description !== null ? el("div", { className: "list-btn-snippet", textContent: s.description }) : null,
+          el("div", { className: "list-btn-meta" }, el("span", { textContent: usageText }), badges),
+        ),
+      );
+    }
+  }
+
+  async function refreshSkills() {
+    skills = (await api("/api/admin/skills")).skills;
+    drawList();
+  }
+
+  async function selectSkill(name) {
+    selectedName = name;
+    drawList();
+    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading skill..." }));
+    try {
+      const s = await api(`/api/admin/skills/${encodeURIComponent(name)}`);
+      if (seq !== renderSeq) return;
+
+      const editor = el("textarea", { className: "code-editor", value: s.content, readOnly: s.shipped });
+      const toggleBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost",
+        disabled: s.shipped,
+        textContent: s.enabled ? "Disable" : "Enable",
+        onClick: () => runAction(toggleBtn, async () => {
+          const res = await api(`/api/admin/skills/${encodeURIComponent(s.name)}/enabled`, {
+            method: "POST",
+            body: { enabled: !s.enabled },
+          });
+          showOk(res.commit !== null
+            ? `${res.skill.enabled ? "Enabled" : "Disabled"} ${s.name} (${res.commit.slice(0, 7)}).`
+            : `${s.name} unchanged.`);
+          await refreshSkills();
+          await selectSkill(s.name);
+        }),
+      });
+      const saveBtn = el("button", {
+        type: "submit",
+        className: "btn btn-primary",
+        disabled: s.shipped,
+        textContent: "Save SKILL.md",
+      });
+
+      const metaBadges = [
+        s.enabled ? badge("enabled", "ok") : badge("disabled", "muted"),
+        s.shipped ? badge("shipped (read-only)", "accent") : null,
+        s.model !== null ? badge(`model: ${s.model}`, "muted") : null,
+        s.effort !== null ? badge(`effort: ${s.effort}`, "muted") : null,
+        el("span", {
+          className: "muted",
+          style: "font-size:.8rem",
+          textContent: s.use_count > 0 && s.last_used_at !== null
+            ? `${s.use_count} use${s.use_count === 1 ? "" : "s"} · last ${fmtTime(s.last_used_at)}`
+            : "Never used",
+        }),
+      ];
+
+      const form = el(
+        "form",
+        {
+          className: "card",
+          onSubmit: (e) => {
+            e.preventDefault();
+            runAction(saveBtn, async () => {
+              const res = await api(`/api/admin/skills/${encodeURIComponent(s.name)}`, {
+                method: "PUT",
+                body: { content: editor.value },
+              });
+              showOk(res.commit !== null ? `Saved skill ${s.name} (${res.commit.slice(0, 7)}).` : `No changes in ${s.name}.`);
+              await refreshSkills();
+              await selectSkill(s.name);
+            });
+          },
+        },
+        el(
+          "div",
+          { className: "card-head" },
+          el(
+            "div",
+            null,
+            el("h2", { className: "mono", textContent: s.name }),
+            el("div", { className: "badge-row", style: "margin-top:6px" }, metaBadges),
+          ),
+          el("div", { className: "head-actions" }, toggleBtn, saveBtn),
+        ),
+        el(
+          "div",
+          { className: "card-body field" },
+          s.description !== null ? el("div", { className: "muted", style: "margin-bottom:6px", textContent: s.description }) : null,
+          editor,
+        ),
+      );
+      detailHost.replaceChildren(form);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  filterInput.addEventListener("input", () => {
+    filterText = filterInput.value.trim();
+    drawList();
+  });
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Skills" })),
+    el(
+      "div",
+      { className: "stack" },
+      el("div", { className: "inline-notice", textContent: "Frontmatter effort: is applied by the CLI; model: is applied by the harness for the main agent only." }),
+      el(
+        "div",
+        { className: "split split-wide" },
+        el("section", { className: "card list-panel" }, el("div", { className: "list-controls field" }, filterInput), listScroll),
+        detailHost,
+      ),
+    ),
+  );
+
+  drawList();
+  if (selectedName !== null) {
+    await selectSkill(selectedName);
+  } else {
+    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "No skills installed." }));
+  }
+}
+
+// ============================================================
+// Section 9: #config
+// ============================================================
+
+async function renderConfig(seq) {
+  let [cfg, envData] = await Promise.all([api("/api/admin/config"), api("/api/admin/env")]);
+  if (seq !== renderSeq) return;
+
+  // --- General card (timezone, session_reset, llm) ---
+  const tzInput = el("input", { type: "text", required: true, value: cfg.timezone });
+  const resetHour = el("input", { type: "number", min: "0", max: "23", required: true, value: String(cfg.session_reset.at_hour) });
+  const resetIdle = el("input", { type: "number", min: "1", required: true, value: String(cfg.session_reset.idle_minutes) });
+  const llmUrl = el("input", { type: "url", required: true, value: cfg.llm.base_url });
+  const llmKey = el("input", { type: "text", className: "mono", required: true, value: cfg.llm.api_key });
+  const genSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save general" });
+
+  const generalCard = el(
+    "form",
+    {
+      className: "card",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(genSaveBtn, async () => {
+          cfg = await api("/api/admin/config", {
+            method: "PUT",
+            body: {
+              timezone: tzInput.value.trim(),
+              session_reset: {
+                at_hour: Number(resetHour.value),
+                idle_minutes: Number(resetIdle.value),
+              },
+              llm: {
+                base_url: llmUrl.value.trim(),
+                api_key: llmKey.value,
+              },
+            },
+          });
+          llmKey.value = cfg.llm.api_key;
+          showOk("General and LLM settings saved.");
+        });
+      },
+    },
+    el("div", { className: "card-head" }, el("h2", { textContent: "General & LLM" })),
+    el(
+      "div",
+      { className: "card-body form-grid" },
+      el("div", { className: "field" }, el("label", { textContent: "Timezone (IANA)" }), tzInput),
+      el("div", { className: "field" }, el("label", { textContent: "Session reset hour (0–23)" }), resetHour),
+      el("div", { className: "field" }, el("label", { textContent: "Session idle minutes" }), resetIdle),
+      el("div", { className: "field" }, el("label", { textContent: "LLM base URL" }), llmUrl),
+      el(
+        "div",
+        { className: "field" },
+        el("label", { textContent: "LLM API key" }),
+        llmKey,
+        el("span", { className: "hint", textContent: `Leave ${SECRET_MASK} to keep current key.` }),
+      ),
+    ),
+    el("div", { className: "card-foot" }, genSaveBtn),
+  );
+
+  // --- Channels card (web, telegram, cron, voice + announce) ---
+  const webHost = el("input", { type: "text", required: true, value: cfg.web.host });
+  const webPort = el("input", { type: "number", required: true, value: String(cfg.web.port) });
+  const webUser = el("input", { type: "text", required: true, value: cfg.web.username });
+  const webTitle = el("input", { type: "text", required: true, value: cfg.web.title });
+  const webExamples = el("textarea", {
+    placeholder: "One starter prompt per line",
+    value: cfg.web.examples.join("\n"),
+  });
+
+  const tgOn = cfg.telegram.enabled;
+  const tgEnabled = el("input", { type: "checkbox", checked: tgOn });
+  const tgToken = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.bot_token : "", placeholder: "Telegram bot token" });
+  const tgHome = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.home_channel : "", placeholder: "<chat_id> or <chat_id>:<topic_id>" });
+  const tgFields = el(
+    "div",
+    { className: "form-grid", style: "margin-top:10px", hidden: !tgOn },
+    el("div", { className: "field" }, el("label", { textContent: "Bot token" }), tgToken),
+    el("div", { className: "field" }, el("label", { textContent: "Home channel" }), tgHome),
+  );
+  tgEnabled.addEventListener("change", () => { tgFields.hidden = !tgEnabled.checked; });
+
+  const cronEnabled = el("input", { type: "checkbox", checked: cfg.cron.enabled });
+
+  const voiceOn = cfg.voice.enabled;
+  const voiceEnabled = el("input", { type: "checkbox", checked: voiceOn });
+  const vHost = el("input", { type: "text", value: voiceOn ? cfg.voice.host : "127.0.0.1" });
+  const vPort = el("input", { type: "number", value: voiceOn ? String(cfg.voice.port) : "8645" });
+  const vKey = el("input", { type: "text", className: "mono", value: voiceOn ? cfg.voice.api_key : "" });
+  const vWait = el("input", { type: "number", step: "any", min: "0", value: voiceOn ? String(cfg.voice.wait_seconds) : "12" });
+  const vAck = el("input", { type: "text", value: voiceOn ? cfg.voice.ack : "Checking, I'll get back to you." });
+
+  const annOn = voiceOn && cfg.voice.announce !== null;
+  const annEnabled = el("input", { type: "checkbox", checked: annOn });
+  const annUrl = el("input", { type: "url", value: annOn ? cfg.voice.announce.url : "" });
+  const annHeaders = createKvEditor(annOn ? cfg.voice.announce.headers : {}, {
+    keyPlaceholder: "Header name",
+    valuePlaceholder: "Header value",
+    addLabel: "Add header",
+  });
+  const annBody = el("textarea", {
+    className: "mono",
+    value: annOn ? JSON.stringify(cfg.voice.announce.body, null, 2) : JSON.stringify({ message: "{{message}}" }, null, 2),
+  });
+  const annFields = el(
+    "div",
+    { className: "form-grid", style: "margin-top:10px", hidden: !annOn },
+    el("div", { className: "field full" }, el("label", { textContent: "Announce webhook URL" }), annUrl),
+    el("div", { className: "field full" }, el("label", { textContent: "Announce headers" }), annHeaders),
+    el("div", { className: "field full" }, el("label", { textContent: "Announce body (JSON)" }), annBody),
+  );
+
+  const voiceFields = el(
+    "div",
+    { style: "margin-top:10px", hidden: !voiceOn },
+    el(
+      "div",
+      { className: "form-grid" },
+      el("div", { className: "field" }, el("label", { textContent: "Host" }), vHost),
+      el("div", { className: "field" }, el("label", { textContent: "Port" }), vPort),
+      el("div", { className: "field" }, el("label", { textContent: "API key" }), vKey),
+      el("div", { className: "field" }, el("label", { textContent: "Wait seconds" }), vWait),
+      el("div", { className: "field full" }, el("label", { textContent: "Early acknowledgement text" }), vAck),
+    ),
+    el(
+      "div",
+      { style: "margin-top:12px" },
+      el("label", { className: "check-field" }, annEnabled, el("span", { textContent: "Enable late reply announce webhook" })),
+      annFields,
+    ),
+  );
+  function syncVoice() {
+    const vOn = voiceEnabled.checked;
+    const aOn = annEnabled.checked;
+    voiceFields.hidden = !vOn;
+    vPort.disabled = !vOn;
+    vWait.disabled = !vOn;
+    annFields.hidden = !aOn;
+    annUrl.disabled = !vOn || !aOn;
+  }
+  voiceEnabled.addEventListener("change", syncVoice);
+  annEnabled.addEventListener("change", syncVoice);
+  syncVoice();
+
+  const chSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save channels" });
+  const channelsCard = el(
+    "form",
+    {
+      className: "card",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(chSaveBtn, async () => {
+          const examples = webExamples.value.split("\n").map((s) => s.trim()).filter((s) => s !== "");
+          let voicePatch = { enabled: false };
+          if (voiceEnabled.checked) {
+            let announcePatch = null;
+            if (annEnabled.checked) {
+              let parsedBody;
+              try {
+                parsedBody = JSON.parse(annBody.value);
+              } catch (parseErr) {
+                throw new Error(`Voice announce body must be valid JSON: ${parseErr.message}`);
+              }
+              announcePatch = {
+                url: annUrl.value.trim(),
+                headers: annHeaders.readMap(),
+                body: parsedBody,
+              };
+            }
+            voicePatch = {
+              enabled: true,
+              host: vHost.value.trim(),
+              port: Number(vPort.value),
+              api_key: vKey.value,
+              wait_seconds: Number(vWait.value),
+              ack: vAck.value,
+              announce: announcePatch,
+            };
+          }
+          const telegramPatch = tgEnabled.checked
+            ? { enabled: true, bot_token: tgToken.value, home_channel: tgHome.value.trim() }
+            : { enabled: false };
+
+          cfg = await api("/api/admin/config", {
+            method: "PUT",
+            body: {
+              web: {
+                host: webHost.value.trim(),
+                port: Number(webPort.value),
+                username: webUser.value.trim(),
+                title: webTitle.value.trim(),
+                examples,
+              },
+              telegram: telegramPatch,
+              cron: { enabled: cronEnabled.checked },
+              voice: voicePatch,
+            },
+          });
+          showOk("Channel settings saved.");
+          await renderConfig(seq);
+        });
+      },
+    },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Channels" })),
+    el(
+      "div",
+      { className: "card-body" },
+      el("h3", { className: "subsection-title", textContent: "Web" }),
+      el(
+        "div",
+        { className: "form-grid" },
+        el("div", { className: "field" }, el("label", { textContent: "Host" }), webHost),
+        el("div", { className: "field" }, el("label", { textContent: "Port" }), webPort),
+        el("div", { className: "field" }, el("label", { textContent: "Open chat username" }), webUser),
+        el("div", { className: "field" }, el("label", { textContent: "Title" }), webTitle),
+        el("div", { className: "field full" }, el("label", { textContent: "Starter example prompts (one per line)" }), webExamples),
+        el(
+          "div",
+          { className: "field full" },
+          el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Session secret:" }), cfg.web.has_session_secret ? badge("configured", "ok") : badge("not set", "warn")),
+        ),
+      ),
+      el(
+        "div",
+        { className: "subsection" },
+        el("h3", { className: "subsection-title", textContent: "Telegram" }),
+        el("label", { className: "check-field" }, tgEnabled, el("span", { textContent: "Enable Telegram channel" })),
+        tgFields,
+      ),
+      el(
+        "div",
+        { className: "subsection" },
+        el("h3", { className: "subsection-title", textContent: "Cron" }),
+        el("label", { className: "check-field" }, cronEnabled, el("span", { textContent: "Enable cron scheduler (requires Telegram)" })),
+      ),
+      el(
+        "div",
+        { className: "subsection" },
+        el("h3", { className: "subsection-title", textContent: "Voice" }),
+        el("label", { className: "check-field" }, voiceEnabled, el("span", { textContent: "Enable voice channel" })),
+        voiceFields,
+      ),
+    ),
+    el("div", { className: "card-foot" }, chSaveBtn),
+  );
+
+  // --- Speech card (groq, elevenlabs) ---
+  const speechOn = cfg.speech.enabled;
+  const spEnabled = el("input", { type: "checkbox", checked: speechOn });
+  const spGroqKey = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.groq_api_key !== null ? cfg.speech.groq_api_key : "" });
+  const spGroqModel = el("input", { type: "text", value: speechOn && cfg.speech.groq_stt_model !== null ? cfg.speech.groq_stt_model : "" });
+  const spLang = el("input", { type: "text", value: speechOn && cfg.speech.stt_language !== null ? cfg.speech.stt_language : "", placeholder: "Auto-detect when blank" });
+  const spElKey = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.elevenlabs_api_key !== null ? cfg.speech.elevenlabs_api_key : "" });
+  const spElVoice = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.elevenlabs_voice_id !== null ? cfg.speech.elevenlabs_voice_id : "" });
+  const spElModel = el("input", { type: "text", value: speechOn && cfg.speech.elevenlabs_model_id !== null ? cfg.speech.elevenlabs_model_id : "" });
+  const spFields = el(
+    "div",
+    { className: "form-grid", style: "margin-top:12px", hidden: !speechOn },
+    el("div", { className: "field" }, el("label", { textContent: "Groq API key" }), spGroqKey),
+    el("div", { className: "field" }, el("label", { textContent: "Groq STT model" }), spGroqModel),
+    el("div", { className: "field" }, el("label", { textContent: "STT language" }), spLang),
+    el("div", { className: "field" }, el("label", { textContent: "ElevenLabs API key" }), spElKey),
+    el("div", { className: "field" }, el("label", { textContent: "ElevenLabs voice ID" }), spElVoice),
+    el("div", { className: "field" }, el("label", { textContent: "ElevenLabs model ID" }), spElModel),
+  );
+  spEnabled.addEventListener("change", () => { spFields.hidden = !spEnabled.checked; });
+
+  const spSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save speech" });
+  const speechCard = el(
+    "form",
+    {
+      className: "card",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(spSaveBtn, async () => {
+          const speechPatch = spEnabled.checked
+            ? {
+                enabled: true,
+                groq_api_key: trimOrNull(spGroqKey.value),
+                groq_stt_model: trimOrNull(spGroqModel.value),
+                stt_language: trimOrNull(spLang.value),
+                elevenlabs_api_key: trimOrNull(spElKey.value),
+                elevenlabs_voice_id: trimOrNull(spElVoice.value),
+                elevenlabs_model_id: trimOrNull(spElModel.value),
+              }
+            : { enabled: false };
+          cfg = await api("/api/admin/config", { method: "PUT", body: { speech: speechPatch } });
+          showOk("Speech settings saved.");
+          await renderConfig(seq);
+        });
+      },
+    },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Speech" })),
+    el(
+      "div",
+      { className: "card-body" },
+      el("label", { className: "check-field" }, spEnabled, el("span", { textContent: "Enable speech (STT / TTS)" })),
+      spFields,
+    ),
+    el("div", { className: "card-foot" }, spSaveBtn),
+  );
+
+  // --- MCP servers card ---
+  const mcpFormHost = el("div");
+  const mcpListHost = el("div");
+
+  function rawMcpMap() {
+    const out = {};
+    for (const [name, entry] of Object.entries(cfg.mcp_servers)) {
+      out[name] = { ...entry.spec };
+    }
+    return out;
+  }
+
+  function openMcpForm(editName) {
+    const isEdit = editName !== null;
+    const spec = isEdit ? cfg.mcp_servers[editName].spec : {};
+    // Transport is stdio when command is present, otherwise explicit spec.type (http/sse).
+    const initialTransport = !isEdit ? "stdio" : ("command" in spec ? "stdio" : spec.type);
+
+    const nameInput = el("input", { type: "text", required: true, disabled: isEdit, value: isEdit ? editName : "", placeholder: "my-server" });
+    const transports = ["stdio", "http", "sse"];
+    if (!transports.includes(initialTransport)) transports.push(initialTransport);
+    const transportSelect = el(
+      "select",
+      null,
+      transports.map((t) => el("option", { value: t, textContent: t })),
+    );
+    transportSelect.value = initialTransport;
+
+    const cmdInput = el("input", { type: "text", className: "mono", value: "command" in spec ? spec.command : "" });
+    const argsInput = el("textarea", {
+      className: "mono",
+      placeholder: "One argument per line",
+      value: Array.isArray(spec.args) ? spec.args.join("\n") : "",
+    });
+    const envEditor = createKvEditor(spec.env !== undefined && spec.env !== null ? spec.env : {}, {
+      keyPlaceholder: "ENV_KEY",
+      valuePlaceholder: "Value",
+      addLabel: "Add env var",
+    });
+
+    const urlInput = el("input", { type: "url", className: "mono", value: "url" in spec ? spec.url : "" });
+    const headersEditor = createKvEditor(spec.headers !== undefined && spec.headers !== null ? spec.headers : {}, {
+      keyPlaceholder: "Header",
+      valuePlaceholder: "Value",
+      addLabel: "Add header",
+    });
+
+    const restrictedCheck = el("input", { type: "checkbox", checked: Boolean(spec.restricted) });
+    // subagent defaults to true when omitted (matching pris/core/agent.py and pris/core/status.py).
+    const subagentCheck = el("input", { type: "checkbox", checked: spec.subagent !== false });
+
+    const stdioBox = el(
+      "div",
+      { className: "form-grid full" },
+      el("div", { className: "field full" }, el("label", { textContent: "Command" }), cmdInput),
+      el("div", { className: "field full" }, el("label", { textContent: "Arguments (one per line)" }), argsInput),
+      el("div", { className: "field full" }, el("label", { textContent: "Environment variables" }), envEditor),
+    );
+    const remoteBox = el(
+      "div",
+      { className: "form-grid full" },
+      el("div", { className: "field full" }, el("label", { textContent: "URL" }), urlInput),
+      el("div", { className: "field full" }, el("label", { textContent: "Headers" }), headersEditor),
+    );
+
+    function syncTransport() {
+      const isStdio = transportSelect.value === "stdio";
+      stdioBox.hidden = !isStdio;
+      remoteBox.hidden = isStdio;
+      urlInput.disabled = isStdio;
+    }
+    transportSelect.addEventListener("change", syncTransport);
+    syncTransport();
+
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save server" : "Add server" });
+    const form = el(
+      "form",
+      {
+        className: "subsection",
+        onSubmit: (e) => {
+          e.preventDefault();
+          runAction(saveBtn, async () => {
+            const srvName = isEdit ? editName : nameInput.value.trim();
+            if (srvName === "" || srvName === "pris") throw new Error("Invalid MCP server name.");
+            const nextSpec = {};
+            if (isEdit) {
+              const managed = new Set(["command", "args", "env", "type", "url", "headers", "restricted", "subagent"]);
+              for (const [k, v] of Object.entries(spec)) {
+                if (!managed.has(k)) nextSpec[k] = v;
+              }
+            }
+            if (transportSelect.value === "stdio") {
+              const cmd = cmdInput.value.trim();
+              if (cmd === "") throw new Error("Command is required for stdio server.");
+              nextSpec.command = cmd;
+              const args = argsInput.value.split("\n").map((s) => s.trim()).filter((s) => s !== "");
+              if (args.length > 0) nextSpec.args = args;
+              const envMap = envEditor.readMap();
+              if (Object.keys(envMap).length > 0) nextSpec.env = envMap;
+            } else {
+              const u = urlInput.value.trim();
+              if (u === "") throw new Error("URL is required for remote server.");
+              nextSpec.type = transportSelect.value;
+              nextSpec.url = u;
+              const hdrMap = headersEditor.readMap();
+              if (Object.keys(hdrMap).length > 0) nextSpec.headers = hdrMap;
+            }
+            nextSpec.restricted = restrictedCheck.checked;
+            nextSpec.subagent = subagentCheck.checked;
+
+            const map = rawMcpMap();
+            map[srvName] = nextSpec;
+            cfg = await api("/api/admin/config", { method: "PUT", body: { mcp_servers: map } });
+            showOk(`Saved MCP server "${srvName}".`);
+            mcpFormHost.replaceChildren();
+            drawMcpTable();
+          });
+        },
+      },
+      el("h3", { className: "subsection-title", textContent: isEdit ? `Edit MCP server: ${editName}` : "Add MCP server" }),
+      el(
+        "div",
+        { className: "form-grid" },
+        el("div", { className: "field" }, el("label", { textContent: "Name" }), nameInput),
+        el("div", { className: "field" }, el("label", { textContent: "Transport" }), transportSelect),
+        stdioBox,
+        remoteBox,
+        el("div", { className: "field" }, el("label", { className: "check-field" }, restrictedCheck, el("span", { textContent: "Available to restricted users" }))),
+        el("div", { className: "field" }, el("label", { className: "check-field" }, subagentCheck, el("span", { textContent: "Available to subagent" }))),
+      ),
+      el(
+        "div",
+        { className: "head-actions", style: "margin-top:12px;justify-content:flex-end" },
+        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => mcpFormHost.replaceChildren() }),
+        saveBtn,
+      ),
+    );
+    mcpFormHost.replaceChildren(form);
+    (isEdit ? transportSelect : nameInput).focus();
+  }
+
+  function drawMcpTable() {
+    const entries = Object.entries(cfg.mcp_servers);
+    if (entries.length === 0) {
+      mcpListHost.replaceChildren(el("div", { className: "empty-state", textContent: "No external MCP servers configured." }));
+      return;
+    }
+    const rows = entries.map(([name, info]) => {
+      const spec = info.spec;
+      const transport = "command" in spec ? "stdio" : ("type" in spec ? spec.type : "unknown");
+      const endpoint = "command" in spec ? spec.command : ("url" in spec ? spec.url : "—");
+      const flags = [];
+      if (spec.restricted) flags.push(badge("restricted", "accent"));
+      if (spec.subagent !== false) flags.push(badge("subagent", "muted"));
+
+      const delBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        textContent: "Remove",
+        onClick: () => {
+          if (!confirm(`Remove MCP server "${name}"?`)) return;
+          runAction(delBtn, async () => {
+            const map = rawMcpMap();
+            delete map[name];
+            cfg = await api("/api/admin/config", { method: "PUT", body: { mcp_servers: map } });
+            showOk(`Removed MCP server "${name}".`);
+            mcpFormHost.replaceChildren();
+            drawMcpTable();
+          });
+        },
+      });
+
+      return el(
+        "tr",
+        null,
+        el("td", { className: "mono", textContent: name }),
+        el("td", { className: "mono muted", textContent: transport }),
+        el("td", { className: "mono", style: "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: endpoint, textContent: endpoint }),
+        el("td", null, flags.length > 0 ? el("div", { className: "badge-row" }, flags) : el("span", { className: "muted", textContent: "—" })),
+        el(
+          "td",
+          null,
+          el(
+            "div",
+            { className: "badge-row" },
+            stateBadge(info.state),
+            info.error !== null ? el("span", { className: "mono", style: "color:var(--err-ink);font-size:.78rem", textContent: info.error }) : null,
+          ),
+        ),
+        el(
+          "td",
+          { className: "actions" },
+          el(
+            "div",
+            { className: "actions-inner" },
+            el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Edit", onClick: () => openMcpForm(name) }),
+            delBtn,
+          ),
+        ),
+      );
+    });
+    mcpListHost.replaceChildren(
+      el(
+        "div",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "admin-table" },
+          el(
+            "thead",
+            null,
+            el(
+              "tr",
+              null,
+              el("th", { textContent: "Name" }),
+              el("th", { textContent: "Type" }),
+              el("th", { textContent: "Command / URL" }),
+              el("th", { textContent: "Flags" }),
+              el("th", { textContent: "Runtime state" }),
+              el("th", { className: "actions", textContent: "Actions" }),
+            ),
+          ),
+          el("tbody", null, rows),
+        ),
+      ),
+    );
+  }
+
+  const mcpCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: "MCP servers" }),
+      el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Add server", onClick: () => openMcpForm(null) }),
+    ),
+    mcpListHost,
+    el("div", { className: "card-body", style: "padding-top:0" }, mcpFormHost),
+  );
+  drawMcpTable();
+
+  // --- .env variables card ---
+  const envTableHost = el("div");
+  const newEnvKey = el("input", { type: "text", className: "mono", required: true, placeholder: "VAR_NAME" });
+  const newEnvVal = el("input", { type: "password", className: "mono", required: true, placeholder: "Value" });
+  const addEnvBtn = el("button", { type: "submit", className: "btn btn-primary btn-sm", textContent: "Add variable" });
+
+  function drawEnvTable() {
+    if (envData.entries.length === 0) {
+      envTableHost.replaceChildren(el("div", { className: "empty-state", textContent: "No .env variables configured." }));
+      return;
+    }
+    const rows = envData.entries.map((entry) => {
+      const valInput = el("input", { type: "password", className: "inline-input mono", value: entry.value, "aria-label": `Value for ${entry.key}` });
+      const saveBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: "Update",
+        onClick: () => runAction(saveBtn, async () => {
+          await api(`/api/admin/env/${encodeURIComponent(entry.key)}`, { method: "PUT", body: { value: valInput.value } });
+          envData = await api("/api/admin/env");
+          showOk(`Updated ${entry.key}.`);
+          drawEnvTable();
+        }),
+      });
+      const delBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        textContent: "Delete",
+        onClick: () => {
+          if (!confirm(`Delete .env variable "${entry.key}"?`)) return;
+          runAction(delBtn, async () => {
+            await api(`/api/admin/env/${encodeURIComponent(entry.key)}`, { method: "DELETE" });
+            envData = await api("/api/admin/env");
+            showOk(`Deleted ${entry.key}.`);
+            drawEnvTable();
+          });
+        },
+      });
+      return el(
+        "tr",
+        null,
+        el("td", { className: "mono", textContent: entry.key }),
+        el("td", null, valInput),
+        el("td", { className: "muted mono", textContent: `${entry.length} chars` }),
+        el("td", { className: "actions" }, el("div", { className: "actions-inner" }, saveBtn, delBtn)),
+      );
+    });
+    envTableHost.replaceChildren(
+      el(
+        "div",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "admin-table" },
+          el(
+            "thead",
+            null,
+            el(
+              "tr",
+              null,
+              el("th", { textContent: "Key" }),
+              el("th", { textContent: "Value (masked)" }),
+              el("th", { textContent: "Length" }),
+              el("th", { className: "actions", textContent: "Actions" }),
+            ),
+          ),
+          el("tbody", null, rows),
+        ),
+      ),
+    );
+  }
+
+  const addEnvForm = el(
+    "form",
+    {
+      className: "card-body form-grid",
+      style: "border-top:1px solid var(--line-soft);align-items:end",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(addEnvBtn, async () => {
+          const k = newEnvKey.value.trim();
+          await api(`/api/admin/env/${encodeURIComponent(k)}`, { method: "PUT", body: { value: newEnvVal.value } });
+          newEnvKey.value = "";
+          newEnvVal.value = "";
+          envData = await api("/api/admin/env");
+          showOk(`Saved ${k} in .env.`);
+          drawEnvTable();
+        });
+      },
+    },
+    el("div", { className: "field" }, el("label", { textContent: "New key" }), newEnvKey),
+    el("div", { className: "field" }, el("label", { textContent: "Value" }), newEnvVal),
+    el("div", { className: "field" }, addEnvBtn),
+  );
+
+  const envCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: ".env variables" })),
+    envTableHost,
+    addEnvForm,
+  );
+  drawEnvTable();
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Config" })),
+    el(
+      "div",
+      { className: "stack" },
+      el("div", { className: "inline-notice", textContent: "Port, channel, token, and .env changes take effect on restart. Secrets remain masked as •••••••• unless replaced." }),
+      generalCard,
+      channelsCard,
+      speechCard,
+      mcpCard,
+      envCard,
+    ),
+  );
+}
+
+// ============================================================
+// Section 10: #logs
+// ============================================================
+
+async function renderLogs(seq) {
+  let level = "INFO";
+  let lastSeq = 0;
+  let paused = false;
+  let es = null;
+
+  const levelSelect = el(
+    "select",
+    { "aria-label": "Minimum log level" },
+    LOG_LEVELS.map((lv) => el("option", { value: lv, textContent: lv })),
+  );
+  levelSelect.value = level;
+
+  const statusBadgeEl = el("span");
+  const pauseBtn = el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Pause" });
+  const clearBtn = el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Clear view" });
+  const viewport = el("div", { className: "log-viewport", role: "log", "aria-live": "off" });
+
+  function setStatus(label, variant) {
+    statusBadgeEl.replaceChildren(badge(label, variant));
+  }
+
+  function closeStream() {
+    if (es !== null) {
+      es.close();
+      es = null;
+    }
+  }
+  registerTeardown(closeStream);
+
+  function appendEntries(entries) {
+    if (entries.length === 0) return;
+    const atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
+    const frag = document.createDocumentFragment();
+    let added = 0;
+    for (const rec of entries) {
+      if (rec.seq <= lastSeq) continue;
+      lastSeq = rec.seq;
+      added += 1;
+      const d = new Date(rec.ts * 1000);
+      const pad = (n, w = 2) => String(n).padStart(w, "0");
+      const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+      frag.append(
+        el(
+          "div",
+          { className: `log-line log-line-${rec.level}` },
+          el("span", { className: "log-ts", title: fmtTime(rec.ts), textContent: clock }),
+          el("span", { className: `log-lvl log-lvl-${rec.level}`, textContent: rec.level }),
+          el("span", { className: "log-logger", title: rec.logger, textContent: rec.logger }),
+          el("span", { className: "log-msg", textContent: rec.message }),
+        ),
+      );
+    }
+    if (added === 0) return;
+    viewport.append(frag);
+    while (viewport.children.length > MAX_LOG_ROWS) {
+      viewport.firstElementChild.remove();
+    }
+    if (atBottom) viewport.scrollTop = viewport.scrollHeight;
+  }
+
+  function connectStream() {
+    closeStream();
+    if (paused || seq !== renderSeq) return;
+    setStatus("Connecting", "warn");
+    let disconnected = false;
+    const streamUrl = `/api/admin/logs/stream?level=${encodeURIComponent(level)}&after=${lastSeq}`;
+    const source = new EventSource(streamUrl);
+    es = source;
+
+    source.onopen = async () => {
+      if (es !== source) return;
+      if (!disconnected) {
+        setStatus("Live", "ok");
+        return;
+      }
+      try {
+        const probe = await api(`/api/admin/logs?level=${encodeURIComponent(level)}&after=0&limit=1`);
+        if (es !== source || paused || seq !== renderSeq) return;
+        if (probe.last_seq < lastSeq) {
+          await loadInitial();
+        } else {
+          connectStream();
+        }
+      } catch (err) {
+        showError(err);
+      }
+    };
+
+    source.onmessage = (ev) => {
+      if (es !== source) return;
+      const frame = JSON.parse(ev.data);
+      if (frame.type === "ping") return;
+      if (frame.type === "log") appendEntries([frame]);
+    };
+
+    source.onerror = async () => {
+      if (es !== source || paused) return;
+      disconnected = true;
+      setStatus("Reconnecting", "warn");
+      // Probe auth on stream error so an expired admin session redirects cleanly to /admin/login.
+      try {
+        const probe = await fetch("/api/admin/me", { headers: { Accept: "application/json" } });
+        if (probe.status === 401) {
+          closeStream();
+          location.href = "/admin/login";
+        }
+      } catch (err) {
+        console.warn("Log stream auth probe failed:", err);
+      }
+    };
+  }
+
+  async function loadInitial() {
+    closeStream();
+    viewport.replaceChildren();
+    lastSeq = 0;
+    const data = await api(`/api/admin/logs?level=${encodeURIComponent(level)}&after=0&limit=500`);
+    if (seq !== renderSeq) return;
+    appendEntries(data.entries);
+    if (data.last_seq > lastSeq) lastSeq = data.last_seq;
+    viewport.scrollTop = viewport.scrollHeight;
+    if (!paused) connectStream();
+  }
+
+  levelSelect.addEventListener("change", () => {
+    level = levelSelect.value;
+    runAction(null, loadInitial);
+  });
+
+  pauseBtn.addEventListener("click", () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    if (paused) {
+      closeStream();
+      setStatus("Paused", "muted");
+    } else {
+      connectStream();
+    }
+  });
+
+  clearBtn.addEventListener("click", () => {
+    viewport.replaceChildren();
+  });
+
+  view.replaceChildren(
+    el(
+      "div",
+      { className: "page-head" },
+      el("h1", { textContent: "Logs" }),
+      el("div", { className: "log-toolbar" }, statusBadgeEl, levelSelect, pauseBtn, clearBtn),
+    ),
+    el("section", { className: "card" }, viewport),
+  );
+
+  await loadInitial();
+}
+
+// ============================================================
+// Router & bootstrap
+// ============================================================
+
+function closeMobileNav() {
+  document.body.classList.remove("nav-open");
+  menuBtn.setAttribute("aria-expanded", "false");
+}
+
+menuBtn.addEventListener("click", () => {
+  const open = document.body.classList.toggle("nav-open");
+  menuBtn.setAttribute("aria-expanded", String(open));
+});
+navScrim.addEventListener("click", closeMobileNav);
+nav.addEventListener("click", closeMobileNav);
+
+async function navigate() {
+  runTeardowns();
+  clearBanner();
+  closeMobileNav();
+
+  const seq = ++renderSeq;
+  const rawHash = location.hash.replace(/^#/, "");
+  const slash = rawHash.indexOf("/");
+  const route = rawHash === "" ? "status" : (slash === -1 ? rawHash : rawHash.slice(0, slash));
+  const param = slash === -1 ? null : decodeURIComponent(rawHash.slice(slash + 1));
+
+  for (const a of nav.querySelectorAll("a[data-route]")) {
+    a.setAttribute("aria-current", a.dataset.route === route ? "page" : "false");
+  }
+
+  view.replaceChildren(el("div", { className: "empty-state", textContent: "Loading..." }));
+
+  try {
+    switch (route) {
+      case "status": await renderStatus(seq); break;
+      case "users": await renderUsers(seq); break;
+      case "agents": await renderAgents(seq); break;
+      case "prompts": await renderPrompts(seq); break;
+      case "history": await renderHistory(seq, param); break;
+      case "cron": await renderCron(seq); break;
+      case "brain": await renderBrain(seq, param); break;
+      case "skills": await renderSkills(seq); break;
+      case "config": await renderConfig(seq); break;
+      case "logs": await renderLogs(seq); break;
+      default:
+        showBanner("error", `Unknown section: #${route}`);
+        view.replaceChildren(el("p", null, el("a", { href: "#status", className: "btn btn-primary", textContent: "Go to Status" })));
+    }
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function boot() {
+  try {
+    me = await api("/api/admin/me");
+  } catch (err) {
+    showError(err);
+    return;
+  }
+  adminUserEl.textContent = `Signed in as ${me.name}`;
+  window.addEventListener("hashchange", navigate);
+  await navigate();
+}
+
+boot();

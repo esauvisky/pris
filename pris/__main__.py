@@ -12,10 +12,12 @@ log = logging.getLogger("pris")
 async def main() -> None:
     import uvicorn
 
+    from pris.core import status
     from pris.core.config import load_config
     from pris.core.runtime import RUNS
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    status.install_log_buffer()
     cfg = load_config()
     if cfg.cron_enabled and cfg.telegram is None:
         raise RuntimeError("cron is enabled but telegram is not configured")
@@ -45,6 +47,7 @@ async def main() -> None:
         # off so the single stop_event coordinates shutdown.
         web_server.capture_signals = contextlib.nullcontext
         servers.append(web_server)
+        status.set_channel_state("web", "starting")
         tasks.append(asyncio.create_task(web_server.serve(), name="web"))
 
     bot = None
@@ -59,6 +62,7 @@ async def main() -> None:
         from pris.channels.telegram.bot import build_telegram_bot, setup_bot_commands
 
         bot, dp = build_telegram_bot(cfg)
+        status.set_channel_state("telegram", "starting")
 
         # Telegram being unreachable when the process starts must not keep the web chat and the voice endpoint
         # down, so its first calls are retried in a task of their own instead of being awaited here.
@@ -70,6 +74,7 @@ async def main() -> None:
                     await bot.me()
                     return
                 except TelegramNetworkError as e:
+                    status.set_channel_state("telegram", "degraded", str(e))
                     log.error("Telegram unreachable, trying again in 5 s: %s", e)
                     await asyncio.sleep(5)
 
@@ -77,11 +82,13 @@ async def main() -> None:
         async def _on_polling_startup() -> None:
             nonlocal polling
             polling = True
+            status.set_channel_state("telegram", "up")
 
         @dp.shutdown()
         async def _on_polling_shutdown() -> None:
             nonlocal polling
             polling = False
+            status.set_channel_state("telegram", "down")
 
         async def _telegram() -> None:
             try:
@@ -99,6 +106,8 @@ async def main() -> None:
                 # _watch_stop cancels this task only when shutdown arrives before dp.startup runs.
                 if not stop_event.is_set():
                     raise
+            finally:
+                status.set_channel_state("telegram", "down")
 
         telegram_setup = asyncio.create_task(_setup_telegram(), name="telegram-setup")
         telegram_task = asyncio.create_task(_telegram(), name="telegram")
@@ -107,6 +116,7 @@ async def main() -> None:
         if cfg.cron_enabled:
             from pris.channels.cron import scheduler_loop
 
+            status.set_channel_state("cron", "starting")
             tasks.append(asyncio.create_task(scheduler_loop(bot, stop_event), name="scheduler"))
 
     late_answers: set[asyncio.Task] | None = None
@@ -124,6 +134,7 @@ async def main() -> None:
         )
         voice_server.capture_signals = contextlib.nullcontext
         servers.append(voice_server)
+        status.set_channel_state("voice", "starting")
         tasks.append(asyncio.create_task(voice_server.serve(), name="voice"))
 
     async def _watch_stop() -> None:

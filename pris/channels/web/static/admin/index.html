@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pris Admin ✦</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✦</text></svg>">
+<link rel="preload" href="/assets/fonts/titillium-web-latin-300.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/admin/admin.css">
+<script src="/assets/vendor/marked.min.js" defer></script>
+<script src="/assets/vendor/purify.min.js" defer></script>
+<script src="/admin/admin.js" defer></script>
+</head>
+<body class="admin-body">
+<header id="topbar">
+  <button id="menu-btn" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <a class="topbar-brand" href="#status"><span class="brand-mark" aria-hidden="true">✦</span><span>Pris Admin</span></a>
+</header>
+
+<div id="nav-scrim"></div>
+
+<aside id="sidebar" aria-label="Admin navigation">
+  <div class="sidebar-head">
+    <a class="brand" href="#status">
+      <span class="brand-mark" aria-hidden="true">✦</span>
+      <span>Pris Admin</span>
+    </a>
+    <div id="admin-user" class="admin-user"></div>
+  </div>
+  <nav id="nav" aria-label="Admin sections">
+    <a href="#status" data-route="status">Status</a>
+    <a href="#users" data-route="users">Users</a>
+    <a href="#agents" data-route="agents">Agents</a>
+    <a href="#prompts" data-route="prompts">Prompts</a>
+    <a href="#history" data-route="history">History</a>
+    <a href="#cron" data-route="cron">Cron</a>
+    <a href="#brain" data-route="brain">Brain</a>
+    <a href="#skills" data-route="skills">Skills</a>
+    <a href="#config" data-route="config">Config</a>
+    <a href="#logs" data-route="logs">Logs</a>
+  </nav>
+  <div class="sidebar-foot">
+    <a class="foot-link" href="/">Chat</a>
+    <form method="post" action="/admin/logout">
+      <button class="btn btn-ghost btn-sm" type="submit">Log out</button>
+    </form>
+  </div>
+</aside>
+
+<div id="workspace">
+  <div id="banner" role="alert" hidden></div>
+  <main id="view"></main>
+</div>
+</body>
+</html>

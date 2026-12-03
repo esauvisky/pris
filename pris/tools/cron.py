@@ -4,19 +4,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from pris.core import db
-from pris.core.config import Config, load_config, load_prompt
-
-
-def _resolve_deliver_target(cfg: Config, deliver_chat_id: str | None) -> str:
-    # telegram is optional by design: validate and default against it when configured, else store target directly.
-    if cfg.telegram is not None:
-        if deliver_chat_id is None:
-            return cfg.telegram.home_channel
-        chat_id, topic_id = cfg.resolve_telegram_target(deliver_chat_id)
-        return str(chat_id) if topic_id is None else f"{chat_id}:{topic_id}"
-    if deliver_chat_id is None:
-        raise ValueError("deliver_chat_id is required when telegram is not configured")
-    return deliver_chat_id
+from pris.core.config import Config, load_config, load_prompt, resolve_cron_deliver_target
 
 
 def register(mcp: MCPServer, cfg: Config) -> None:
@@ -36,7 +24,7 @@ def register(mcp: MCPServer, cfg: Config) -> None:
     ) -> str:
         current = load_config()
         try:
-            target = _resolve_deliver_target(current, deliver_chat_id)
+            target = resolve_cron_deliver_target(current, deliver_chat_id)
             job = db.add_cron_job(
                 name=name,
                 kind=kind,
@@ -66,7 +54,7 @@ def register(mcp: MCPServer, cfg: Config) -> None:
             # An omitted field (None) leaves the stored value unchanged.
             target = None
             if deliver_chat_id is not None:
-                target = _resolve_deliver_target(load_config(), deliver_chat_id)
+                target = resolve_cron_deliver_target(load_config(), deliver_chat_id)
             job = db.update_cron_job(
                 job_id,
                 name=name,

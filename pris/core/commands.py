@@ -5,10 +5,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-import httpx
-
 from pris.core import brain, db
-from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config
+from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config, fetch_models
 from pris.core.runtime import RUNS, is_running, stop_turn
 
 # Matches "/cmd", "/cmd@bot", "/cmd args" without matching filesystem paths like "/root/pris/config.json".
@@ -225,13 +223,7 @@ async def execute_command(
         )
 
     if cmd == "model":
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(
-                f"{cfg.llm.base_url}/v1/models",
-                headers={"Authorization": f"Bearer {cfg.llm.api_key}"},
-            )
-        r.raise_for_status()
-        models = [m["id"] for m in r.json()["data"]]
+        models = await fetch_models(cfg)
         if not args:
             st = db.get_chat_state(chat_key)
             # chat_state.model is NULL until /model sets it; such a chat follows the chat profile.

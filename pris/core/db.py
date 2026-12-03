@@ -126,13 +126,90 @@ def set_conversation_session(conversation_id: str, session_id: str, resume_at: s
         raise KeyError(conversation_id)
 
 
-def list_conversations(limit: int = 200) -> list[dict]:
+def list_conversations(
+    limit: int = 200,
+    *,
+    source: str | None = None,
+    user_id: str | None = None,
+    offset: int = 0,
+) -> list[dict]:
+    """Lists conversations ordered by last_activity_at DESC, optionally filtered by source and/or user_id."""
+    clauses: list[str] = []
+    params: list = []
+    if source is not None:
+        clauses.append("source = ?")
+        params.append(source)
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        params.append(user_id)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.extend((limit, offset))
     rows = _conn.execute(
         "SELECT id, source, user_id, title, model, created_at, last_activity_at "
-        "FROM conversations ORDER BY last_activity_at DESC LIMIT ?",
-        (limit,),
+        f"FROM conversations {where}ORDER BY last_activity_at DESC LIMIT ? OFFSET ?",
+        params,
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def list_conversation_facets() -> dict:
+    """Returns {'sources': sorted distinct sources, 'users': sorted distinct user_ids} from conversations."""
+    sources = [r[0] for r in _conn.execute("SELECT DISTINCT source FROM conversations ORDER BY source").fetchall()]
+    users = [r[0] for r in _conn.execute("SELECT DISTINCT user_id FROM conversations ORDER BY user_id").fetchall()]
+    return {"sources": sources, "users": users}
+
+
+def search_conversations(
+    query: str,
+    *,
+    source: str | None = None,
+    user_id: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """Searches events_fts (same safe phrase quoting as search_sessions) joined with conversations,
+    filtered by optional source and user_id. Deduplicates by conversation_id keeping the newest
+    matching snippet. Empty/whitespace query delegates to list_conversations(...).
+    Each item has: id, source, user_id, title, model, created_at, last_activity_at, snippet."""
+    terms = query.split()
+    if not terms:
+        return [row | {"snippet": None} for row in list_conversations(limit=limit, source=source, user_id=user_id)]
+    if limit <= 0:
+        return []
+    match = "text : (" + " ".join('"' + t.replace('"', '""') + '"' for t in terms) + ")"
+    clauses = ["events_fts MATCH ?"]
+    params: list = [match]
+    if source is not None:
+        clauses.append("c.source = ?")
+        params.append(source)
+    if user_id is not None:
+        clauses.append("c.user_id = ?")
+        params.append(user_id)
+    where = " AND ".join(clauses)
+    cur = _conn.execute(
+        f"""
+        SELECT c.id, c.source, c.user_id, c.title, c.model, c.created_at, c.last_activity_at,
+               snippet(events_fts, 2, '[', ']', '...', 32) AS snippet
+        FROM events_fts
+        JOIN conversations c ON c.id = events_fts.conversation_id
+        WHERE {where}
+        ORDER BY events_fts.ts DESC
+        """,
+        params,
+    )
+    seen: set[str] = set()
+    out: list[dict] = []
+    try:
+        for row in cur:
+            cid = row["id"]
+            if cid in seen:
+                continue
+            seen.add(cid)
+            out.append(dict(row))
+            if len(out) >= limit:
+                break
+    finally:
+        cur.close()
+    return out
 
 
 def append_event(conversation_id: str, event: dict) -> None:
@@ -258,6 +335,25 @@ def audit(
     )
 
 
+def skill_usage() -> dict[str, dict]:
+    """Queries audit WHERE tool_name = 'Skill' grouped by json_extract(tool_input, '$.skill').
+    Returns {skill_name: {'last_used_at': float, 'use_count': int}}."""
+    rows = _conn.execute(
+        """
+        SELECT json_extract(tool_input, '$.skill') AS skill,
+               MAX(ts) AS last_used_at,
+               COUNT(*) AS use_count
+        FROM audit
+        WHERE tool_name = 'Skill' AND json_extract(tool_input, '$.skill') IS NOT NULL
+        GROUP BY skill
+        """
+    ).fetchall()
+    return {
+        str(r["skill"]): {"last_used_at": float(r["last_used_at"]), "use_count": int(r["use_count"])}
+        for r in rows
+    }
+
+
 def get_chat_state(chat_key: str) -> dict | None:
     row = _conn.execute("SELECT * FROM chat_state WHERE chat_key = ?", (chat_key,)).fetchone()
     return None if row is None else dict(row)
@@ -325,6 +421,12 @@ def list_cron_jobs() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def get_cron_job(job_id: str) -> dict | None:
+    """Returns the cron_jobs row as dict, or None if not found."""
+    row = _conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
 def add_cron_job(
     name: str,
     kind: str,
@@ -336,6 +438,7 @@ def add_cron_job(
 ) -> dict:
     if DELIVER_TARGET.fullmatch(deliver_chat_id) is None:
         raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {deliver_chat_id!r}")
+    model = None if model == "" else model
     jid = uuid.uuid4().hex[:12]
     _conn.execute(
         "INSERT INTO cron_jobs (id, name, enabled, kind, schedule_expr, run_at, prompt, deliver_chat_id, next_run_at, model) "
@@ -370,9 +473,17 @@ def update_cron_job(
         "run_at": run_at,
         "prompt": prompt,
         "deliver_chat_id": deliver_chat_id,
-        "model": model,
     }
     cur.update({k: v for k, v in given.items() if v is not None})
+    if model is not None:
+        cur["model"] = None if model == "" else model
+    if kind is not None and kind != before[1]:
+        if kind == "once":
+            cur["schedule_expr"] = None
+        elif kind in ("cron", "interval"):
+            cur["run_at"] = None
+    if cur["kind"] not in ("cron", "interval", "once"):
+        raise ValueError(f"Unknown cron kind: {cur['kind']}")
     if DELIVER_TARGET.fullmatch(cur["deliver_chat_id"]) is None:
         raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {cur['deliver_chat_id']!r}")
     if enabled is not None:
@@ -419,9 +530,10 @@ def mark_cron_ran(job: dict, status: str) -> None:
         _conn.execute("UPDATE cron_jobs SET last_run_at = ?, last_status = ? WHERE id = ?", (now, status, job["id"]))
         return
     if job["kind"] != "once":
+        next_run = compute_next_run(job["kind"], job["schedule_expr"], job["run_at"]) if job["enabled"] else None
         _conn.execute(
             "UPDATE cron_jobs SET last_run_at = ?, last_status = ?, next_run_at = ? WHERE id = ?",
-            (now, status, compute_next_run(job["kind"], job["schedule_expr"], job["run_at"]), job["id"]),
+            (now, status, next_run, job["id"]),
         )
         return
     if status == "ok":

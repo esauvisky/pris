@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
@@ -12,7 +13,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from pris.channels.telegram.format import send_brain_notice
-from pris.core import db
+from pris.core import db, status
 from pris.core.config import Config, VoiceAnnounceConfig, load_config, load_prompt
 from pris.core.runtime import Started, TurnOutput, collect_turn_output, is_running, start_or_steer
 
@@ -20,7 +21,23 @@ log = logging.getLogger("pris.voice")
 
 _MD_STRIP = re.compile(r"[*#`_~>|]")
 
-voice_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, max_body_size=64 * 1024 * 1024)
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    status.set_channel_state("voice", "up")
+    try:
+        yield
+    finally:
+        status.set_channel_state("voice", "down")
+
+
+voice_app = FastAPI(
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    max_body_size=64 * 1024 * 1024,
+    lifespan=_lifespan,
+)
 _voice_lock = asyncio.Lock()
 # asyncio keeps only weak references to tasks: a late answer must stay referenced until it is announced.
 _late_answers: set[asyncio.Task] = set()
@@ -154,6 +171,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
             # No override: input is speech, so there is no /model or /effort for the voice chat.
             model=None,
             effort=None,
+            title=" ".join(user_text.split())[:120],
         )
         if not busy:
             db.set_chat_state("voice", active_conversation_id=conv_id)

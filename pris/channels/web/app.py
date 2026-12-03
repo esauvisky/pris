@@ -4,6 +4,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -12,8 +13,9 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import install_admin_auth
-from pris.core import db
+from pris.core import db, status
 from pris.core.commands import KNOWN_COMMANDS, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
@@ -59,9 +61,25 @@ def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
     )
 
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    status.set_channel_state("web", "up")
+    try:
+        yield
+    finally:
+        status.set_channel_state("web", "down")
+
+
 # Uploads arrive base64-encoded inside the JSON body of /api/chat, which is buffered whole in memory.
-web_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, max_body_size=64 * 1024 * 1024)
+web_app = FastAPI(
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    max_body_size=64 * 1024 * 1024,
+    lifespan=_lifespan,
+)
 install_admin_auth(web_app)
+install_admin_routes(web_app)
 web_app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 
 
@@ -104,8 +122,9 @@ def commands() -> list[dict]:
 
 
 @web_app.get("/api/conversations")
-def conversations() -> list[dict]:
-    return db.list_conversations()
+def conversations(source: str | None = None) -> list[dict]:
+    # Empty query string (?source=) means unfiltered, same as omitted.
+    return db.list_conversations(source=source if source else None)
 
 
 @web_app.get("/api/conversations/{conversation_id}")

@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import sys
+import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from pris.core import db
+from pris.core import db, status
 from pris.core.config import (
     BRAIN_DIR,
     CLAUDE_CONFIG_DIR,
@@ -355,6 +356,7 @@ class Turn:
         self.prompt = prompt
         self.images = images
         self.conversation = conversation
+        self.started_at: float = time.time()
         self.client: ClaudeSDKClient | None = None
         self.ready = asyncio.Event()
         self.pending: list[tuple[str, list[dict], dict]] = []
@@ -398,9 +400,12 @@ class Turn:
                                 self.session_id = new_session_id
                                 self.resume_at = None
                                 db.set_conversation_session(self.conversation_id, new_session_id, resume_at=None)
+                            status.record_mcp_servers(message.data["mcp_servers"])
                             # Init can still list a server as pending and never carries the failure reason.
                             if any(server["status"] != "connected" for server in message.data["mcp_servers"]):
-                                for server in (await client.get_mcp_status())["mcpServers"]:
+                                detailed = (await client.get_mcp_status())["mcpServers"]
+                                status.record_mcp_servers(detailed)
+                                for server in detailed:
                                     if server["status"] != "connected":
                                         # The SDK sets "error" only on a failed server.
                                         log.error(

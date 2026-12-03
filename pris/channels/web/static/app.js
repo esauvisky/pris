@@ -9,6 +9,7 @@ const attachBtn = document.getElementById("attach");
 const stopBtn = document.getElementById("stop");
 const filesInput = document.getElementById("files");
 const historyList = document.getElementById("history");
+const historyFilters = document.getElementById("history-filters");
 const historyBtn = document.getElementById("history-btn");
 const drawer = document.getElementById("drawer");
 const tpl = document.getElementById("turn-tpl");
@@ -23,6 +24,7 @@ let commands = [];    // slash commands, {name, description}; empty until /api/c
 let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
 let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
+let historySource = ""; // selected channel filter in the history drawer; "" = all channels
 
 const MAX_IMAGES = 5;
 const MAX_FILES = 10;
@@ -836,9 +838,12 @@ function when(ts) {
 }
 
 async function loadHistory() {
-  const r = await fetch("/api/conversations");
+  const source = historySource;
+  const url = source ? `/api/conversations?source=${encodeURIComponent(source)}` : "/api/conversations";
+  const r = await fetch(url);
   if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
   const items = await r.json();
+  if (source !== historySource) return; // a newer filter click superseded this response
   historyList.replaceChildren();
   if (items.length === 0) {
     const li = document.createElement("li");
@@ -853,7 +858,7 @@ async function loadHistory() {
     b.type = "button";
     b.setAttribute("aria-current", String(c.id === current));
     const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
-    const d = document.createElement("span"); d.className = "d"; d.textContent = when(c.created_at);
+    const d = document.createElement("span"); d.className = "d"; d.textContent = `${c.source} · ${when(c.created_at)}`;
     b.append(t, d);
     b.onclick = () => openConversation(c.id);
     li.append(b);
@@ -969,6 +974,15 @@ input.onkeydown = (e) => {
   if (enter) { e.preventDefault(); form.requestSubmit(); }
 };
 historyBtn.onclick = () => (body.classList.contains("drawer-open") ? closeDrawer() : openDrawer());
+for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
+  chip.onclick = () => {
+    historySource = chip.dataset.source;
+    for (const c of historyFilters.querySelectorAll(".filter-chip")) {
+      c.setAttribute("aria-pressed", String(c === chip));
+    }
+    loadHistory();
+  };
+}
 document.getElementById("drawer-close").onclick = closeDrawer;
 document.getElementById("scrim").onclick = closeDrawer;
 document.getElementById("new-btn").onclick = reset;

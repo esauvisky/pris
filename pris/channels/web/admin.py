@@ -1,0 +1,620 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel
+
+from pris.channels import cron as cron_channel
+from pris.channels.web.auth import require_admin, set_admin_cookie
+from pris.core import brain, db, runtime, status
+from pris.core.brain import BrainRevertError
+from pris.core.config import (
+    AGENT_NAMES,
+    BRAIN_DIR,
+    EFFORTS,
+    USER_ROLES,
+    Config,
+    User,
+    create_user,
+    delete_env_var,
+    delete_user,
+    fetch_models,
+    list_env_masked,
+    load_config,
+    masked_config_view,
+    resolve_cron_deliver_target,
+    set_env_var,
+    set_user_password,
+    update_agents,
+    update_config_sections,
+    update_user,
+)
+
+STATIC_ADMIN = Path(__file__).parent / "static" / "admin"
+
+
+class UserCreateIn(BaseModel):
+    name: str
+    role: str
+    telegram_id: str | None = None
+    full_access: bool
+    password: str | None = None
+
+
+class UserUpdateIn(BaseModel):
+    role: str
+    telegram_id: str | None = None
+    full_access: bool
+
+
+class PasswordIn(BaseModel):
+    password: str
+
+
+class SubagentIn(BaseModel):
+    model: str
+    effort: str
+
+
+class AgentProfileIn(BaseModel):
+    model: str
+    effort: str
+    subagent: SubagentIn
+
+
+class AgentsIn(BaseModel):
+    agents: dict[str, AgentProfileIn]
+
+
+class ContentIn(BaseModel):
+    content: str
+
+
+class CronCreateIn(BaseModel):
+    name: str
+    kind: str
+    prompt: str
+    schedule_expr: str | None = None
+    run_at: str | None = None
+    deliver_chat_id: str | None = None
+    model: str | None = None
+
+
+class CronUpdateIn(BaseModel):
+    name: str | None = None
+    enabled: bool | None = None
+    kind: str | None = None
+    schedule_expr: str | None = None
+    run_at: str | None = None
+    prompt: str | None = None
+    deliver_chat_id: str | None = None
+    model: str | None = None
+
+
+class SkillEnabledIn(BaseModel):
+    enabled: bool
+
+
+class EnvValueIn(BaseModel):
+    value: str
+
+
+def _key_detail(err: KeyError) -> str:
+    return err.args[0] if len(err.args) == 1 and isinstance(err.args[0], str) else str(err)
+
+
+def _user_view(user: User) -> dict:
+    return {
+        "name": user.name,
+        "role": user.role,
+        "telegram_id": user.telegram_id,
+        "full_access": user.full_access,
+        "has_password": user.password_hash is not None,
+    }
+
+
+def _agents_view(cfg: Config) -> dict:
+    return {
+        "agent_names": list(AGENT_NAMES),
+        "efforts": list(EFFORTS),
+        "agents": {
+            name: {
+                "model": cfg.agents[name].model,
+                "effort": cfg.agents[name].effort,
+                "subagent": {
+                    "model": cfg.agents[name].subagent.model,
+                    "effort": cfg.agents[name].subagent.effort,
+                },
+            }
+            for name in AGENT_NAMES
+        },
+    }
+
+
+def _config_view(cfg: Config) -> dict:
+    view = masked_config_view(cfg)
+    states_by_name = {entry["name"]: entry for entry in status.get_mcp_states(cfg)}
+    mcp_view: dict[str, dict] = {}
+    for name, masked_spec in view["mcp_servers"].items():
+        st = states_by_name[name]
+        mcp_view[name] = {
+            "spec": masked_spec,
+            "state": st["state"],
+            "error": st["error"],
+            "checked_at": st["checked_at"],
+        }
+    view["mcp_servers"] = mcp_view
+    return view
+
+
+def install_admin_routes(app: FastAPI) -> None:
+    """Installs the /admin static shell and /api/admin/* endpoints."""
+    status.install_log_buffer()
+
+    @app.get("/admin")
+    def admin_index() -> FileResponse:
+        return FileResponse(STATIC_ADMIN / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/admin/admin.css")
+    def admin_stylesheet() -> FileResponse:
+        return FileResponse(STATIC_ADMIN / "admin.css")
+
+    @app.get("/admin/admin.js")
+    def admin_script() -> FileResponse:
+        return FileResponse(STATIC_ADMIN / "admin.js")
+
+    @app.get("/api/admin/models")
+    async def admin_models(admin: User = Depends(require_admin)) -> dict:
+        try:
+            models = await fetch_models(load_config())
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"failed to fetch models from proxy: {e}") from e
+        return {"models": models}
+
+    @app.get("/api/admin/status")
+    async def admin_status(admin: User = Depends(require_admin)) -> dict:
+        cfg = load_config()
+        return {
+            "started_at": status.STARTED_AT,
+            "channels": status.get_channel_states(cfg),
+            "mcp_servers": status.get_mcp_states(cfg),
+            "running_turns": runtime.list_running_turns(),
+            "recent_errors": status.LOG_BUFFER.recent_errors(secrets=cfg.secret_values()),
+        }
+
+    @app.post("/api/admin/turns/{conversation_id}/stop")
+    async def admin_stop_turn(conversation_id: str, admin: User = Depends(require_admin)) -> dict:
+        if not await runtime.stop_turn(conversation_id):
+            raise HTTPException(409, "turn is not running")
+        return {"stopped": True, "conversation_id": conversation_id}
+
+    @app.get("/api/admin/users")
+    def admin_users(admin: User = Depends(require_admin)) -> dict:
+        cfg = load_config()
+        return {
+            "web_username": None if cfg.web is None else cfg.web.username,
+            "roles": list(USER_ROLES),
+            "users": [_user_view(u) for u in cfg.users.values()],
+        }
+
+    @app.post("/api/admin/users", status_code=201)
+    def admin_create_user(body: UserCreateIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            cfg = create_user(
+                body.name,
+                role=body.role,
+                telegram_id=body.telegram_id,
+                full_access=body.full_access,
+                password=body.password,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from e
+        return _user_view(cfg.users[body.name])
+
+    @app.put("/api/admin/users/{name}")
+    def admin_update_user(name: str, body: UserUpdateIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            cfg = update_user(
+                name,
+                role=body.role,
+                telegram_id=body.telegram_id,
+                full_access=body.full_access,
+                acting_admin=admin.name,
+            )
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return _user_view(cfg.users[name])
+
+    @app.post("/api/admin/users/{name}/password")
+    def admin_set_user_password(
+        name: str,
+        body: PasswordIn,
+        request: Request,
+        response: Response,
+        admin: User = Depends(require_admin),
+    ) -> dict:
+        try:
+            cfg, _ = set_user_password(name, body.password)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if name == admin.name:
+            set_admin_cookie(response, request, cfg, cfg.users[name])
+        return {"ok": True, "name": name, "has_password": True}
+
+    @app.delete("/api/admin/users/{name}")
+    def admin_delete_user(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            delete_user(name, acting_admin=admin.name)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"deleted": name}
+
+    @app.get("/api/admin/agents")
+    def admin_agents(admin: User = Depends(require_admin)) -> dict:
+        return _agents_view(load_config())
+
+    @app.put("/api/admin/agents")
+    def admin_update_agents(body: AgentsIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            cfg = update_agents({name: profile.model_dump() for name, profile in body.agents.items()})
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return _agents_view(cfg)
+
+    @app.get("/api/admin/prompts")
+    def admin_prompts(admin: User = Depends(require_admin)) -> dict:
+        return {
+            "prompts": brain.list_prompts(),
+            "persona": brain.list_persona_files(),
+        }
+
+    @app.get("/api/admin/prompts/{name}")
+    def admin_get_prompt(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return brain.get_prompt(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+
+    @app.put("/api/admin/prompts/{name}")
+    def admin_save_prompt(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.save_prompt_override(name, body.content)
+            prompt = brain.get_prompt(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {"prompt": prompt, "commit": None if committed is None else committed.commit}
+
+    @app.delete("/api/admin/prompts/{name}")
+    def admin_reset_prompt(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.reset_prompt_override(name)
+            prompt = brain.get_prompt(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except (KeyError, FileNotFoundError) as e:
+            detail = _key_detail(e) if isinstance(e, KeyError) else str(e)
+            raise HTTPException(404, detail) from e
+        return {"prompt": prompt, "commit": None if committed is None else committed.commit}
+
+    @app.get("/api/admin/persona/{name}")
+    def admin_get_persona(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return brain.get_persona_file(name)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+
+    @app.put("/api/admin/persona/{name}")
+    def admin_save_persona(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.save_persona_file(name, body.content)
+            persona = brain.get_persona_file(name)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"persona": persona, "commit": None if committed is None else committed.commit}
+
+    @app.get("/api/admin/history")
+    def admin_history(
+        source: str | None = None,
+        user: str | None = None,
+        q: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        admin: User = Depends(require_admin),
+    ) -> dict:
+        if limit < 1 or offset < 0:
+            raise HTTPException(400, "invalid limit or offset")
+        # Empty query params from UI filter controls mean unfiltered.
+        source_filter = source if source else None
+        user_filter = user if user else None
+        query = q.strip() if q is not None else ""
+        facets = db.list_conversation_facets()
+        if query:
+            rows = db.search_conversations(query, source=source_filter, user_id=user_filter, limit=limit)
+            conversations = [{**row, "running": runtime.is_running(row["id"])} for row in rows]
+        else:
+            rows = db.list_conversations(limit=limit, source=source_filter, user_id=user_filter, offset=offset)
+            conversations = [{**row, "running": runtime.is_running(row["id"]), "snippet": None} for row in rows]
+        return {
+            "sources": facets["sources"],
+            "users": facets["users"],
+            "conversations": conversations,
+        }
+
+    @app.get("/api/admin/history/{conversation_id}")
+    def admin_history_detail(conversation_id: str, admin: User = Depends(require_admin)) -> Response:
+        conv = db.get_conversation(conversation_id)
+        if conv is None:
+            raise HTTPException(404, "conversation not found")
+        # json.dumps escapes lone surrogates (tool output can carry one); FastAPI's UTF-8 serializer raises on them.
+        body = {
+            "conversation": conv,
+            "events": db.conversation_events(conversation_id),
+            "running": runtime.is_running(conversation_id),
+        }
+        return Response(json.dumps(body), media_type="application/json")
+
+    @app.get("/api/admin/cron")
+    async def admin_cron_list(admin: User = Depends(require_admin)) -> dict:
+        cfg = load_config()
+        running_ids = cron_channel.running_job_ids()
+        return {
+            "enabled": cfg.cron_enabled,
+            "scheduler_running": cron_channel.is_scheduler_running(),
+            "default_model": cfg.agents["cron"].model,
+            "default_target": None if cfg.telegram is None else cfg.telegram.home_channel,
+            "jobs": [{**row, "running": row["id"] in running_ids} for row in db.list_cron_jobs()],
+        }
+
+    @app.post("/api/admin/cron", status_code=201)
+    def admin_cron_create(body: CronCreateIn, admin: User = Depends(require_admin)) -> dict:
+        if not body.name.strip():
+            raise HTTPException(400, "name must not be empty")
+        if not body.prompt.strip():
+            raise HTTPException(400, "prompt must not be empty")
+        try:
+            # Blank form fields mean unset (use default target / unused schedule field).
+            raw_target = body.deliver_chat_id if body.deliver_chat_id else None
+            target = resolve_cron_deliver_target(load_config(), raw_target)
+            job = db.add_cron_job(
+                name=body.name.strip(),
+                kind=body.kind,
+                prompt=body.prompt,
+                deliver_chat_id=target,
+                schedule_expr=body.schedule_expr if body.schedule_expr else None,
+                run_at=body.run_at if body.run_at else None,
+                model=body.model,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {**job, "running": False}
+
+    @app.put("/api/admin/cron/{job_id}")
+    async def admin_cron_update(job_id: str, body: CronUpdateIn, admin: User = Depends(require_admin)) -> dict:
+        name = None
+        if body.name is not None:
+            name = body.name.strip()
+            if not name:
+                raise HTTPException(400, "name must not be empty")
+        if body.prompt is not None and not body.prompt.strip():
+            raise HTTPException(400, "prompt must not be empty")
+        try:
+            target = None
+            if body.deliver_chat_id is not None:
+                # Empty string resets to default target (home_channel); None leaves existing target unchanged.
+                raw_target = body.deliver_chat_id if body.deliver_chat_id else None
+                target = resolve_cron_deliver_target(load_config(), raw_target)
+            job = db.update_cron_job(
+                job_id,
+                name=name,
+                enabled=body.enabled,
+                kind=body.kind,
+                schedule_expr=body.schedule_expr,
+                run_at=body.run_at,
+                prompt=body.prompt,
+                deliver_chat_id=target,
+                model=body.model,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if job is None:
+            raise HTTPException(404, "cron job not found")
+        return {**job, "running": job["id"] in cron_channel.running_job_ids()}
+
+    @app.post("/api/admin/cron/{job_id}/run", status_code=202)
+    async def admin_cron_run(job_id: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            cron_channel.run_job_now(job_id)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except (RuntimeError, FileExistsError) as e:
+            raise HTTPException(409, str(e)) from e
+        return {"status": "started", "job_id": job_id}
+
+    @app.delete("/api/admin/cron/{job_id}")
+    def admin_cron_delete(job_id: str, admin: User = Depends(require_admin)) -> dict:
+        if not db.delete_cron_job(job_id):
+            raise HTTPException(404, "cron job not found")
+        return {"deleted": job_id}
+
+    @app.get("/api/admin/brain/commits")
+    def admin_brain_commits(
+        limit: int = 50,
+        offset: int = 0,
+        admin: User = Depends(require_admin),
+    ) -> dict:
+        if limit < 1 or offset < 0:
+            raise HTTPException(400, "invalid limit or offset")
+        entries = brain.log_commits(BRAIN_DIR, limit=limit, offset=offset)
+        return {
+            "commits": [
+                {
+                    "commit": entry.commit,
+                    "short": entry.short,
+                    "subject": entry.subject,
+                    "timestamp": entry.timestamp,
+                    "files": list(entry.files),
+                }
+                for entry in entries
+            ]
+        }
+
+    @app.get("/api/admin/brain/commits/{sha}")
+    def admin_brain_commit(sha: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            detail = brain.show_commit(BRAIN_DIR, sha)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {
+            "commit": detail.commit,
+            "short": detail.short,
+            "subject": detail.subject,
+            "timestamp": detail.timestamp,
+            "files": list(detail.files),
+            "diff": detail.diff,
+        }
+
+    @app.post("/api/admin/brain/commits/{sha}/revert")
+    def admin_brain_revert(sha: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            detail = brain.show_commit(BRAIN_DIR, sha)
+            reverted = brain.revert_commits(BRAIN_DIR, [detail.commit], prefix="admin")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except BrainRevertError as e:
+            raise HTTPException(409, str(e)) from e
+        return {
+            "reverted": detail.commit,
+            "commit": None if reverted is None else reverted.commit,
+            "files": [] if reverted is None else list(reverted.files),
+            "diff": "" if reverted is None else reverted.diff,
+        }
+
+    @app.get("/api/admin/skills")
+    def admin_skills(admin: User = Depends(require_admin)) -> dict:
+        return {"skills": brain.list_skills(db.skill_usage())}
+
+    @app.get("/api/admin/skills/{name}")
+    def admin_get_skill(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return brain.get_skill(name, db.skill_usage())
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+
+    @app.put("/api/admin/skills/{name}")
+    def admin_save_skill(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.save_skill(name, body.content)
+            skill = brain.get_skill(name, db.skill_usage())
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {"skill": skill, "commit": None if committed is None else committed.commit}
+
+    @app.post("/api/admin/skills/{name}/enabled")
+    def admin_set_skill_enabled(name: str, body: SkillEnabledIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.set_skill_enabled(name, body.enabled)
+            skill = brain.get_skill(name, db.skill_usage())
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {"skill": skill, "commit": None if committed is None else committed.commit}
+
+    @app.get("/api/admin/config")
+    def admin_config(admin: User = Depends(require_admin)) -> dict:
+        return _config_view(load_config())
+
+    @app.put("/api/admin/config")
+    def admin_update_config(patch: dict[str, Any] = Body(...), admin: User = Depends(require_admin)) -> dict:
+        try:
+            cfg = update_config_sections(patch)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return _config_view(cfg)
+
+    @app.get("/api/admin/env")
+    def admin_env_list(admin: User = Depends(require_admin)) -> dict:
+        return {"entries": list_env_masked()}
+
+    @app.put("/api/admin/env/{key}")
+    def admin_env_set(key: str, body: EnvValueIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return set_env_var(key, body.value)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.delete("/api/admin/env/{key}")
+    def admin_env_delete(key: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            delete_env_var(key)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {"deleted": key}
+
+    @app.get("/api/admin/logs")
+    def admin_logs(
+        level: str = "INFO",
+        after: int = 0,
+        limit: int = 500,
+        admin: User = Depends(require_admin),
+    ) -> dict:
+        if limit < 1 or after < 0:
+            raise HTTPException(400, "invalid after or limit")
+        cfg = load_config()
+        try:
+            entries, last_seq = status.LOG_BUFFER.entries(
+                min_level=level,
+                after=after,
+                limit=limit,
+                secrets=cfg.secret_values(),
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"level": level.upper(), "last_seq": last_seq, "entries": entries}
+
+    @app.get("/api/admin/logs/stream")
+    def admin_logs_stream(
+        level: str = "INFO",
+        after: int = 0,
+        admin: User = Depends(require_admin),
+    ) -> StreamingResponse:
+        if after < 0:
+            raise HTTPException(400, "invalid after")
+        if level.upper() not in status.LOG_LEVELS:
+            raise HTTPException(400, f"unknown log level: {level!r}")
+
+        async def frames():
+            async for event in status.LOG_BUFFER.stream(min_level=level, after=after):
+                yield f"data: {json.dumps(event)}\n\n"
+
+        # X-Accel-Buffering keeps a reverse proxy from holding frames back.
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )

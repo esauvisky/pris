@@ -1,7 +1,15 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import subprocess
+
+PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
+
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
+_PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 
 
 class BrainRevertError(RuntimeError):
@@ -21,6 +29,25 @@ class BrainCommit:
             "files": list(self.files),
             "diff": self.diff,
         }
+
+
+@dataclass(frozen=True)
+class BrainLogEntry:
+    commit: str           # 40-char SHA
+    short: str            # 7-char SHA
+    subject: str
+    timestamp: int        # unix seconds
+    files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BrainCommitDetail:
+    commit: str
+    short: str
+    subject: str
+    timestamp: int
+    files: tuple[str, ...]
+    diff: str
 
 
 def _run_git(brain_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -114,14 +141,24 @@ def commit_turn(brain_dir: Path, channel: str, user: str, title: str) -> BrainCo
     return _read_commit(brain_dir, _head_sha(brain_dir))
 
 
-def revert_commits(brain_dir: Path, commits: Sequence[str]) -> BrainCommit | None:
+def commit_admin(brain_dir: Path, message: str) -> BrainCommit | None:
+    """Stages all changes in brain_dir. Returns None if nothing staged, else commits
+    'admin: <message>' and returns BrainCommit."""
+    _git(brain_dir, "add", "-A")
+    if not _has_staged(brain_dir):
+        return None
+    _git(brain_dir, "commit", "-m", f"admin: {message}")
+    return _read_commit(brain_dir, _head_sha(brain_dir))
+
+
+def revert_commits(brain_dir: Path, commits: Sequence[str], *, prefix: str = "undo") -> BrainCommit | None:
     """If commits is empty, returns None. Otherwise calls commit_external(brain_dir) first,
     then runs `git revert --no-commit` on `reversed(commits)` (newest first).
     On failure: if (brain_dir / '.git' / 'REVERT_HEAD').exists(), runs `git revert --abort`;
     raises BrainRevertError with stderr/stdout.
     If `git diff --cached --quiet` exits 0 (no net diff): runs `git revert --quit` when
     REVERT_HEAD exists and returns None.
-    Otherwise commits with message 'undo: revert <short1>, <short2>, ...' (7-char SHAs in
+    Otherwise commits with message '<prefix>: revert <short1>, <short2>, ...' (7-char SHAs in
     the order given) and returns BrainCommit."""
     if not commits:
         return None
@@ -142,5 +179,391 @@ def revert_commits(brain_dir: Path, commits: Sequence[str]) -> BrainCommit | Non
             _git(brain_dir, "revert", "--quit")
         return None
     shorts = ", ".join(sha[:7] for sha in commits)
-    _git(brain_dir, "commit", "-m", f"undo: revert {shorts}")
+    _git(brain_dir, "commit", "-m", f"{prefix}: revert {shorts}")
     return _read_commit(brain_dir, _head_sha(brain_dir))
+
+
+def log_commits(brain_dir: Path, limit: int = 50, offset: int = 0) -> list[BrainLogEntry]:
+    """Reads `git log --root --skip=<offset> -n <limit>` with ASCII RS/US separators and --name-only."""
+    if limit < 0:
+        raise ValueError(f"limit must be >= 0, found {limit}")
+    if offset < 0:
+        raise ValueError(f"offset must be >= 0, found {offset}")
+    if limit == 0:
+        return []
+    out = _git(
+        brain_dir,
+        "log",
+        "--root",
+        f"--skip={offset}",
+        "-n",
+        str(limit),
+        "--format=%x1e%H%x1f%s%x1f%ct%x1f",
+        "--name-only",
+    )
+    entries: list[BrainLogEntry] = []
+    for chunk in out.split("\x1e")[1:]:
+        sha, subject, ts_str, rest = chunk.split("\x1f", 3)
+        files = tuple(line for line in rest.splitlines() if line)
+        entries.append(
+            BrainLogEntry(
+                commit=sha,
+                short=sha[:7],
+                subject=subject,
+                timestamp=int(ts_str),
+                files=files,
+            )
+        )
+    return entries
+
+
+def show_commit(brain_dir: Path, sha: str) -> BrainCommitDetail:
+    """Validates sha matches ^[0-9a-fA-F]{4,40}$ (ValueError), resolves via
+    `git rev-parse --verify <sha>^{commit}` (KeyError if unknown), returns BrainCommitDetail."""
+    if not isinstance(sha, str) or _SHA_RE.fullmatch(sha) is None:
+        raise ValueError(f"invalid commit sha: {sha!r}")
+    res = _run_git(brain_dir, "rev-parse", "--verify", f"{sha}^{{commit}}")
+    if res.returncode != 0:
+        raise KeyError(sha)
+    full_sha = res.stdout.strip()
+    meta = _git(brain_dir, "show", "-s", "--format=%s%x1f%ct", full_sha).rstrip("\n")
+    subject, _, ts_str = meta.partition("\x1f")
+    bc = _read_commit(brain_dir, full_sha)
+    return BrainCommitDetail(
+        commit=full_sha,
+        short=full_sha[:7],
+        subject=subject,
+        timestamp=int(ts_str),
+        files=bc.files,
+        diff=bc.diff,
+    )
+
+
+def _placeholders(text: str) -> list[str]:
+    seen: list[str] = []
+    for match in _PLACEHOLDER_RE.finditer(text):
+        key = match.group(1)
+        if key not in seen:
+            seen.append(key)
+    return seen
+
+
+def _validate_prompt_name(name: str) -> None:
+    if not isinstance(name, str) or _PROMPT_NAME_RE.fullmatch(name) is None:
+        raise ValueError(f"invalid prompt name: {name!r}")
+
+
+def list_prompts() -> list[dict]:
+    """Union of *.md stems in SHIPPED_PROMPTS_DIR and PROMPTS_DIR, sorted.
+    Each item: {'name': str, 'has_shipped': bool, 'has_override': bool, 'placeholders': list[str]}."""
+    from pris.core.config import PROMPTS_DIR, SHIPPED_PROMPTS_DIR
+
+    names: set[str] = set()
+    for p in SHIPPED_PROMPTS_DIR.iterdir():
+        if p.is_file() and p.suffix == ".md":
+            names.add(p.stem)
+    # brain/prompts/ is an optional override directory.
+    if PROMPTS_DIR.is_dir():
+        for p in PROMPTS_DIR.iterdir():
+            if p.is_file() and p.suffix == ".md":
+                names.add(p.stem)
+    out: list[dict] = []
+    for name in sorted(names):
+        shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
+        override_path = PROMPTS_DIR / f"{name}.md"
+        has_shipped = shipped_path.is_file()
+        has_override = override_path.is_file()
+        ref_path = shipped_path if has_shipped else override_path
+        out.append({
+            "name": name,
+            "has_shipped": has_shipped,
+            "has_override": has_override,
+            "placeholders": _placeholders(ref_path.read_text(encoding="utf-8")),
+        })
+    return out
+
+
+def get_prompt(name: str) -> dict:
+    """Validates name matches ^[A-Za-z0-9_-]+$ (ValueError). Raises KeyError if neither shipped
+    nor override exists. Returns:
+    {'name': str, 'shipped': str | None, 'override': str | None,
+     'has_override': bool, 'placeholders': list[str]}."""
+    from pris.core.config import PROMPTS_DIR, SHIPPED_PROMPTS_DIR
+
+    _validate_prompt_name(name)
+    shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
+    override_path = PROMPTS_DIR / f"{name}.md"
+    shipped = shipped_path.read_text(encoding="utf-8") if shipped_path.is_file() else None
+    override = override_path.read_text(encoding="utf-8") if override_path.is_file() else None
+    if shipped is None and override is None:
+        raise KeyError(name)
+    ref_text = shipped if shipped is not None else override
+    return {
+        "name": name,
+        "shipped": shipped,
+        "override": override,
+        "has_override": override is not None,
+        "placeholders": _placeholders(ref_text),
+    }
+
+
+def save_prompt_override(name: str, content: str) -> BrainCommit | None:
+    """Validates name exists (shipped or override; KeyError if not). Commits external changes,
+    writes PROMPTS_DIR / f'{name}.md', commits 'admin: update prompt <name>'."""
+    from pris.core.config import BRAIN_DIR, PROMPTS_DIR, SHIPPED_PROMPTS_DIR
+
+    _validate_prompt_name(name)
+    shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
+    override_path = PROMPTS_DIR / f"{name}.md"
+    if not shipped_path.is_file() and not override_path.is_file():
+        raise KeyError(name)
+    commit_external(BRAIN_DIR)
+    PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
+    override_path.write_text(content.replace("\r\n", "\n"), encoding="utf-8")
+    return commit_admin(BRAIN_DIR, f"update prompt {name}")
+
+
+def reset_prompt_override(name: str) -> BrainCommit | None:
+    """Validates name has a shipped default (ValueError if override-only) and an override file
+    (FileNotFoundError if already default). Commits external changes, unlinks override,
+    commits 'admin: reset prompt <name>'."""
+    from pris.core.config import BRAIN_DIR, PROMPTS_DIR, SHIPPED_PROMPTS_DIR
+
+    _validate_prompt_name(name)
+    shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
+    override_path = PROMPTS_DIR / f"{name}.md"
+    if not shipped_path.is_file():
+        if not override_path.is_file():
+            raise KeyError(name)
+        raise ValueError(f"prompt {name!r} has no shipped default")
+    if not override_path.is_file():
+        raise FileNotFoundError(f"prompt {name!r} has no override")
+    commit_external(BRAIN_DIR)
+    override_path.unlink()
+    return commit_admin(BRAIN_DIR, f"reset prompt {name}")
+
+
+def list_persona_files() -> list[dict]:
+    """For each name in PERSONA_FILES:
+    {'name': str, 'exists': bool, 'required': name == 'SOUL.md', 'size': int}."""
+    from pris.core.config import BRAIN_DIR
+
+    out: list[dict] = []
+    for name in PERSONA_FILES:
+        path = BRAIN_DIR / name
+        exists = path.is_file()
+        out.append({
+            "name": name,
+            "exists": exists,
+            "required": name == "SOUL.md",
+            "size": path.stat().st_size if exists else 0,
+        })
+    return out
+
+
+def get_persona_file(name: str) -> dict:
+    """Validates name in PERSONA_FILES (KeyError if not).
+    Returns {'name': str, 'exists': bool, 'required': name == 'SOUL.md', 'content': str}."""
+    from pris.core.config import BRAIN_DIR
+
+    if name not in PERSONA_FILES:
+        raise KeyError(name)
+    path = BRAIN_DIR / name
+    exists = path.is_file()
+    return {
+        "name": name,
+        "exists": exists,
+        "required": name == "SOUL.md",
+        "content": path.read_text(encoding="utf-8") if exists else "",
+    }
+
+
+def save_persona_file(name: str, content: str) -> BrainCommit | None:
+    """Validates name in PERSONA_FILES (KeyError if not). Refuses blank SOUL.md (ValueError).
+    Commits external changes, writes BRAIN_DIR / name, commits 'admin: update <name>'."""
+    from pris.core.config import BRAIN_DIR
+
+    if name not in PERSONA_FILES:
+        raise KeyError(name)
+    text = content.replace("\r\n", "\n")
+    if name == "SOUL.md" and not text.strip():
+        raise ValueError("SOUL.md must not be blank")
+    commit_external(BRAIN_DIR)
+    (BRAIN_DIR / name).write_text(text, encoding="utf-8")
+    return commit_admin(BRAIN_DIR, f"update {name}")
+
+
+def _parse_skill_frontmatter(text: str) -> dict[str, str | None]:
+    meta: dict[str, str | None] = {"description": None, "model": None, "effort": None}
+    lines = text.replace("\r\n", "\n").split("\n")
+    if not lines or lines[0].strip() != "---":
+        return meta
+    end_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return meta
+    fm = lines[1:end_idx]
+    i = 0
+    while i < len(fm):
+        line = fm[i]
+        if not line or line[0].isspace() or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        key, sep, rest = line.partition(":")
+        key = key.strip()
+        if not sep or key not in meta:
+            i += 1
+            continue
+        val = rest.strip()
+        if val in ("|", "|-", "|+", ">", ">-", ">+"):
+            fold = val.startswith(">")
+            i += 1
+            block_lines: list[str] = []
+            indent: int | None = None
+            while i < len(fm):
+                bl = fm[i]
+                if bl.strip() == "":
+                    block_lines.append("")
+                    i += 1
+                    continue
+                lead = len(bl) - len(bl.lstrip(" "))
+                if lead == 0:
+                    break
+                if indent is None:
+                    indent = lead
+                block_lines.append(bl[min(indent, lead):])
+                i += 1
+            while block_lines and block_lines[-1] == "":
+                block_lines.pop()
+            joined = (
+                " ".join(part.strip() for part in block_lines if part.strip())
+                if fold
+                else "\n".join(block_lines)
+            )
+            meta[key] = joined if joined else None
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            inner = val[1:-1]
+            if val[0] == '"':
+                inner = inner.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+            else:
+                inner = inner.replace("''", "'")
+            meta[key] = inner if inner else None
+        elif val and val not in ("null", "~"):
+            meta[key] = val
+        else:
+            meta[key] = None
+        i += 1
+    return meta
+
+
+def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
+    from pris.core.config import SKILLS_DIR
+
+    if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
+        raise ValueError(f"invalid skill name: {name!r}")
+    skill_dir = SKILLS_DIR / name
+    if not skill_dir.is_dir():
+        raise KeyError(name)
+    enabled_path = skill_dir / "SKILL.md"
+    disabled_path = skill_dir / "SKILL.md.disabled"
+    has_en = enabled_path.is_file()
+    has_dis = disabled_path.is_file()
+    if has_en and has_dis:
+        raise RuntimeError(f"skill {name!r} has both SKILL.md and SKILL.md.disabled")
+    if not has_en and not has_dis:
+        raise KeyError(name)
+    return skill_dir, (enabled_path if has_en else disabled_path), has_en, skill_dir.is_symlink()
+
+
+def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
+    """Lists skills under SKILLS_DIR sorted by name. Each item:
+    {'name': str, 'description': str | None, 'model': str | None, 'effort': str | None,
+     'enabled': bool, 'shipped': bool, 'last_used_at': float | None, 'use_count': int}."""
+    from pris.core.config import SKILLS_DIR
+
+    if not SKILLS_DIR.is_dir():
+        return []
+    out: list[dict] = []
+    for entry in sorted(SKILLS_DIR.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir():
+            continue
+        name = entry.name
+        enabled_path = entry / "SKILL.md"
+        disabled_path = entry / "SKILL.md.disabled"
+        has_en = enabled_path.is_file()
+        has_dis = disabled_path.is_file()
+        if has_en and has_dis:
+            raise RuntimeError(f"skill {name!r} has both SKILL.md and SKILL.md.disabled")
+        if not has_en and not has_dis:
+            continue
+        file_path = enabled_path if has_en else disabled_path
+        meta = _parse_skill_frontmatter(file_path.read_text(encoding="utf-8"))
+        # Skills that have never been invoked have no row in the audit usage map.
+        used = usage[name] if usage is not None and name in usage else None
+        out.append({
+            "name": name,
+            "description": meta["description"],
+            "model": meta["model"],
+            "effort": meta["effort"],
+            "enabled": has_en,
+            "shipped": entry.is_symlink(),
+            "last_used_at": None if used is None else used["last_used_at"],
+            "use_count": 0 if used is None else used["use_count"],
+        })
+    return out
+
+
+def get_skill(name: str, usage: dict[str, dict] | None = None) -> dict:
+    """Validates name matches ^[A-Za-z0-9][A-Za-z0-9._-]*$ (ValueError) and exists (KeyError).
+    Returns same dict as list_skills plus 'content': str."""
+    _, file_path, enabled, shipped = _resolve_skill_file(name)
+    content = file_path.read_text(encoding="utf-8")
+    meta = _parse_skill_frontmatter(content)
+    # Skills that have never been invoked have no row in the audit usage map.
+    used = usage[name] if usage is not None and name in usage else None
+    return {
+        "name": name,
+        "description": meta["description"],
+        "model": meta["model"],
+        "effort": meta["effort"],
+        "enabled": enabled,
+        "shipped": shipped,
+        "last_used_at": None if used is None else used["last_used_at"],
+        "use_count": 0 if used is None else used["use_count"],
+        "content": content,
+    }
+
+
+def save_skill(name: str, content: str) -> BrainCommit | None:
+    """Writes content to SKILL.md (if enabled) or SKILL.md.disabled (if disabled).
+    Refuses shipped symlinked skills (ValueError). Commits 'admin: update skill <name>'."""
+    from pris.core.config import BRAIN_DIR
+
+    _, file_path, _, shipped = _resolve_skill_file(name)
+    if shipped:
+        raise ValueError("shipped skill cannot be edited or disabled")
+    commit_external(BRAIN_DIR)
+    file_path.write_text(content.replace("\r\n", "\n"), encoding="utf-8")
+    return commit_admin(BRAIN_DIR, f"update skill {name}")
+
+
+def set_skill_enabled(name: str, enabled: bool) -> BrainCommit | None:
+    """Refuses shipped symlinked skills (ValueError). Renames SKILL.md <-> SKILL.md.disabled
+    when changing state (returns None if already in requested state).
+    Commits 'admin: enable skill <name>' or 'admin: disable skill <name>'."""
+    from pris.core.config import BRAIN_DIR
+
+    skill_dir, file_path, cur_enabled, shipped = _resolve_skill_file(name)
+    if shipped:
+        raise ValueError("shipped skill cannot be edited or disabled")
+    if cur_enabled == enabled:
+        return None
+    commit_external(BRAIN_DIR)
+    target = skill_dir / ("SKILL.md" if enabled else "SKILL.md.disabled")
+    file_path.rename(target)
+    action = "enable" if enabled else "disable"
+    return commit_admin(BRAIN_DIR, f"{action} skill {name}")

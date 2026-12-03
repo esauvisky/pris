@@ -54,11 +54,6 @@ _AUTH_STYLE = """
     transition: background-color .15s var(--ease-out);
   }
   .auth-submit:hover { background: var(--accent-press); }
-  .auth-status { margin: 0; text-align: center; color: var(--muted); font-size: .95rem; }
-  .auth-actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: 1.5rem; }
-  .auth-actions .auth-submit { margin-top: 0; }
-  .auth-link { color: var(--accent); text-decoration: none; font-size: .95rem; }
-  .auth-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 """
 
 
@@ -161,28 +156,36 @@ def _is_secure_request(request: Request) -> bool:
     return False
 
 
-def _render_page(title: str, body: str) -> str:
-    return (
-        "<!doctype html>\n"
-        '<html lang="en">\n'
-        "<head>\n"
-        '<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
-        f"<title>{title}</title>\n"
-        '<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 '
-        'viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✦</text></svg>">\n'
-        '<link rel="stylesheet" href="/style.css">\n'
-        f"<style>{_AUTH_STYLE}</style>\n"
-        "</head>\n"
-        f"<body>\n{body}\n</body>\n"
-        "</html>\n"
+def set_admin_cookie(response: Response, request: Request, cfg: Config, user: User) -> None:
+    """Signs an admin session cookie for user and attaches it to response."""
+    token = sign_session_cookie(cfg, user)
+    response.set_cookie(
+        ADMIN_COOKIE_NAME,
+        token,
+        max_age=SESSION_MAX_AGE,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_secure_request(request),
     )
 
 
 def _render_login_page(error: str | None = None, username: str = "") -> str:
     error_block = f'<p class="auth-error" role="alert">{html.escape(error)}</p>\n' if error is not None else ""
     escaped_user = html.escape(username, quote=True)
-    body = (
+    return (
+        "<!doctype html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        "<title>Admin sign in - Pris ✦</title>\n"
+        '<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 '
+        'viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✦</text></svg>">\n'
+        '<link rel="stylesheet" href="/style.css">\n'
+        f"<style>{_AUTH_STYLE}</style>\n"
+        "</head>\n"
+        "<body>\n"
         '  <section class="auth-card">\n'
         '    <div class="auth-head">\n'
         '      <span class="auth-mark" aria-hidden="true">✦</span>\n'
@@ -200,9 +203,10 @@ def _render_login_page(error: str | None = None, username: str = "") -> str:
         "      </div>\n"
         '      <button class="auth-submit" type="submit">Sign in</button>\n'
         "    </form>\n"
-        "  </section>"
+        "  </section>\n"
+        "</body>\n"
+        "</html>\n"
     )
-    return _render_page("Admin sign in - Pris ✦", body)
 
 
 class _AdminAuthMiddleware:
@@ -286,17 +290,8 @@ def install_admin_auth(app: FastAPI) -> None:
 
         if ip in _login_failures:
             del _login_failures[ip]
-        token = sign_session_cookie(cfg, user)
         response = RedirectResponse("/admin", status_code=303)
-        response.set_cookie(
-            ADMIN_COOKIE_NAME,
-            token,
-            max_age=SESSION_MAX_AGE,
-            path="/",
-            httponly=True,
-            samesite="lax",
-            secure=_is_secure_request(request),
-        )
+        set_admin_cookie(response, request, cfg, user)
         return response
 
     @app.post("/admin/logout")
@@ -310,28 +305,6 @@ def install_admin_auth(app: FastAPI) -> None:
             secure=_is_secure_request(request),
         )
         return response
-
-    @app.get("/admin")
-    def admin_home(request: Request) -> Response:
-        user = current_admin(request, load_config())
-        if user is None:
-            return RedirectResponse("/admin/login", status_code=303)
-        body = (
-            '  <section class="auth-card">\n'
-            '    <div class="auth-head">\n'
-            '      <span class="auth-mark" aria-hidden="true">✦</span>\n'
-            "      <h1>Admin</h1>\n"
-            "    </div>\n"
-            f'    <p class="auth-status">Signed in as {html.escape(user.name)}</p>\n'
-            '    <div class="auth-actions">\n'
-            '      <a class="auth-link" href="/">Chat</a>\n'
-            '      <form method="post" action="/admin/logout">\n'
-            '        <button class="auth-submit" type="submit">Log out</button>\n'
-            "      </form>\n"
-            "    </div>\n"
-            "  </section>"
-        )
-        return HTMLResponse(_render_page("Admin - Pris ✦", body), headers={"Cache-Control": "no-store"})
 
     @app.get("/api/admin/me")
     def admin_me(user: User = Depends(require_admin)) -> dict:

@@ -7,7 +7,7 @@ from aiogram import Bot
 from aiogram.types import FSInputFile
 
 from pris.channels.telegram.format import send_answer, send_brain_notice
-from pris.core import db
+from pris.core import db, status
 from pris.core.config import load_config, load_prompt
 from pris.core.runtime import collect_turn_output, start_or_steer
 
@@ -18,6 +18,9 @@ SILENCE_TOKEN = "[SILENT]"
 
 # One cron turn at a time: they share external resources, and after downtime every overdue job is due at once.
 _turn_lock = asyncio.Lock()
+_bot: Bot | None = None
+_stop_event: asyncio.Event | None = None
+_running: dict[str, asyncio.Task] = {}
 
 
 async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
@@ -67,6 +70,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             model=job["model"],
             # A job carries only a model, so the effort is always the cron profile's.
             effort=None,
+            title=job["name"],
         )
         out = await collect_turn_output(started)
     if out.brain:
@@ -94,8 +98,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
     db.mark_cron_ran(job, "interrupted" if out.interrupted else "ok")
 
 
-def _on_job_done(running: dict[str, asyncio.Task], job_id: str, task: asyncio.Task) -> None:
-    running.pop(job_id)
+def _on_job_done(job_id: str, task: asyncio.Task) -> None:
+    _running.pop(job_id)
     if task.cancelled():
         return
     exc = task.exception()
@@ -103,21 +107,57 @@ def _on_job_done(running: dict[str, asyncio.Task], job_id: str, task: asyncio.Ta
         log.error("Cron job %s raised", job_id, exc_info=exc)
 
 
+def _start_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
+    job_id = job["id"]
+    task = asyncio.create_task(_run_job(bot, job, stop_event))
+    _running[job_id] = task
+    task.add_done_callback(lambda t, jid=job_id: _on_job_done(jid, t))
+
+
+def is_scheduler_running() -> bool:
+    return _bot is not None and _stop_event is not None and not _stop_event.is_set()
+
+
+def running_job_ids() -> set[str]:
+    return set(_running)
+
+
+def run_job_now(job_id: str) -> None:
+    """Starts job_id immediately in the background.
+    Raises KeyError if job_id does not exist in cron_jobs.
+    Raises RuntimeError if the cron scheduler is not running.
+    Raises FileExistsError if job_id is already running."""
+    job = db.get_cron_job(job_id)
+    if job is None:
+        raise KeyError(f"cron job not found: {job_id}")
+    if not is_scheduler_running():
+        raise RuntimeError("cron scheduler is not running")
+    if job_id in _running:
+        raise FileExistsError(f"cron job already running: {job_id}")
+    _start_job(_bot, job, _stop_event)
+
+
 async def scheduler_loop(bot: Bot, stop_event: asyncio.Event) -> None:
+    global _bot, _stop_event
+    _bot = bot
+    _stop_event = stop_event
+    status.set_channel_state("cron", "up")
     log.info("Cron scheduler started")
-    running: dict[str, asyncio.Task] = {}
     stopping = asyncio.create_task(stop_event.wait())
     try:
-        while not stop_event.is_set():
-            for job in db.due_cron_jobs():
-                if job["id"] in running:
-                    continue
-                task = asyncio.create_task(_run_job(bot, job, stop_event))
-                running[job["id"]] = task
-                task.add_done_callback(lambda t, jid=job["id"]: _on_job_done(running, jid, t))
-            await asyncio.wait({stopping}, timeout=15.0)
+        try:
+            while not stop_event.is_set():
+                for job in db.due_cron_jobs():
+                    if job["id"] in _running:
+                        continue
+                    _start_job(bot, job, stop_event)
+                await asyncio.wait({stopping}, timeout=15.0)
+        finally:
+            stopping.cancel()
+        # Jobs whose turn the shutdown interrupted still record their status and deliver before the bot session closes.
+        if _running:
+            await asyncio.wait(list(_running.values()))
     finally:
-        stopping.cancel()
-    # Jobs whose turn the shutdown interrupted still record their status and deliver before the bot session closes.
-    if running:
-        await asyncio.wait(running.values())
+        _bot = None
+        _stop_event = None
+        status.set_channel_state("cron", "down")

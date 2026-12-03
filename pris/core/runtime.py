@@ -57,6 +57,26 @@ def is_running(conversation_id: str) -> bool:
     return run is not None and not run.turn.finished and run.turn.failed is None
 
 
+def list_running_turns() -> list[dict]:
+    """Returns active turns in RUNS where not finished and not failed."""
+    out: list[dict] = []
+    for conversation_id, run in RUNS.items():
+        turn = run.turn
+        if turn.finished or turn.failed is not None:
+            continue
+        out.append({
+            "conversation_id": conversation_id,
+            "source": turn.channel,
+            "user_id": turn.user_name,
+            "model": turn.profile.model,
+            "effort": turn.profile.effort,
+            "full_access": turn.full_access,
+            "started_at": turn.started_at,
+            "interrupting": turn.interrupting,
+        })
+    return out
+
+
 async def stop_turn(conversation_id: str) -> bool:
     """Interrupts the running turn. False when there is none."""
     if not is_running(conversation_id):
@@ -120,6 +140,7 @@ async def start_or_steer(
     user_event: dict,
     model: str | None,
     effort: str | None,
+    title: str | None = None,
 ) -> Started:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. model and effort override the channel's agent
@@ -135,7 +156,7 @@ async def start_or_steer(
             conversation_id,
             source=source,
             user_id=user_name,
-            title=user_event["text"][:120],
+            title=(user_event["text"] if title is None else title)[:120],
             model=profile.model,
         )
     else:

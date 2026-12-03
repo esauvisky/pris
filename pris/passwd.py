@@ -1,8 +1,7 @@
-import copy
 import getpass
 import sys
 
-from pris.core.config import generate_session_secret, hash_password, load_config, save_raw_config
+from pris.core.config import load_config, set_user_password
 
 
 def set_password(username: str, password: str | None = None) -> None:
@@ -28,14 +27,7 @@ def set_password(username: str, password: str | None = None) -> None:
     if not pw:
         raise ValueError("password must not be empty")
 
-    pw_hash = hash_password(pw)
-    raw = copy.deepcopy(cfg.raw)
-    raw["users"][username]["password_hash"] = pw_hash
-    # web.session_secret is optional until admin login is enabled; generate it on first password set.
-    generated_secret = cfg.web.session_secret is None
-    if generated_secret:
-        raw["web"]["session_secret"] = generate_session_secret()
-    save_raw_config(raw)
+    _, generated_secret = set_user_password(username, pw)
 
     print(f"Password updated for {username}.")
     if generated_secret:
