@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pris import db
+from pris.commands import execute_command, parse_command
 from pris.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.runtime import (
     TurnOutput,
@@ -141,12 +142,41 @@ async def stop(conversation_id: str) -> None:
 @web_app.post("/api/chat")
 async def chat(body: ChatIn) -> StreamingResponse:
     cfg = load_config()
-    if body.conversation_id is None:
-        conversation_id = str(uuid.uuid4())
-    else:
-        conversation_id = body.conversation_id
-        if db.get_conversation(conversation_id) is None:
-            raise HTTPException(404, "conversation not found")
+    if body.conversation_id is not None and db.get_conversation(body.conversation_id) is None:
+        raise HTTPException(404, "conversation not found")
+
+    if not body.images and not body.files:
+        parsed = parse_command(body.message)
+        if parsed is not None:
+            cmd, args = parsed
+            res = await execute_command(
+                cfg,
+                cmd,
+                args,
+                chat_key="web",
+                active_conversation_id=body.conversation_id,
+            )
+            if not res.ok:
+                raise HTTPException(400, res.reply)
+
+            async def cmd_events():
+                if res.reset_conversation:
+                    yield {"type": "conversation", "id": None}
+                yield {"type": "text", "agent": None, "text": res.reply}
+                yield {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "errors": None,
+                    "result": res.reply,
+                    "duration_ms": 0,
+                    "num_turns": 0,
+                    "interrupted": False,
+                }
+
+            return _sse(cmd_events())
+
+    conversation_id = str(uuid.uuid4()) if body.conversation_id is None else body.conversation_id
 
     # Uploads are decoded before start_or_steer creates the conversation row: a rejected one leaves no row.
     uploads = ensure_conv_dirs(conversation_id) / "uploads"
@@ -172,6 +202,9 @@ async def chat(body: ChatIn) -> StreamingResponse:
             ),
         )
 
+    web_state = db.get_chat_state("web")
+    model = cfg.default_model if web_state is None or web_state["model"] is None else web_state["model"]
+
     started = await start_or_steer(
         cfg,
         conversation_id,
@@ -180,7 +213,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
         prompt=prompt,
         images=[image.model_dump() for image in body.images],
         user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},
-        model=cfg.default_model,
+        model=model,
     )
 
     async def events():

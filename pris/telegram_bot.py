@@ -12,16 +12,15 @@ from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import httpx
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
-from aiogram.filters import Command, CommandObject
 from aiogram.methods import EditMessageText, SendMessage, TelegramMethod
 from aiogram.types import BotCommand, ErrorEvent, FSInputFile, LinkPreviewOptions, Message
 
 from pris import db
+from pris.commands import COMMAND_RE, KNOWN_COMMANDS, execute_command, parse_command
 from pris.config import Config, load_config, load_prompt
-from pris.runtime import collect_turn_output, ensure_conv_dirs, is_running, start_or_steer, stop_turn
+from pris.runtime import collect_turn_output, ensure_conv_dirs, is_running, start_or_steer
 from pris.voice import transcribe_groq
 
 log = logging.getLogger("pris.telegram")
@@ -417,127 +416,23 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             return
         await _reply(bot, msg, f"erro: {type(event.exception).__name__}: {event.exception}")
 
-    @dp.message(Command("new"))
-    async def cmd_new(msg: Message) -> None:
-        if _allowed(load_config(), msg) is None:
-            return
-        ck = _chat_key(msg)
-        async with chat_locks.setdefault(ck, asyncio.Lock()):
-            st = db.get_chat_state(ck)
-            if st is not None and st["active_conversation_id"] is not None:
-                await stop_turn(st["active_conversation_id"])
-            db.set_chat_state(ck, clear_conversation=True)
-        await msg.answer("nova sessão.")
-
-    @dp.message(Command("stop"))
-    async def cmd_stop(msg: Message) -> None:
-        if _allowed(load_config(), msg) is None:
-            return
-        st = db.get_chat_state(_chat_key(msg))
-        conv_id = None if st is None else st["active_conversation_id"]
-        if conv_id is None or not await stop_turn(conv_id):
-            await msg.answer("nada rodando.")
-            return
-        await msg.answer("parado.")
-
-    # Short aliases for the proxy's LiteLLM model groups. A bare name ("quality-first") maps to the group id;
-    # a full id ("groups/uncensored" or a concrete model) passes through unchanged.
-    MODE_ALIASES: dict[str, str] = {
-        "quality-first": "groups/quality-first",
-        "speed-first": "groups/speed-first",
-        "heavy-thinkers": "groups/heavy-thinkers",
-        "helpers": "groups/helpers",
-        "uncensored": "groups/uncensored",
-        "quality": "groups/quality-first",
-        "speed": "groups/speed-first",
-        "heavy": "groups/heavy-thinkers",
-    }
-
-    @dp.message(Command("mode"))
-    async def cmd_mode(msg: Message, command: CommandObject) -> None:
+    @dp.message(F.text.regexp(COMMAND_RE))
+    async def handle_command(msg: Message) -> None:
         cfg = load_config()
         if _allowed(cfg, msg) is None:
             return
+        cmd, args = parse_command(msg.text)
         ck = _chat_key(msg)
-        st = db.get_chat_state(ck)
-        cur = cfg.default_model if st is None or st["model"] is None else st["model"]
-        # args is None when the command came without an argument.
-        if command.args is None:
-            aliases = "\n".join(f"- {a} -> {g}" for a, g in MODE_ALIASES.items())
-            await _reply(bot, msg, f"atual: {cur}\n\nmodos:\n{aliases}\n\nuso: /mode <modo|id>")
-            return
-        arg = command.args.strip()
-        chosen = MODE_ALIASES.get(arg, arg)
-        db.set_chat_state(ck, model=chosen)
-        if chosen == arg:
-            await msg.answer(f"modo: {chosen}")
+        if cmd == "new":
+            async with chat_locks.setdefault(ck, asyncio.Lock()):
+                st = db.get_chat_state(ck)
+                conv_id = None if st is None else st["active_conversation_id"]
+                res = await execute_command(cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id)
         else:
-            await msg.answer(f"modo: {arg} -> {chosen}")
-
-    @dp.message(Command("model"))
-    async def cmd_model(msg: Message, command: CommandObject) -> None:
-        cfg = load_config()
-        if _allowed(cfg, msg) is None:
-            return
-        ck = _chat_key(msg)
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(
-                f"{cfg.cpa_base_url}/v1/models",
-                headers={"Authorization": f"Bearer {cfg.cpa_api_key}"},
-            )
-        r.raise_for_status()
-        models = [m["id"] for m in r.json()["data"]]
-        # args is None when the command came without an argument.
-        if command.args is None:
             st = db.get_chat_state(ck)
-            # chat_state.model is NULL until /model sets it; such a chat follows the config default.
-            cur = cfg.default_model if st is None or st["model"] is None else st["model"]
-            listing = "\n".join(f"- {m}" for m in models)
-            await _reply(bot, msg, f"atual: {cur}\n\ndisponíveis:\n{listing}\n\nuso: /model <id>")
-            return
-        chosen = command.args.strip()
-        db.set_chat_state(ck, model=chosen)
-        # The proxy serves ids that its /v1/models leaves out (claude-haiku-5-5 is one), so the listing
-        # cannot reject an id: an unlisted one is stored and the user is told.
-        if chosen in models:
-            await msg.answer(f"modelo: {chosen}")
-        else:
-            await msg.answer(f"modelo: {chosen}\n(não está na lista do proxy: se ele não existir, o próximo turno responde com o erro)")
-
-    @dp.message(Command("cron"))
-    async def cmd_cron(msg: Message) -> None:
-        if _allowed(load_config(), msg) is None:
-            return
-        jobs = db.list_cron_jobs()
-        if not jobs:
-            await msg.answer("nenhum cron.")
-            return
-        lines = []
-        for j in jobs:
-            flag = "ON" if j["enabled"] else "OFF"
-            sched = j["run_at"] if j["kind"] == "once" else j["schedule_expr"]
-            # next_run_at is NULL on a disabled one-shot, last_status until the first run, model when
-            # the job follows the config default.
-            nxt = "-" if j["next_run_at"] is None else datetime.fromtimestamp(j["next_run_at"], tz=TZ).strftime("%d/%m %H:%M")
-            last = "-" if j["last_status"] is None else j["last_status"]
-            model = "padrão" if j["model"] is None else j["model"]
-            lines.append(
-                f"[{flag}] {j['id']} | {j['name']} ({j['kind']}: {sched}) próx: {nxt} | último: {last}"
-                f" | alvo: {j['deliver_chat_id']} | modelo: {model}"
-            )
-        await _reply(bot, msg, "\n".join(lines))
-
-    @dp.message(Command("status"))
-    async def cmd_status(msg: Message) -> None:
-        cfg = load_config()
-        if _allowed(cfg, msg) is None:
-            return
-        st = db.get_chat_state(_chat_key(msg))
-        cur_model = cfg.default_model if st is None or st["model"] is None else st["model"]
-        conv_id = None if st is None else st["active_conversation_id"]
-        running = conv_id is not None and is_running(conv_id)
-        sess_label = "(nova)" if conv_id is None else conv_id
-        await msg.answer(f"pris online\nmodelo: {cur_model}\nsessão: {sess_label}\nrodando: {running}")
+            conv_id = None if st is None else st["active_conversation_id"]
+            res = await execute_command(cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id)
+        await _reply(bot, msg, res.reply)
 
     @dp.message(F.text | F.caption | F.photo | F.voice | F.audio | F.document)
     async def handle_message(msg: Message) -> None:
@@ -733,11 +628,4 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
 
 
 async def setup_bot_commands(bot: Bot) -> None:
-    await bot.set_my_commands([
-        BotCommand(command="new", description="Nova sessão"),
-        BotCommand(command="stop", description="Parar execução atual"),
-        BotCommand(command="model", description="Ver ou trocar modelo"),
-        BotCommand(command="mode", description="Trocar modo (grupo de modelos)"),
-        BotCommand(command="cron", description="Listar agendamentos"),
-        BotCommand(command="status", description="Status da Pris"),
-    ])
+    await bot.set_my_commands([BotCommand(command=name, description=desc) for name, desc in KNOWN_COMMANDS])
