@@ -4,6 +4,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 log = logging.getLogger("pris")
@@ -12,9 +13,10 @@ log = logging.getLogger("pris")
 async def main() -> None:
     import uvicorn
 
-    from pris.core import status
-    from pris.core.config import load_config
-    from pris.core.runtime import RUNS
+    from pris.channels.cron import reflection_loop
+    from pris.core import brain, db, restart, status
+    from pris.core.config import CHANNEL_AGENT, load_config
+    from pris.core.runtime import RUNS, collect_turn_output, start_or_steer
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     status.install_log_buffer()
@@ -23,6 +25,11 @@ async def main() -> None:
         raise RuntimeError("cron is enabled but telegram is not configured")
     if cfg.web is None and cfg.voice is None and cfg.telegram is None:
         raise RuntimeError("no channels configured: enable at least one of web, voice, or telegram")
+
+    db.clear_active_turns()
+    restart.record_running_commit()
+    brain.sync_shipped_skills()
+    pending_continuation = restart.consume_request()
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -136,6 +143,192 @@ async def main() -> None:
         servers.append(voice_server)
         status.set_channel_state("voice", "starting")
         tasks.append(asyncio.create_task(voice_server.serve(), name="voice"))
+
+    if cfg.reflection is not None and cfg.reflection.enabled:
+        status.set_channel_state("reflect", "starting")
+    tasks.append(asyncio.create_task(reflection_loop(bot, stop_event), name="reflection"))
+
+    async def _watch_restart() -> None:
+        while not stop_event.is_set():
+            req = restart.load_request()
+            if req is not None and req.status == "pending" and not RUNS:
+                # Pause briefly so channel deliveries for the just-finished turn flush before stop.
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+                    return
+                except TimeoutError:
+                    pass
+                if stop_event.is_set() or RUNS:
+                    continue
+                req = restart.load_request()
+                if req is None or req.status != "pending":
+                    continue
+                prev_commit = restart.running_commit()
+                try:
+                    restart.mark_restarting(previous_commit=prev_commit)
+                    unit_name = restart.launch_helper(previous_commit=prev_commit)
+                except Exception:
+                    log.exception("Failed to launch restart helper")
+                    restart.consume_request()
+                    continue
+                log.info("Restart helper launched (%s); waiting for service stop", unit_name)
+                await stop_event.wait()
+                return
+            stop_wait = asyncio.create_task(stop_event.wait())
+            change_wait = asyncio.create_task(restart.wait_changed(timeout=1.0))
+            try:
+                _, pending = await asyncio.wait(
+                    {stop_wait, change_wait},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+            except BaseException:
+                stop_wait.cancel()
+                change_wait.cancel()
+                raise
+
+    tasks.append(asyncio.create_task(_watch_restart(), name="restart"))
+
+    async def _run_continuation(req: restart.RestartRequest) -> None:
+        try:
+            if stop_event.is_set():
+                return
+            conv = db.get_conversation(req.conversation_id)
+            if conv is None:
+                log.error("Post-restart continuation skipped: conversation %s not found", req.conversation_id)
+                return
+            source = req.source
+            if source == "web":
+                cur_cfg = load_config()
+                if cur_cfg.web is None:
+                    log.error("Post-restart continuation skipped: web channel is disabled")
+                    return
+                while not stop_event.is_set():
+                    if status.get_channel_states(load_config())["web"]["state"] == "up":
+                        break
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=0.1)
+                        return
+                    except TimeoutError:
+                        pass
+                if stop_event.is_set():
+                    return
+                cur_cfg = load_config()
+                if cur_cfg.web is None:
+                    log.error("Post-restart continuation skipped: web channel is disabled")
+                    return
+                user = cur_cfg.user_by_name(conv["user_id"])
+                if user is None:
+                    log.error("Post-restart continuation skipped: user %r not found", conv["user_id"])
+                    return
+                st = db.get_chat_state("web")
+                started = await start_or_steer(
+                    cur_cfg,
+                    req.conversation_id,
+                    source="web",
+                    user_name=user.name,
+                    full_access=user.full_access,
+                    prompt=req.continue_prompt,
+                    images=[],
+                    user_event={
+                        "type": "user",
+                        "text": req.continue_prompt,
+                        "images": [],
+                        "files": [],
+                        "at": time.time(),
+                    },
+                    model=None if st is None else st["model"],
+                    effort=None if st is None else st["effort"],
+                )
+                out = await collect_turn_output(started)
+                if out.error is not None:
+                    log.error("Post-restart web continuation failed in %s: %s", req.conversation_id, out.error)
+                return
+            if source == "telegram":
+                if bot is None or telegram_setup is None:
+                    log.error("Post-restart continuation skipped: telegram channel is disabled")
+                    return
+                await asyncio.wait({telegram_setup})
+                if telegram_setup.cancelled() or stop_event.is_set():
+                    return
+                exc = telegram_setup.exception()
+                if exc is not None:
+                    log.error("Post-restart telegram continuation skipped: setup failed", exc_info=exc)
+                    return
+                cur_cfg = load_config()
+                if cur_cfg.telegram is None:
+                    log.error("Post-restart continuation skipped: telegram channel is disabled")
+                    return
+                if req.telegram_chat_key is None:
+                    log.error("Post-restart continuation skipped: missing telegram_chat_key for %s", req.conversation_id)
+                    return
+                user = cur_cfg.user_by_name(conv["user_id"])
+                if user is None:
+                    log.error("Post-restart continuation skipped: user %r not found", conv["user_id"])
+                    return
+                from pris.channels.telegram.bot import run_continuation
+
+                await run_continuation(
+                    bot,
+                    cur_cfg,
+                    req.telegram_chat_key,
+                    req.conversation_id,
+                    user,
+                    req.continue_prompt,
+                )
+                return
+            cur_cfg = load_config()
+            if source not in CHANNEL_AGENT:
+                log.error("Post-restart continuation skipped: unknown source %r", source)
+                return
+            started = await start_or_steer(
+                cur_cfg,
+                req.conversation_id,
+                source=source,
+                user_name=conv["user_id"],
+                full_access=True,
+                prompt=req.continue_prompt,
+                images=[],
+                user_event={
+                    "type": "user",
+                    "text": req.continue_prompt,
+                    "images": [],
+                    "files": [],
+                    "at": time.time(),
+                },
+                model=None,
+                effort=None,
+            )
+            out = await collect_turn_output(started)
+            if out.error is not None:
+                log.error("Post-restart %s continuation failed in %s: %s", source, req.conversation_id, out.error)
+            if bot is not None and cur_cfg.telegram is not None and (out.error is not None or out.text.strip() or out.brain):
+                from pris.channels.telegram.format import send_answer, send_brain_notice
+
+                admin_id = cur_cfg.admin_telegram_id()
+                if out.error is not None:
+                    await bot.send_message(
+                        chat_id=admin_id,
+                        text=f"continuation ({source}) failed: {out.error}"[:4000],
+                    )
+                elif out.text.strip():
+                    await send_answer(bot, admin_id, None, out.text)
+                for ev in out.brain:
+                    await send_brain_notice(bot, admin_id, None, ev)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Post-restart continuation failed for %s", req.conversation_id)
+
+    if (
+        pending_continuation is not None
+        and pending_continuation.continue_prompt is not None
+        and pending_continuation.conversation_id is not None
+    ):
+        tasks.append(asyncio.create_task(_run_continuation(pending_continuation), name="continuation"))
 
     async def _watch_stop() -> None:
         await stop_event.wait()

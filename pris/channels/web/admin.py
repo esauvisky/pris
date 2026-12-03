@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin, set_admin_cookie
-from pris.core import brain, db, runtime, status
+from pris.core import brain, db, restart, runtime, status
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
     AGENT_NAMES,
@@ -179,11 +179,43 @@ def install_admin_routes(app: FastAPI) -> None:
         cfg = load_config()
         return {
             "started_at": status.STARTED_AT,
+            "running_commit": restart.running_commit(),
+            "restart": restart.status_view(),
             "channels": status.get_channel_states(cfg),
             "mcp_servers": status.get_mcp_states(cfg),
             "running_turns": runtime.list_running_turns(),
             "recent_errors": status.LOG_BUFFER.recent_errors(secrets=cfg.secret_values()),
         }
+
+    @app.post("/api/admin/restart", status_code=202)
+    async def admin_restart(admin: User = Depends(require_admin)) -> dict:
+        try:
+            restart.request_restart(requested_by=admin.name)
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from e
+        return {
+            "status": "pending",
+            "running_turns": len(runtime.list_running_turns()),
+            "restart": restart.status_view(),
+        }
+
+    @app.delete("/api/admin/restart")
+    async def admin_cancel_restart(admin: User = Depends(require_admin)) -> dict:
+        try:
+            cancelled = restart.cancel_request()
+        except RuntimeError as e:
+            raise HTTPException(409, str(e)) from e
+        if not cancelled:
+            raise HTTPException(404, "no pending restart")
+        return {"cancelled": True}
+
+    @app.post("/api/admin/reflection/run", status_code=202)
+    async def admin_reflection_run(admin: User = Depends(require_admin)) -> dict:
+        try:
+            cron_channel.start_reflection_now()
+        except (RuntimeError, FileExistsError) as e:
+            raise HTTPException(409, str(e)) from e
+        return {"status": "started"}
 
     @app.post("/api/admin/turns/{conversation_id}/stop")
     async def admin_stop_turn(conversation_id: str, admin: User = Depends(require_admin)) -> dict:

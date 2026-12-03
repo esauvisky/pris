@@ -1,0 +1,195 @@
+---
+name: pris-development
+description: Safely modify, verify, commit, and restart the Pris harness source code with automatic rollback.
+---
+
+# Pris Harness Development
+
+Use this skill whenever changing the Pris harness source under `$PRIS_ROOT/src`.
+Use `python` from the harness venv (`PATH` inside the service, or `$PRIS_ROOT/.venv/bin/python`).
+
+## Repository Map
+
+Top-level under `$PRIS_ROOT/src`:
+- `AGENTS.md`: harness architecture, import boundaries, and coding rules.
+- `pyproject.toml`: package metadata, dependencies, and package data (`pris` static assets, `prompts`, `templates`, `skills`).
+- `config.example.json`: non-secret configuration template copied by `pris init`.
+- `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`) and standalone restart/rollback helper (`pris-restart`).
+- `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `worker*.md`, `tool-*.md`, message wrappers).
+- `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`) for `pris init`.
+- `skills/`: shipped read-only skills (`pris-development/SKILL.md`), symlinked into `$PRIS_ROOT/brain/skills/` at startup.
+
+Python package `pris/`:
+- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `passwd <user>`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
+- `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
+- `pris/passwd.py`: admin password setter (`python -m pris passwd <user>`).
+- `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
+- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, search and window queries.
+- `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution (imported only by `pris.core.runtime`).
+- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop, steer, `collect_turn_output`), brain commit/revert hooks, `active_turns`, restart notifications.
+- `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/undo`, `/retry`, `/model`, `/effort`, `/cron`, `/status`) and `CommandResult` / `Choice`.
+- `pris/core/brain.py`: brain git versioning, disallowed-edit revert, shipped-skill symlink sync, skill CRUD/enable-disable, prompt override helpers.
+- `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
+- `pris/core/speech.py`: STT and TTS HTTP clients.
+- `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
+- `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`.
+- `pris/channels/web/auth.py`: `/admin/login`, `/admin/logout`, scrypt verification, signed HttpOnly cookie, IP throttling, `require_admin`.
+- `pris/channels/web/admin.py`: `/api/admin/*` routes.
+- `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).
+- `pris/channels/web/static/admin/`: admin panel hash-routed SPA (`index.html`, `admin.css`, `admin.js`).
+- `pris/channels/telegram/bot.py`: aiogram bot, user auth, commands, inline keyboards, turn delivery (`deliver_turn_to_chat`, `run_continuation`).
+- `pris/channels/telegram/format.py`: Markdown-to-HTML formatting, chunking, brain diff notices.
+- `pris/channels/telegram/progress.py`: live collapsed progress quotes during turns.
+- `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`) and late-reply webhook announcer.
+- `pris/channels/cron.py`: cron job scheduler loop, transcript formatter, `run_reflection`, `start_reflection_now`, `reflection_loop`.
+- `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_FULL_ACCESS`.
+- `pris/tools/sessions.py`: `session_search` tool (scoped to caller on restricted turns).
+- `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools.
+- `pris/tools/telegram.py`: `send_telegram` tool.
+- `pris/tools/speech.py`: `speak_tts` tool.
+- `pris/tools/system.py`: `restart_when_idle` tool (full-access turns only).
+
+## Rules and Verification Checks
+
+Run all checks inside `$PRIS_WORK_DIR/src` before applying changes to `$PRIS_ROOT/src`.
+
+### 1. Static syntax
+Every Python file, `deploy/pris-restart`, and every non-vendor JS file must pass syntax checks:
+```bash
+cd "$PRIS_WORK_DIR/src"
+find pris -name '*.py' -print0 | xargs -0 python -m py_compile
+python -m py_compile deploy/pris-restart
+find pris -name '*.js' ! -path '*/vendor/*' -print0 | xargs -0 -n 1 node --check
+```
+
+### 2. Import boundaries
+`pris.core` never imports `pris.channels` or `pris.tools`; only `pris.core.runtime` imports `pris.core.agent`:
+```bash
+cd "$PRIS_WORK_DIR/src"
+python - <<'PY'
+import ast, pathlib, sys
+src = pathlib.Path(".")
+errors = []
+for path in sorted((src / "pris").rglob("*.py")):
+    rel = path.relative_to(src).with_suffix("")
+    mod = ".".join(rel.parts[:-1] if rel.parts[-1] == "__init__" else rel.parts)
+    pkg = mod if rel.parts[-1] == "__init__" else ".".join(rel.parts[:-1])
+    tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+    for node in ast.walk(tree):
+        targets = []
+        if isinstance(node, ast.Import):
+            targets = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = "" if node.module is None else node.module
+            if node.level:
+                parts = pkg.split(".")[: len(pkg.split(".")) - node.level + 1]
+                base = ".".join(p for p in (*parts, base) if p)
+            targets = [base] + [f"{base}.{a.name}" for a in node.names if a.name != "*"]
+        for t in targets:
+            if mod.startswith("pris.core") and (
+                t == "pris.channels" or t.startswith("pris.channels.")
+                or t == "pris.tools" or t.startswith("pris.tools.")
+            ):
+                errors.append(f"{path}:{node.lineno}: {mod} imports {t}")
+            if mod != "pris.core.runtime" and (t == "pris.core.agent" or t.startswith("pris.core.agent.")):
+                errors.append(f"{path}:{node.lineno}: {mod} imports {t}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+print("import boundaries ok")
+PY
+```
+
+### 3. Generic external integrations
+No service-specific names, LAN hostnames, private IPs, or personal data under `pris/`:
+```bash
+cd "$PRIS_WORK_DIR/src"
+! grep -rnE '\b(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\b|\.local\b|/home/' pris/
+```
+Also review `git diff` manually to confirm zero hardcoded personal names, domains, or external service names.
+
+### 4. Cross-integration parity
+Verify every applicable surface (web chat, admin panel, Telegram, voice, cron, built-in MCP server) is updated. Discrete choices use `CommandResult.choices` (buttons on Telegram, pills on web). Every new feature or setting ships with its admin panel control under `pris/channels/web/admin.py` and `static/admin/`.
+
+### 5. Prompt layering and terse English
+Keep all model-facing text in `prompts/*.md` loaded via `pris.core.config.load_prompt`. Verify every `load_prompt("...")` call matches a file in `prompts/` and all UI/prompt copy is terse English:
+```bash
+cd "$PRIS_WORK_DIR/src"
+python - <<'PY'
+import pathlib, re, sys
+src = pathlib.Path(".")
+prompts = {p.stem for p in (src / "prompts").glob("*.md")}
+missing = []
+for path in sorted((src / "pris").rglob("*.py")):
+    for m in re.finditer(r'load_prompt\(\s*["\']([^"\']+)["\']', path.read_text(encoding="utf-8")):
+        if m.group(1) not in prompts:
+            missing.append(f"{path}: missing prompt {m.group(1)!r}")
+if missing:
+    print("\n".join(missing), file=sys.stderr)
+    sys.exit(1)
+print("prompts ok")
+PY
+```
+
+### 6. Fail loudly
+Inspect `git diff` to ensure no swallowed exceptions, no fallback defaults (`x or default`, `.get(k, default)`) on guaranteed values, no try-A-else-B, and no backwards-compatibility or migration shims.
+
+## Change Procedure
+
+### 1. Check clean tree in `$PRIS_ROOT/src`
+```bash
+test -z "$(git -C "$PRIS_ROOT/src" status --porcelain)"
+```
+Stop and report if the tree is dirty.
+
+### 2. Clone into the conversation work directory
+```bash
+rm -rf "$PRIS_WORK_DIR/src" "$PRIS_WORK_DIR/scratch-root"
+git clone "$PRIS_ROOT/src" "$PRIS_WORK_DIR/src"
+```
+
+### 3. Implement and check inside `$PRIS_WORK_DIR/src`
+Edit files only under `$PRIS_WORK_DIR/src`, then run all six verification checks above on `$PRIS_WORK_DIR/src`.
+
+### 4. Test against a scratch root
+```bash
+PYTHONPATH="$PRIS_WORK_DIR/src" python -m pris init "$PRIS_WORK_DIR/scratch-root"
+PRIS_ROOT="$PRIS_WORK_DIR/scratch-root" PYTHONPATH="$PRIS_WORK_DIR/src" python -c "from pris.core.config import load_config; cfg = load_config(); print('ok:', list(cfg.agents))"
+```
+Exercise the changed code paths against `$PRIS_WORK_DIR/scratch-root` (never bind live ports or touch live `$PRIS_ROOT/data`).
+
+### 5. Apply to `$PRIS_ROOT/src` and commit
+```bash
+find "$PRIS_WORK_DIR/src" -name __pycache__ -type d -exec rm -rf {} +
+git -C "$PRIS_WORK_DIR/src" add -A
+git -C "$PRIS_WORK_DIR/src" diff --cached --binary | git -C "$PRIS_ROOT/src" apply
+find "$PRIS_ROOT/src" -name __pycache__ -type d -exec rm -rf {} +
+git -C "$PRIS_ROOT/src" add -A
+git -C "$PRIS_ROOT/src" commit -m "<short single-line subject>"  # subject only: no body, no Co-Authored-By or other trailers
+git -C "$PRIS_ROOT/src" rev-parse --short HEAD
+```
+If `pyproject.toml` changed (dependencies or package data), reinstall editable before restarting: `pip install --no-build-isolation --no-deps -e "$PRIS_ROOT/src"`.
+
+### 6. Schedule safe restart
+Call `mcp__pris__restart_when_idle` with a concrete `continue_prompt` that instructs the continuation turn to verify the running service, test the new behavior, and report the commit id. End the turn immediately after the tool succeeds so the service becomes idle and restarts.
+
+### 7. Verify in the continuation turn
+Confirm the service is running the new commit (`git -C "$PRIS_ROOT/src" rev-parse --short HEAD`), check logs/endpoints for errors, verify the change behaves as intended, and report the result with the commit id.
+
+## Manual Rollback
+
+If a bad change must be rolled back by hand:
+```bash
+git -C "$PRIS_ROOT/src" log -n 5 --oneline
+git -C "$PRIS_ROOT/src" checkout "$GOOD_SHA"  # or: git -C "$PRIS_ROOT/src" revert "$BAD_SHA"
+ps -eo args | grep -c "[_]bundled/claude"     # must print 0
+systemctl restart pris.service
+```
+
+## Never Do
+
+- Never run `systemctl restart pris.service` during an active turn (it kills the turn mid-flight; always use `restart_when_idle`).
+- Never put secrets, tokens, keys, or personal data in `$PRIS_ROOT/src`.
+- Never edit `$PRIS_ROOT/.env` or secret fields in `$PRIS_ROOT/config.json`, and never print secret values.
+- Never commit test files, scratch artifacts, or `__pycache__` directories.
+- Never skip the syntax, import-boundary, prompt, or scratch-root checks before applying to `$PRIS_ROOT/src`.

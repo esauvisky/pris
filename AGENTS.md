@@ -7,16 +7,17 @@ src/
 ├── AGENTS.md
 ├── pyproject.toml
 ├── config.example.json
-├── deploy/                 # systemd unit templates (run as root)
+├── deploy/                 # systemd unit templates and pris-restart helper (run as root)
 ├── prompts/                # shipped terse English default prompts
 ├── templates/              # starter persona files for `pris init`
+├── skills/                 # shipped read-only skills (pris-development/)
 └── pris/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, passwd <user>
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # set an admin password (`python -m pris passwd <user>`)
-    ├── core/               # config, db, agent, runtime, commands, speech, brain, status
+    ├── core/               # config, db, agent, runtime, commands, speech, brain, status, restart
     ├── channels/           # web/ (app.py, auth.py, admin.py, static/, static/admin/), telegram/, voice.py, cron.py
-    └── tools/              # built-in MCP server & tool modules
+    └── tools/              # built-in MCP server & tool modules (sessions, cron, telegram, speech, system)
 ```
 
 ### Import Boundaries
@@ -51,7 +52,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Agent Profiles
 
-- `config.json["agents"]` has one profile per agent (`chat`, `voice`, `cron`): `model`, `effort`, `subagent.model`, `subagent.effort`.
+- `config.json["agents"]` has one profile per agent (`chat`, `voice`, `cron`, `reflect`): `model`, `effort`, `subagent.model`, `subagent.effort`.
 - `pris.core.config.CHANNEL_AGENT` maps a channel to its profile. A new channel adds its entry there.
 - Per-chat `/model` and `/effort` live in `chat_state` and override the profile.
 - A cron job's `model` overrides the cron profile.
@@ -77,6 +78,25 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
 - Disabled skills are stored as `$PRIS_ROOT/brain/skills/<name>/SKILL.md.disabled`. Symlinked shipped skills are read-only and cannot be edited or disabled.
 - Live service logs and recent errors are served from the in-memory `pris.core.status.LOG_BUFFER` ring buffer with secrets scrubbed.
+
+## Nightly Reflection
+
+- Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`) and `agents.reflect`; `reflection_loop` runs independently of `cron.enabled`.
+- Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`.
+- Only `brain/MEMORY.md`, `brain/USER.md`, `brain/memory/`, and non-shipped `brain/skills/` directories may be modified; the harness reverts any other change in `brain/` (`brain.revert_disallowed`) and reports it alongside the single brain commit diff to the admin's Telegram DM.
+
+## Safe Restart with Rollback
+
+- Full-access turns can call `restart_when_idle(continue_prompt)` (and admins can use `#status` in `/admin`) to record `$PRIS_ROOT/data/restart.json`.
+- Once no turns are running, the supervisor launches `deploy/pris-restart` outside the service cgroup via `systemd-run`.
+- `deploy/pris-restart` restarts the unit (`PRIS_SERVICE_UNIT`, default `pris.service`), checks `/healthz` (or 5 s stable `MainPID` when no HTTP channel is configured) for up to 60 s, and on failure checks out the previous git commit, restarts again, and alerts the admin directly via the Telegram Bot API.
+- After a healthy restart, the supervisor consumes `restart.json` and runs `continue_prompt` in the originating conversation.
+
+## Shipped Skills
+
+- Shipped skills live under `src/skills/<name>/SKILL.md` (including `pris-development`) and are symlinked into `$PRIS_ROOT/brain/skills/` at startup by `brain.sync_shipped_skills()`.
+- A non-symlink brain skill with the same name raises `FileExistsError` and stops startup for manual resolution.
+- Shipped skills are read-only in the admin panel and excluded from nightly reflection edits.
 
 ## Terse English Defaults
 

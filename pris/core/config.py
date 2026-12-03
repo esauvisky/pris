@@ -22,6 +22,7 @@ MEMORY_DIR = BRAIN_DIR / "memory"
 SCRIPTS_DIR = BRAIN_DIR / "scripts"
 PROMPTS_DIR = BRAIN_DIR / "prompts"
 SHIPPED_PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
+SHIPPED_SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
 DATA_DIR = PRIS_ROOT / "data"
 DB_PATH = DATA_DIR / "pris.db"
 CONVERSATIONS_DIR = DATA_DIR / "conversations"
@@ -29,9 +30,15 @@ CLAUDE_CONFIG_DIR = DATA_DIR / "claude-config"
 WORKSPACE_DIR = PRIS_ROOT / "workspace"
 
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
-AGENT_NAMES: tuple[str, ...] = ("chat", "voice", "cron")
+AGENT_NAMES: tuple[str, ...] = ("chat", "voice", "cron", "reflect")
 # Which agent profile a channel's turns use. Keys are the `source` values passed to start_or_steer.
-CHANNEL_AGENT: dict[str, str] = {"web": "chat", "telegram": "chat", "voice": "voice", "cron": "cron"}
+CHANNEL_AGENT: dict[str, str] = {
+    "web": "chat",
+    "telegram": "chat",
+    "voice": "voice",
+    "cron": "cron",
+    "reflect": "reflect",
+}
 USER_ROLES: tuple[str, ...] = ("admin", "user")
 SECRET_MASK: str = "••••••••"
 SCRYPT_N = 16384
@@ -109,6 +116,12 @@ class VoiceConfig:
 
 
 @dataclass(frozen=True)
+class ReflectionConfig:
+    enabled: bool
+    at: str  # 24-hour "HH:MM" in cfg.timezone, e.g. "04:30"
+
+
+@dataclass(frozen=True)
 class SpeechConfig:
     groq_api_key: str | None
     groq_stt_model: str | None
@@ -119,8 +132,22 @@ class SpeechConfig:
 
 
 _KNOWN_SECTIONS = frozenset(
-    {"timezone", "llm", "agents", "session_reset", "users", "web", "telegram", "voice", "cron", "speech", "mcp_servers"}
+    {
+        "timezone",
+        "llm",
+        "agents",
+        "session_reset",
+        "users",
+        "web",
+        "telegram",
+        "voice",
+        "cron",
+        "reflection",
+        "speech",
+        "mcp_servers",
+    }
 )
+_REFLECTION_AT_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
 
 
@@ -183,6 +210,7 @@ class Config:
     telegram: TelegramConfig | None
     voice: VoiceConfig | None
     cron_enabled: bool
+    reflection: ReflectionConfig | None
     speech: SpeechConfig | None
     mcp_servers: dict[str, dict]
 
@@ -444,6 +472,19 @@ def _parse_speech(raw_speech: dict) -> SpeechConfig:
     )
 
 
+def _parse_reflection(raw_refl) -> ReflectionConfig:
+    if not isinstance(raw_refl, dict):
+        raise ValueError("reflection must be an object")
+    if "enabled" not in raw_refl or not isinstance(raw_refl["enabled"], bool):
+        raise ValueError("reflection.enabled must be a bool")
+    if "at" not in raw_refl:
+        raise ValueError("reflection.at is required")
+    at = raw_refl["at"]
+    if not isinstance(at, str) or _REFLECTION_AT_RE.fullmatch(at) is None:
+        raise ValueError(f"reflection.at must be HH:MM (24-hour), found {at!r}")
+    return ReflectionConfig(enabled=raw_refl["enabled"], at=at)
+
+
 def _parse_config(raw: dict) -> Config:
     """Validates and builds Config from an in-memory dict (same logic load_config() uses today)."""
     # timezone is optional by design, defaulting to UTC.
@@ -475,6 +516,8 @@ def _parse_config(raw: dict) -> Config:
     raw_tg = raw["telegram"] if "telegram" in raw else None
     raw_voice = raw["voice"] if "voice" in raw else None
     raw_cron = raw["cron"] if "cron" in raw else None
+    # reflection is optional by design: omitting or setting it to null disables nightly reflection.
+    raw_reflection = raw["reflection"] if "reflection" in raw else None
     raw_speech = raw["speech"] if "speech" in raw else None
     raw_mcp = raw["mcp_servers"] if "mcp_servers" in raw else None
 
@@ -508,6 +551,7 @@ def _parse_config(raw: dict) -> Config:
         telegram=None if raw_tg is None else _parse_telegram(raw_tg),
         voice=None if raw_voice is None else _parse_voice(raw_voice),
         cron_enabled=False if raw_cron is None else bool(raw_cron["enabled"]),
+        reflection=None if raw_reflection is None else _parse_reflection(raw_reflection),
         speech=None if raw_speech is None else _parse_speech(raw_speech),
         mcp_servers=mcp_servers,
     )
@@ -838,13 +882,18 @@ def masked_config_view(cfg: Config) -> dict:
         "telegram": telegram_view,
         "voice": voice_view,
         "cron": {"enabled": cfg.cron_enabled},
+        "reflection": (
+            {"enabled": False, "at": None}
+            if cfg.reflection is None
+            else {"enabled": cfg.reflection.enabled, "at": cfg.reflection.at}
+        ),
         "speech": speech_view,
         "mcp_servers": masked_mcp,
     }
 
 
 _PATCHABLE_SECTIONS = frozenset(
-    {"timezone", "session_reset", "llm", "web", "telegram", "voice", "cron", "speech", "mcp_servers"}
+    {"timezone", "session_reset", "llm", "web", "telegram", "voice", "cron", "reflection", "speech", "mcp_servers"}
 )
 
 
@@ -869,7 +918,7 @@ def _is_disabled_section(val) -> bool:
 
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
-    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'cron', 'speech', 'mcp_servers'}
+    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'cron', 'reflection', 'speech', 'mcp_servers'}
     to a copy of cfg.raw, preserves unknown sidecar sections and web.session_secret, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config."""
     if not isinstance(patch, dict):
@@ -1047,6 +1096,27 @@ def update_config_sections(patch: dict) -> Config:
     resulting_cron_enabled = "cron" in raw and raw["cron"] is not None and bool(raw["cron"]["enabled"])
     if resulting_cron_enabled and ("telegram" not in raw or raw["telegram"] is None):
         raise ValueError("cron requires telegram to be enabled")
+
+    if "reflection" in patch:
+        refl = patch["reflection"]
+        if refl is None:
+            raw.pop("reflection", None)
+        else:
+            if not isinstance(refl, dict) or "enabled" not in refl or not isinstance(refl["enabled"], bool):
+                raise ValueError("reflection must be an object with boolean 'enabled'")
+            enabled = refl["enabled"]
+            # "at" may be omitted or empty when disabling reflection.
+            raw_at = refl["at"] if "at" in refl else None
+            if raw_at is not None and raw_at != "":
+                if not isinstance(raw_at, str) or _REFLECTION_AT_RE.fullmatch(raw_at) is None:
+                    raise ValueError(f"reflection.at must be HH:MM (24-hour), found {raw_at!r}")
+                raw["reflection"] = {"enabled": enabled, "at": raw_at}
+            elif enabled:
+                raise ValueError("reflection.at is required when reflection is enabled")
+            elif cfg.reflection is not None:
+                raw["reflection"] = {"enabled": False, "at": cfg.reflection.at}
+            else:
+                raw.pop("reflection", None)
 
     if "speech" in patch:
         speech = patch["speech"]

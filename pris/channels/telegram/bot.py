@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError
-from aiogram.methods import EditMessageText, SendMessage
+from aiogram.methods import EditMessageText, SendAudio, SendDocument, SendMessage, SendPhoto, SendVoice
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
@@ -53,6 +53,10 @@ log = logging.getLogger("pris.telegram")
 MAX_CALLBACK_BYTES = 64
 MAX_CALLBACK_TOKENS = 512
 
+# Handlers and post-restart continuations that are collecting each conversation's output. A message steered
+# into a turn that one of them already follows needs no second collector.
+_collecting: Counter[str] = Counter()
+
 
 def _topic_id(msg: Message) -> int | None:
     # A plain reply in a non-forum supergroup also carries message_thread_id; only is_topic_message marks a topic.
@@ -72,6 +76,122 @@ def _allowed_user(cfg: Config, user: TgUser | None) -> User | None:
     return cfg.user_by_telegram_id(user.id)
 
 
+async def deliver_turn_to_chat(
+    bot: Bot,
+    cfg: Config,
+    chat_id: int,
+    topic_id: int | None,
+    started: Started,
+) -> None:
+    conversation_id = started.conversation_id
+    typing_stop = asyncio.Event()
+
+    async def _typing_loop() -> None:
+        while not typing_stop.is_set():
+            try:
+                await bot.send_chat_action(
+                    chat_id=chat_id,
+                    action="typing",
+                    message_thread_id=topic_id,
+                )
+            except TelegramAPIError:
+                # The indicator is cosmetic; a failed one must not cost the user the answer.
+                log.exception("typing action failed")
+            try:
+                await asyncio.wait_for(typing_stop.wait(), timeout=4.0)
+            except asyncio.TimeoutError:
+                pass
+
+    typing_task = asyncio.create_task(_typing_loop())
+    progress = Progress(bot, chat_id, topic_id, cfg)
+    try:
+        out = await collect_turn_output(started, on_event=progress.add)
+        answer_msgs = answer_html(out.text)
+        remaining_answers = answer_msgs
+        try:
+            remaining_answers = await progress.finish(out.text, answer_msgs)
+        except TelegramAPIError:
+            # The progress message only mirrors the turn. When Telegram refuses a write to it (the
+            # user deleted it, for one), the answer below is still delivered in full.
+            log.exception("Progress message of conversation %s failed", conversation_id)
+    finally:
+        progress.stop()
+        typing_stop.set()
+        await typing_task
+
+    for message in remaining_answers:
+        await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=message, parse_mode="HTML"))
+    if out.error is not None:
+        log.error("Turn of conversation %s failed: %s", conversation_id, out.error)
+        for chunk in pieces(f"error: {out.error}", str):
+            await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
+
+    for fp in out.files:
+        fobj = FSInputFile(str(fp))
+        suf = fp.suffix.lower()
+        try:
+            if suf in (".jpg", ".jpeg", ".png", ".webp"):
+                await send_api(bot, SendPhoto(chat_id=chat_id, message_thread_id=topic_id, photo=fobj))
+            elif suf in (".mp3", ".m4a"):
+                await send_api(bot, SendAudio(chat_id=chat_id, message_thread_id=topic_id, audio=fobj))
+            elif suf in (".ogg", ".opus"):
+                await send_api(bot, SendVoice(chat_id=chat_id, message_thread_id=topic_id, voice=fobj))
+            else:
+                await send_api(bot, SendDocument(chat_id=chat_id, message_thread_id=topic_id, document=fobj))
+        except TelegramAPIError as e:
+            # One rejected file must not cost the user the remaining ones.
+            log.exception("Failed to send %s", fp)
+            await send_api(
+                bot,
+                SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=f"failed to send {fp.name}: {e}"),
+            )
+
+    # A /stop or a steering message ends a turn without an answer; that is not worth a notice.
+    if not answer_msgs and out.error is None and not out.files and not out.interrupted:
+        await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text="(turn ended with no reply)"))
+
+    for ev in out.brain:
+        await send_brain_notice(bot, chat_id, topic_id, ev)
+
+
+async def run_continuation(
+    bot: Bot,
+    cfg: Config,
+    chat_key: str,
+    conversation_id: str,
+    user: User,
+    prompt: str,
+) -> None:
+    match = re.fullmatch(r"(-?\d+)(?::(\d+))?", chat_key)
+    if match is None:
+        raise ValueError(f"invalid telegram chat_key: {chat_key!r}")
+    chat_id = int(match.group(1))
+    topic_id = None if match.group(2) is None else int(match.group(2))
+    st = db.get_chat_state(chat_key)
+    # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
+    model = None if st is None else st["model"]
+    effort = None if st is None else st["effort"]
+    started = await start_or_steer(
+        cfg,
+        conversation_id,
+        source="telegram",
+        user_name=user.name,
+        full_access=user.full_access,
+        prompt=prompt,
+        images=[],
+        user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
+        model=model,
+        effort=effort,
+    )
+    if started.steered and _collecting[conversation_id] > 0:
+        return
+    _collecting[conversation_id] += 1
+    try:
+        await deliver_turn_to_chat(bot, cfg, chat_id, topic_id, started)
+    finally:
+        _collecting[conversation_id] -= 1
+
+
 def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     if cfg.telegram is None:
         raise RuntimeError("telegram is not configured")
@@ -80,9 +200,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     dp = Dispatcher()
     # aiogram runs every update as its own task; this serializes resolving and starting a chat's conversation.
     chat_locks: dict[str, asyncio.Lock] = {}
-    # Handlers that are collecting each conversation's output. A message steered into a turn that one of
-    # them already follows needs no second collector.
-    collecting: Counter[str] = Counter()
     # Short-token table for commands whose "cmd:<command>" exceeds Telegram's 64-byte callback_data limit.
     callback_tokens: dict[str, str] = {}
 
@@ -119,72 +236,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         return await execute_command(cur_cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id)
 
     async def _deliver_turn(cur_cfg: Config, msg: Message, tid: int | None, started: Started) -> None:
-        conversation_id = started.conversation_id
-        typing_stop = asyncio.Event()
-
-        async def _typing_loop() -> None:
-            while not typing_stop.is_set():
-                try:
-                    await bot.send_chat_action(
-                        chat_id=msg.chat.id,
-                        action="typing",
-                        message_thread_id=tid,
-                    )
-                except TelegramAPIError:
-                    # The indicator is cosmetic; a failed one must not cost the user the answer.
-                    log.exception("typing action failed")
-                try:
-                    await asyncio.wait_for(typing_stop.wait(), timeout=4.0)
-                except asyncio.TimeoutError:
-                    pass
-
-        typing_task = asyncio.create_task(_typing_loop())
-        progress = Progress(bot, msg.chat.id, tid, cur_cfg)
         try:
-            out = await collect_turn_output(started, on_event=progress.add)
-            answer_msgs = answer_html(out.text)
-            remaining_answers = answer_msgs
-            try:
-                remaining_answers = await progress.finish(out.text, answer_msgs)
-            except TelegramAPIError:
-                # The progress message only mirrors the turn. When Telegram refuses a write to it (the
-                # user deleted it, for one), the answer below is still delivered in full.
-                log.exception("Progress message of conversation %s failed", conversation_id)
+            await deliver_turn_to_chat(bot, cur_cfg, msg.chat.id, tid, started)
         finally:
-            progress.stop()
-            collecting[conversation_id] -= 1
-            typing_stop.set()
-            await typing_task
-
-        for message in remaining_answers:
-            await send_api(bot, SendMessage(chat_id=msg.chat.id, message_thread_id=tid, text=message, parse_mode="HTML"))
-        if out.error is not None:
-            log.error("Turn of conversation %s failed: %s", conversation_id, out.error)
-            await reply_plain(bot, msg, f"error: {out.error}")
-
-        for fp in out.files:
-            fobj = FSInputFile(str(fp))
-            suf = fp.suffix.lower()
-            try:
-                if suf in (".jpg", ".jpeg", ".png", ".webp"):
-                    await send_api(bot, msg.answer_photo(fobj))
-                elif suf in (".mp3", ".m4a"):
-                    await send_api(bot, msg.answer_audio(fobj))
-                elif suf in (".ogg", ".opus"):
-                    await send_api(bot, msg.answer_voice(fobj))
-                else:
-                    await send_api(bot, msg.answer_document(fobj))
-            except TelegramAPIError as e:
-                # One rejected file must not cost the user the remaining ones.
-                log.exception("Failed to send %s", fp)
-                await send_api(bot, msg.answer(f"failed to send {fp.name}: {e}"))
-
-        # A /stop or a steering message ends a turn without an answer; that is not worth a notice.
-        if not answer_msgs and out.error is None and not out.files and not out.interrupted:
-            await send_api(bot, msg.answer("(turn ended with no reply)"))
-
-        for ev in out.brain:
-            await send_brain_notice(bot, msg.chat.id, tid, ev)
+            _collecting[started.conversation_id] -= 1
 
     @dp.errors()
     async def on_error(event: ErrorEvent) -> None:
@@ -235,7 +290,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         model=model,
                         effort=effort,
                     )
-                    collecting[res.retry.conversation_id] += 1
+                    _collecting[res.retry.conversation_id] += 1
             if started is not None:
                 await _deliver_turn(cur_cfg, msg, tid, started)
                 return
@@ -435,9 +490,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
 
             # The handler that follows this turn shows the steered message in its progress message and
             # delivers the answer. A turn that the web chat started has no such handler: this one follows it.
-            if started.steered and collecting[conversation_id] > 0:
+            if started.steered and _collecting[conversation_id] > 0:
                 return
-            collecting[conversation_id] += 1
+            _collecting[conversation_id] += 1
 
         await _deliver_turn(cur_cfg, msg, tid, started)
 

@@ -16,7 +16,7 @@ LOG_LEVELS: dict[str, int] = {
     "ERROR": logging.ERROR,
     "CRITICAL": logging.CRITICAL,
 }
-CHANNEL_NAMES: tuple[str, ...] = ("web", "telegram", "voice", "cron")
+CHANNEL_NAMES: tuple[str, ...] = ("web", "telegram", "voice", "cron", "reflect")
 _CHANNEL_STATES = frozenset({"starting", "up", "degraded", "down"})
 
 
@@ -178,6 +178,7 @@ def get_channel_states(cfg: Config) -> dict[str, dict]:
         "telegram": cfg.telegram is not None,
         "voice": cfg.voice is not None,
         "cron": cfg.cron_enabled,
+        "reflect": cfg.reflection is not None and cfg.reflection.enabled,
     }
     secrets = cfg.secret_values()
     with _state_lock:

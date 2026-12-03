@@ -1,10 +1,15 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
+REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md", "USER.md"})
+REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("memory/", "skills/")
+_STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({"memory", "skills", "prompts", "scripts"})
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -567,3 +572,123 @@ def set_skill_enabled(name: str, enabled: bool) -> BrainCommit | None:
     file_path.rename(target)
     action = "enable" if enabled else "disable"
     return commit_admin(BRAIN_DIR, f"{action} skill {name}")
+
+
+def shipped_skill_names(shipped_dir: Path | None = None) -> frozenset[str]:
+    """Returns names of subdirectories in shipped_dir (default SHIPPED_SKILLS_DIR) containing SKILL.md.
+    Raises FileNotFoundError if shipped_dir does not exist."""
+    if shipped_dir is None:
+        from pris.core.config import SHIPPED_SKILLS_DIR
+
+        shipped_dir = SHIPPED_SKILLS_DIR
+    if not shipped_dir.is_dir():
+        raise FileNotFoundError(f"shipped skills directory not found: {shipped_dir}")
+    return frozenset(
+        entry.name
+        for entry in shipped_dir.iterdir()
+        if entry.is_dir() and (entry / "SKILL.md").is_file()
+    )
+
+
+def sync_shipped_skills(
+    skills_dir: Path | None = None,
+    shipped_dir: Path | None = None,
+) -> list[str]:
+    """Links every shipped skill from shipped_dir (default SHIPPED_SKILLS_DIR) into skills_dir (default SKILLS_DIR)."""
+    if skills_dir is None or shipped_dir is None:
+        from pris.core.config import SHIPPED_SKILLS_DIR, SKILLS_DIR
+
+        if skills_dir is None:
+            skills_dir = SKILLS_DIR
+        if shipped_dir is None:
+            shipped_dir = SHIPPED_SKILLS_DIR
+    names = sorted(shipped_skill_names(shipped_dir))
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        target = (shipped_dir / name).resolve()
+        dest = skills_dir / name
+        if dest.is_symlink():
+            if Path(os.readlink(dest)) == target:
+                continue
+            dest.unlink()
+            dest.symlink_to(target)
+        elif dest.exists():
+            raise FileExistsError(f"shipped skill conflict: {dest} already exists as a brain skill")
+        else:
+            dest.symlink_to(target)
+    return names
+
+
+def is_reflect_allowed(rel_path: str, *, shipped_skills: frozenset[str] | None = None) -> bool:
+    """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection."""
+    if rel_path in REFLECT_ALLOWED_FILES:
+        return True
+    if not rel_path.startswith(REFLECT_ALLOWED_PREFIXES):
+        return False
+    if rel_path.startswith("skills/"):
+        parts = rel_path.split("/")
+        shipped = shipped_skill_names() if shipped_skills is None else shipped_skills
+        return bool(parts[1]) and parts[1] not in shipped
+    return True
+
+
+def revert_disallowed(brain_dir: Path, is_allowed: Callable[[str], bool]) -> tuple[str, ...]:
+    """Reverts every dirty or untracked path in brain_dir for which is_allowed(rel_path) is False."""
+    _git(brain_dir, "reset", "--mixed", "HEAD")
+    out = _git(brain_dir, "status", "--porcelain=v1", "-z", "-uall")
+    if not out:
+        return ()
+
+    tokens = out.split("\x00")
+    untracked: list[str] = []
+    tracked: list[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if not token:
+            i += 1
+            continue
+        xy = token[:2]
+        rel_path = token[3:]
+        i += 2 if xy[0] in ("R", "C") or xy[1] in ("R", "C") else 1
+        if is_allowed(rel_path):
+            continue
+        if xy == "??":
+            untracked.append(rel_path)
+        else:
+            tracked.append(rel_path)
+
+    brain_resolved = brain_dir.resolve()
+    protected = {brain_resolved, *(brain_resolved / d for d in _STANDARD_BRAIN_DIRS)}
+    reverted: set[str] = set()
+
+    # Remove untracked paths first so directories/files blocking tracked checkouts are cleared before git checkout.
+    for rel_path in untracked:
+        target = brain_resolved / rel_path
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+        parent = target.parent
+        while True:
+            if parent.is_symlink() or not parent.is_dir():
+                break
+            parent_resolved = parent.resolve()
+            if parent_resolved in protected or not parent_resolved.is_relative_to(brain_resolved):
+                break
+            if any(parent.iterdir()):
+                break
+            parent.rmdir()
+            parent = parent.parent
+        reverted.add(rel_path)
+
+    for rel_path in tracked:
+        target = brain_resolved / rel_path
+        if not target.is_symlink() and target.is_dir():
+            shutil.rmtree(target)
+        _git(brain_dir, "checkout", "HEAD", "--", rel_path)
+        reverted.add(rel_path)
+
+    return tuple(sorted(reverted))

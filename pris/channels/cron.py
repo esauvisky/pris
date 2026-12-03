@@ -1,26 +1,70 @@
 import asyncio
+import json
 import logging
 import time
 import uuid
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot
 from aiogram.types import FSInputFile
 
-from pris.channels.telegram.format import send_answer, send_brain_notice
-from pris.core import db, status
-from pris.core.config import load_config, load_prompt
-from pris.core.runtime import collect_turn_output, start_or_steer
+from pris.channels.telegram.format import clip, one_line, send_answer, send_brain_notice
+from pris.core import brain, db, status
+from pris.core.config import (
+    BRAIN_DIR,
+    MEMORY_DIR,
+    SKILLS_DIR,
+    Config,
+    load_config,
+    load_prompt,
+    scrub_secrets,
+)
+from pris.core.runtime import collect_turn_output, ensure_conv_dirs, start_or_steer
 
 log = logging.getLogger("pris.cron")
 
 # A cron turn whose final answer is exactly this token sends no text. prompts/cron.md tells the model about it.
 SILENCE_TOKEN = "[SILENT]"
+REFLECT_REVERT_PREFIX = "reverted disallowed brain changes: "
+
+_TOOL_SUMMARY_KEYS = (
+    "command",
+    "file_path",
+    "path",
+    "pattern",
+    "query",
+    "url",
+    "skill",
+    "target",
+    "name",
+    "description",
+    "prompt",
+)
+
+
+@dataclass(frozen=True)
+class ReflectionResult:
+    day: str
+    skipped: bool
+    conversation_id: str | None
+    commit: str | None
+    reverted: tuple[str, ...]
+    error: str | None
+
 
 # One cron turn at a time: they share external resources, and after downtime every overdue job is due at once.
 _turn_lock = asyncio.Lock()
 _bot: Bot | None = None
 _stop_event: asyncio.Event | None = None
 _running: dict[str, asyncio.Task] = {}
+
+_reflect_lock = asyncio.Lock()
+_reflect_bot: Bot | None = None
+_reflect_stop_event: asyncio.Event | None = None
+_reflect_loop_running = False
+_reflect_task: asyncio.Task[ReflectionResult] | None = None
 
 
 async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
@@ -161,3 +205,265 @@ async def scheduler_loop(bot: Bot, stop_event: asyncio.Event) -> None:
         _bot = None
         _stop_event = None
         status.set_channel_state("cron", "down")
+
+
+def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple[str, int]:
+    """Formats turns whose user event timestamp satisfies start_ts <= at < end_ts across all
+    conversations from db.conversations_in_window(start_ts, end_ts, exclude_sources=('reflect',)).
+    Scrubs cfg.secret_values() from the output. Returns (markdown_text, conversation_count)."""
+    convs = db.conversations_in_window(start_ts, end_ts, exclude_sources=("reflect",))
+    sections: list[str] = []
+    for conv in convs:
+        events = db.conversation_events(conv["id"])
+        turns: list[list[dict]] = []
+        current: list[dict] | None = None
+        for ev in events:
+            if ev["type"] == "user":
+                current = [ev]
+                turns.append(current)
+            elif current is not None:
+                current.append(ev)
+        window_turns = [t for t in turns if start_ts <= t[0]["at"] < end_ts]
+        if not window_turns:
+            continue
+        first_ts = datetime.fromtimestamp(window_turns[0][0]["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M %Z")
+        lines = [f"## [{conv['source']}] {conv['user_id']} - {conv['title']} ({conv['id']}, {first_ts})"]
+        for turn in window_turns:
+            user_ev = turn[0]
+            user_ts = datetime.fromtimestamp(user_ev["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M")
+            attachments = [f["name"] for f in user_ev["files"]] + [f"image:{img}" for img in user_ev["images"]]
+            att_note = f" [attachments: {', '.join(attachments)}]" if attachments else ""
+            lines.append(f"### User ({user_ts}){att_note}")
+            if user_ev["text"].strip():
+                lines.append(user_ev["text"].strip())
+            for ev in turn[1:]:
+                etype = ev["type"]
+                if etype == "text":
+                    if ev["agent"] is None and ev["text"].strip():
+                        lines.append(f"**Assistant:**\n{ev['text'].strip()}")
+                elif etype == "tool_use":
+                    prefix = "" if ev["agent"] is None else "[subagent] "
+                    name = ev["name"]
+                    inp = ev["input"]
+                    if isinstance(inp, dict) and inp:
+                        parts: list[str] = []
+                        for key in _TOOL_SUMMARY_KEYS:
+                            if key in inp and inp[key] not in (None, ""):
+                                val = inp[key]
+                                rendered = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+                                parts.append(f"{key}={one_line(rendered, 140)}")
+                                if len(parts) >= 2:
+                                    break
+                        if not parts:
+                            parts.append(one_line(json.dumps(inp, ensure_ascii=False), 180))
+                        summary = f"{prefix}{name}({', '.join(parts)})"
+                    else:
+                        summary = f"{prefix}{name}()"
+                    lines.append(f"- Tool: `{summary}`")
+                elif etype == "tool_result":
+                    if ev["is_error"]:
+                        body = clip(ev["content"].strip(), 500)
+                        lines.append(f"- Tool error: {body if body else '(empty)'}")
+                elif etype == "brain":
+                    lines.append(f"- Brain commit `{ev['commit'][:7]}`: {', '.join(ev['files'])}")
+                elif etype == "error":
+                    lines.append(f"- Error: {ev['message']}")
+                elif etype == "notice":
+                    lines.append(f"- Notice: {ev['text']}")
+                elif etype == "result" and ev["is_error"] and not ev["interrupted"]:
+                    if ev["errors"]:
+                        msg = "; ".join(ev["errors"])
+                    elif ev["result"]:
+                        msg = ev["result"]
+                    else:
+                        msg = ev["subtype"]
+                    lines.append(f"- Turn failed: {msg}")
+        sections.append("\n\n".join(lines))
+    if not sections:
+        return "", 0
+    return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections)
+
+
+async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> ReflectionResult:
+    """Runs nightly reflection once (serialized by an internal asyncio.Lock)."""
+    async with _reflect_lock:
+        cfg = load_config()
+        tz = cfg.timezone
+        if day is not None:
+            start_dt = datetime(day.year, day.month, day.day, tzinfo=tz)
+            next_day = day + timedelta(days=1)
+            end_dt = datetime(next_day.year, next_day.month, next_day.day, tzinfo=tz)
+            start_ts = start_dt.timestamp()
+            end_ts = end_dt.timestamp()
+            label = day.isoformat()
+        else:
+            now_dt = datetime.now(tz)
+            end_ts = now_dt.timestamp()
+            start_ts = end_ts - 86400.0
+            label = now_dt.date().isoformat()
+
+        transcripts, count = format_day_transcripts(cfg, start_ts, end_ts)
+        if count == 0:
+            log.info("Nightly reflection %s skipped: no conversations in window", label)
+            return ReflectionResult(
+                day=label,
+                skipped=True,
+                conversation_id=None,
+                commit=None,
+                reverted=(),
+                error=None,
+            )
+
+        conversation_id = str(uuid.uuid4())
+        conv_dir = ensure_conv_dirs(conversation_id)
+        transcripts_path = conv_dir / "work" / "transcripts.md"
+        transcripts_path.write_text(transcripts, encoding="utf-8")
+
+        shipped = sorted(brain.shipped_skill_names())
+        prompt = load_prompt(
+            "reflect",
+            day=label,
+            transcripts_path=str(transcripts_path),
+            brain=str(BRAIN_DIR),
+            memory=str(MEMORY_DIR),
+            skills=str(SKILLS_DIR),
+            shipped_skills=", ".join(shipped) if shipped else "none",
+        )
+        log.info("Running nightly reflection %s (%d conversations, %s)", label, count, conversation_id)
+        started = await start_or_steer(
+            cfg,
+            conversation_id,
+            source="reflect",
+            user_name="reflect",
+            full_access=True,
+            prompt=prompt,
+            images=[],
+            user_event={
+                "type": "user",
+                "text": f"[reflect: {label}] ({count} conversations)",
+                "images": [],
+                "files": [],
+                "at": time.time(),
+            },
+            model=None,
+            effort=None,
+            title=f"reflection {label}",
+        )
+        out = await collect_turn_output(started)
+
+        reverted_items: list[str] = []
+        for notice in out.notices:
+            if notice.startswith(REFLECT_REVERT_PREFIX):
+                tail = notice.removeprefix(REFLECT_REVERT_PREFIX)
+                reverted_items.extend(part.strip() for part in tail.split(",") if part.strip())
+        reverted = tuple(reverted_items)
+
+        # Telegram is optional by design: reflection notices go to the admin DM when Telegram is configured.
+        if bot is not None and cfg.telegram is not None and (out.error is not None or reverted or out.brain):
+            admin_id = cfg.admin_telegram_id()
+            if out.error is not None:
+                await bot.send_message(
+                    chat_id=admin_id,
+                    text=f"reflection {label} failed: {out.error}"[:4000],
+                )
+            if reverted:
+                await bot.send_message(
+                    chat_id=admin_id,
+                    text=f"reflection {label}: reverted disallowed brain changes: {', '.join(reverted)}"[:4000],
+                )
+            for ev in out.brain:
+                await send_brain_notice(bot, admin_id, None, ev)
+
+        return ReflectionResult(
+            day=label,
+            skipped=False,
+            conversation_id=conversation_id,
+            commit=out.brain[-1]["commit"] if out.brain else None,
+            reverted=reverted,
+            error=out.error,
+        )
+
+
+def is_reflection_running() -> bool:
+    """True while a reflection run task is active."""
+    return (_reflect_task is not None and not _reflect_task.done()) or _reflect_lock.locked()
+
+
+def _on_reflection_done(task: asyncio.Task[ReflectionResult]) -> None:
+    global _reflect_task
+    if _reflect_task is task:
+        _reflect_task = None
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.error("Nightly reflection raised", exc_info=exc)
+
+
+def _launch_reflection(bot: Bot | None) -> None:
+    global _reflect_task
+    task = asyncio.create_task(run_reflection(bot), name="reflection-run")
+    _reflect_task = task
+    task.add_done_callback(_on_reflection_done)
+
+
+def start_reflection_now() -> None:
+    """Starts run_reflection in the background (called by POST /api/admin/reflection/run).
+    Raises RuntimeError if reflection_loop is not running.
+    Raises FileExistsError if a reflection run is already in progress."""
+    if not _reflect_loop_running or _reflect_stop_event is None or _reflect_stop_event.is_set():
+        raise RuntimeError("reflection loop is not running")
+    if is_reflection_running():
+        raise FileExistsError("reflection is already running")
+    _launch_reflection(_reflect_bot)
+
+
+def _next_reflection_at(at: str, tz: ZoneInfo, now: float) -> float:
+    hour_s, minute_s = at.split(":")
+    hour, minute = int(hour_s), int(minute_s)
+    now_dt = datetime.fromtimestamp(now, tz=tz)
+    candidate = now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate.timestamp() <= now:
+        next_day = now_dt.date() + timedelta(days=1)
+        candidate = datetime(next_day.year, next_day.month, next_day.day, hour, minute, tzinfo=tz)
+    return candidate.timestamp()
+
+
+async def reflection_loop(bot: Bot | None, stop_event: asyncio.Event) -> None:
+    """Always-running supervisor loop (independent of cron.enabled)."""
+    global _reflect_bot, _reflect_stop_event, _reflect_loop_running
+    _reflect_bot = bot
+    _reflect_stop_event = stop_event
+    _reflect_loop_running = True
+    log.info("Reflection loop started")
+    stopping = asyncio.create_task(stop_event.wait())
+    last_schedule: tuple[str, str] | None = None
+    next_run_at: float | None = None
+    try:
+        try:
+            while not stop_event.is_set():
+                cfg = load_config()
+                if cfg.reflection is None or not cfg.reflection.enabled:
+                    last_schedule = None
+                    next_run_at = None
+                else:
+                    schedule = (cfg.reflection.at, cfg.timezone.key)
+                    now = time.time()
+                    if schedule != last_schedule:
+                        status.set_channel_state("reflect", "up", f"at {cfg.reflection.at}")
+                        last_schedule = schedule
+                        next_run_at = _next_reflection_at(cfg.reflection.at, cfg.timezone, now)
+                    if next_run_at is not None and now >= next_run_at:
+                        next_run_at = _next_reflection_at(cfg.reflection.at, cfg.timezone, now)
+                        if not is_reflection_running():
+                            _launch_reflection(bot)
+                await asyncio.wait({stopping}, timeout=15.0)
+        finally:
+            stopping.cancel()
+        if _reflect_task is not None and not _reflect_task.done():
+            await asyncio.wait({_reflect_task})
+    finally:
+        _reflect_loop_running = False
+        _reflect_bot = None
+        _reflect_stop_event = None
+        status.set_channel_state("reflect", "down")

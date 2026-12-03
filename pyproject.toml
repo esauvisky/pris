@@ -19,9 +19,10 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["pris*", "prompts", "templates"]
+include = ["pris*", "prompts", "templates", "skills*"]
 
 [tool.setuptools.package-data]
 pris = ["channels/web/static/**/*"]
 prompts = ["*.md"]
 templates = ["*.md"]
+skills = ["**/*.md"]

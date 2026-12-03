@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db
+from pris.core import brain, db, restart
 from pris.core.agent import Turn
 from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
 
@@ -39,6 +39,7 @@ class TurnOutput:
     error: str | None  # failure message; None = the turn did not fail
     interrupted: bool  # the last result seen was ended by a stop or by shutdown
     brain: list[dict]  # {"type": "brain", "commit", "files", "diff"} events from this turn
+    notices: list[str]  # text of every {"type": "notice", "text": ...} event from this turn
 
 
 RUNS: dict[str, Run] = {}
@@ -107,16 +108,37 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
             async for event in events:
                 db.append_event(conversation_id, event)
                 if event["type"] == "result":
+                    if run.turn.channel == "reflect":
+                        reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
+                        if reverted:
+                            db.append_event(
+                                conversation_id,
+                                {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
+                            )
                     committed = brain.commit_turn(BRAIN_DIR, run.turn.channel, run.turn.user_name, title)
                     if committed is not None:
                         db.append_event(conversation_id, committed.to_event())
                 run.notify()
     except asyncio.CancelledError:
+        if run.turn.channel == "reflect":
+            reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
+            if reverted and not run.turn.finished:
+                db.append_event(
+                    conversation_id,
+                    {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
+                )
         # Cancelled while the CLI closes after the last result: that turn is complete and has no failure.
         if not run.turn.finished:
             _store_failure(conversation_id, run, "interrupted by shutdown")
         raise
     except Exception as e:
+        if run.turn.channel == "reflect":
+            reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
+            if reverted and not run.turn.finished:
+                db.append_event(
+                    conversation_id,
+                    {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
+                )
         # A teardown error after the last result must not write into a finished or already-undone conversation.
         if not run.turn.finished:
             _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")
@@ -125,7 +147,11 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
         # Followers run only after this task ends, so they see the entry gone either way. Notifying first
         # wakes them even when the delete raises, which it does if two runs were registered under one id.
         run.notify()
-        del RUNS[conversation_id]
+        try:
+            del RUNS[conversation_id]
+        finally:
+            db.mark_turn_done(conversation_id)
+            restart.notify_changed()
 
 
 async def start_or_steer(
@@ -202,6 +228,7 @@ async def start_or_steer(
         conversation=conv_dir,
     )
     run = RUNS[conversation_id] = Run(turn)
+    db.mark_turn_running(conversation_id)
     run.task = asyncio.create_task(_drive(conversation_id, run, conv["title"]))
     run.task.add_done_callback(_log_failure)
     return Started(conversation_id, after, False, out_before)
@@ -235,11 +262,15 @@ async def collect_turn_output(started: Started, on_event: Callable[[dict], None]
     error: str | None = None
     interrupted = False
     brain_events: list[dict] = []
+    notices: list[str] = []
     async for event in follow(started.conversation_id, started.after):
         if on_event is not None:
             on_event(event)
         if event["type"] == "brain":
             brain_events.append(event)
+            continue
+        if event["type"] == "notice":
+            notices.append(event["text"])
             continue
         if event["type"] == "error":
             error = event["message"]
@@ -269,4 +300,4 @@ async def collect_turn_output(started: Started, on_event: Callable[[dict], None]
         (p for p in out_dir.iterdir() if p.is_file() and (p.name, p.stat().st_mtime_ns) not in before),
         key=lambda p: p.stat().st_mtime_ns,
     )
-    return TurnOutput(text, files, error, interrupted, brain_events)
+    return TurnOutput(text, files, error, interrupted, brain_events, notices)

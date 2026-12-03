@@ -135,6 +135,7 @@ def _options(
                 f"TZ={cfg.timezone.key}",
                 f"PRIS_USER={user_name}",
                 f"PRIS_FULL_ACCESS={'1' if full_access else '0'}",
+                f"PRIS_CONVERSATION_ID={conversation_id}",
                 sys.executable,
                 "-m",
                 "pris.tools.server",

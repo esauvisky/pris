@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from pris.core import brain, db
+from pris.core import brain, db, restart
 from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config, fetch_models
 from pris.core.runtime import RUNS, is_running, stop_turn
 
@@ -287,9 +287,11 @@ async def execute_command(
         cur_effort = profile.effort if st is None or st["effort"] is None else st["effort"]
         running = active_conversation_id is not None and is_running(active_conversation_id)
         sess_label = "(new)" if active_conversation_id is None else active_conversation_id
-        return CommandResult(
-            reply=f"online\nmodel: {cur_model}\neffort: {cur_effort}\nsession: {sess_label}\nrunning: {running}"
-        )
+        reply = f"online\nmodel: {cur_model}\neffort: {cur_effort}\nsession: {sess_label}\nrunning: {running}"
+        req = restart.load_request()
+        if req is not None:
+            reply += f"\nrestart: {req.status}"
+        return CommandResult(reply=reply)
 
     available = ", ".join(f"/{name}" for name, _ in KNOWN_COMMANDS)
     return CommandResult(

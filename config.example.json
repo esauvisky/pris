@@ -28,6 +28,14 @@
         "model": "claude-opus-5-5",
         "effort": "medium"
       }
+    },
+    "reflect": {
+      "model": "claude-sonnet-5-5",
+      "effort": "high",
+      "subagent": {
+        "model": "claude-opus-5-5",
+        "effort": "medium"
+      }
     }
   },
   "session_reset": {
@@ -71,6 +79,10 @@
   },
   "cron": {
     "enabled": true
+  },
+  "reflection": {
+    "enabled": true,
+    "at": "04:30"
   },
   "speech": {
     "groq_api_key": "YOUR_GROQ_API_KEY",

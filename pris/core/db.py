@@ -1,8 +1,10 @@
 import json
+import os
 import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -76,6 +78,12 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     last_run_at     REAL,
     last_status     TEXT,
     model           TEXT                    -- NULL = agents.cron.model
+);
+
+CREATE TABLE IF NOT EXISTS active_turns (
+    conversation_id TEXT PRIMARY KEY,
+    pid             INTEGER NOT NULL,
+    started_at      REAL NOT NULL
 );
 """
 
@@ -544,3 +552,75 @@ def mark_cron_ran(job: dict, status: str) -> None:
         "UPDATE cron_jobs SET enabled = 0, last_run_at = ?, last_status = ?, next_run_at = NULL WHERE id = ?",
         (now, status, job["id"]),
     )
+
+
+def mark_turn_running(conversation_id: str) -> None:
+    """INSERT OR REPLACE into active_turns (conversation_id, pid=os.getpid(), started_at=time.time())."""
+    _conn.execute(
+        "INSERT OR REPLACE INTO active_turns (conversation_id, pid, started_at) VALUES (?, ?, ?)",
+        (conversation_id, os.getpid(), time.time()),
+    )
+
+
+def mark_turn_done(conversation_id: str) -> None:
+    """DELETE FROM active_turns WHERE conversation_id = ?."""
+    _conn.execute("DELETE FROM active_turns WHERE conversation_id = ?", (conversation_id,))
+
+
+def clear_active_turns() -> None:
+    """DELETE FROM active_turns. Called once at supervisor startup to clear rows from any prior process."""
+    _conn.execute("DELETE FROM active_turns")
+
+
+def list_active_turn_ids() -> list[str]:
+    """Returns conversation_ids from active_turns whose recorded pid is still alive.
+    Rows whose pid raises ProcessLookupError on os.kill(pid, 0) are deleted and omitted."""
+    rows = _conn.execute("SELECT conversation_id, pid FROM active_turns ORDER BY started_at ASC").fetchall()
+    alive: list[str] = []
+    stale: list[str] = []
+    for row in rows:
+        cid = row["conversation_id"]
+        pid = int(row["pid"])
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            stale.append(cid)
+            continue
+        except PermissionError:
+            # Process exists under another uid.
+            pass
+        alive.append(cid)
+    for cid in stale:
+        _conn.execute("DELETE FROM active_turns WHERE conversation_id = ?", (cid,))
+    return alive
+
+
+def chat_key_for_conversation(conversation_id: str) -> str | None:
+    """Returns chat_key from chat_state WHERE active_conversation_id = ? ORDER BY updated_at DESC LIMIT 1, or None."""
+    row = _conn.execute(
+        "SELECT chat_key FROM chat_state WHERE active_conversation_id = ? ORDER BY updated_at DESC LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else row["chat_key"]
+
+
+def conversations_in_window(
+    start_ts: float,
+    end_ts: float,
+    *,
+    exclude_sources: Sequence[str] = (),
+) -> list[dict]:
+    """Returns conversation rows (all columns) with last_activity_at >= start_ts AND created_at < end_ts
+    and source NOT IN exclude_sources, ordered by created_at ASC."""
+    clauses = ["last_activity_at >= ?", "created_at < ?"]
+    params: list = [start_ts, end_ts]
+    if exclude_sources:
+        placeholders = ", ".join("?" for _ in exclude_sources)
+        clauses.append(f"source NOT IN ({placeholders})")
+        params.extend(exclude_sources)
+    where = " AND ".join(clauses)
+    rows = _conn.execute(
+        f"SELECT * FROM conversations WHERE {where} ORDER BY created_at ASC",
+        params,
+    ).fetchall()
+    return [dict(r) for r in rows]

@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Standalone safe restart helper with health check, git rollback, and Telegram alert."""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+_KNOWN_SECTIONS = frozenset(
+    {
+        "timezone",
+        "llm",
+        "agents",
+        "session_reset",
+        "users",
+        "web",
+        "telegram",
+        "voice",
+        "cron",
+        "reflection",
+        "speech",
+        "mcp_servers",
+    }
+)
+_SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
+
+
+def _header_secrets(headers: dict) -> list[str]:
+    out: list[str] = []
+    for val in headers.values():
+        if not isinstance(val, str):
+            continue
+        out.append(val)
+        scheme, sep, token = val.partition(" ")
+        if sep and scheme.lower() in ("bearer", "token", "basic"):
+            out.append(token.strip())
+    return out
+
+
+def _extra_section_secrets(obj) -> list[str]:
+    out: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, str) and any(part in str(k).lower() for part in _SECRET_KEY_PARTS):
+                out.append(v)
+            elif isinstance(v, (dict, list)):
+                out.extend(_extra_section_secrets(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_extra_section_secrets(item))
+    return out
+
+
+def _load_env_values(env_path: Path) -> list[str]:
+    # .env is optional by design.
+    if not env_path.is_file():
+        return []
+    lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    values: list[str] = []
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        _, _, val = line.partition("=")
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if val:
+            values.append(val)
+    return values
+
+
+def _collect_secrets(raw_cfg: dict | None, root_dir: Path) -> tuple[str, ...]:
+    candidates: list[str] = []
+    if isinstance(raw_cfg, dict):
+        llm = raw_cfg.get("llm")
+        if isinstance(llm, dict) and isinstance(llm.get("api_key"), str):
+            candidates.append(llm["api_key"])
+        web = raw_cfg.get("web")
+        if isinstance(web, dict) and isinstance(web.get("session_secret"), str):
+            candidates.append(web["session_secret"])
+        users = raw_cfg.get("users")
+        if isinstance(users, dict):
+            for u in users.values():
+                if isinstance(u, dict) and isinstance(u.get("password_hash"), str):
+                    candidates.append(u["password_hash"])
+        tg = raw_cfg.get("telegram")
+        if isinstance(tg, dict) and isinstance(tg.get("bot_token"), str):
+            candidates.append(tg["bot_token"])
+        voice = raw_cfg.get("voice")
+        if isinstance(voice, dict):
+            if isinstance(voice.get("api_key"), str):
+                candidates.append(voice["api_key"])
+            ann = voice.get("announce")
+            if isinstance(ann, dict) and isinstance(ann.get("headers"), dict):
+                candidates.extend(_header_secrets(ann["headers"]))
+        speech = raw_cfg.get("speech")
+        if isinstance(speech, dict):
+            for key in ("groq_api_key", "elevenlabs_api_key"):
+                if isinstance(speech.get(key), str):
+                    candidates.append(speech[key])
+        mcp = raw_cfg.get("mcp_servers")
+        if isinstance(mcp, dict):
+            for spec in mcp.values():
+                if not isinstance(spec, dict):
+                    continue
+                if isinstance(spec.get("env"), dict):
+                    candidates.extend(v for v in spec["env"].values() if isinstance(v, str))
+                if isinstance(spec.get("headers"), dict):
+                    candidates.extend(_header_secrets(spec["headers"]))
+        for key, section in raw_cfg.items():
+            if key not in _KNOWN_SECTIONS:
+                candidates.extend(_extra_section_secrets(section))
+    candidates.extend(_load_env_values(root_dir / ".env"))
+    unique = {s for s in candidates if len(s) >= 8}
+    return tuple(sorted(unique, key=len, reverse=True))
+
+
+def _scrub_secrets(text: str, secret_values: tuple[str, ...]) -> str:
+    for secret in secret_values:
+        if secret and secret in text:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def _read_root_config(root_dir: Path) -> tuple[list[str], str | None, str | None, tuple[str, ...]]:
+    """Reads <root>/config.json if readable (recovery must still proceed even if config is broken)."""
+    raw_cfg: dict | None = None
+    cfg_path = root_dir / "config.json"
+    try:
+        parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            raw_cfg = parsed
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"pris-restart: warning: could not read {cfg_path}: {e}", file=sys.stderr)
+
+    health_urls: list[str] = []
+    bot_token: str | None = None
+    admin_chat_id: str | None = None
+
+    if raw_cfg is not None:
+        for section in ("web", "voice"):
+            entry = raw_cfg.get(section)
+            if isinstance(entry, dict) and "host" in entry and "port" in entry:
+                raw_host = str(entry["host"])
+                if raw_host == "0.0.0.0":
+                    host = "127.0.0.1"
+                elif raw_host == "::":
+                    host = "[::1]"
+                elif ":" in raw_host and not raw_host.startswith("["):
+                    host = f"[{raw_host}]"
+                else:
+                    host = raw_host
+                port = int(entry["port"])
+                health_urls.append(f"http://{host}:{port}/healthz")
+        tg = raw_cfg.get("telegram")
+        if isinstance(tg, dict) and isinstance(tg.get("bot_token"), str) and tg["bot_token"]:
+            bot_token = tg["bot_token"]
+        users = raw_cfg.get("users")
+        if isinstance(users, dict):
+            for entry in users.values():
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("role") == "admin"
+                    and entry.get("telegram_id") is not None
+                ):
+                    admin_chat_id = str(entry["telegram_id"])
+                    break
+
+    return health_urls, bot_token, admin_chat_id, _collect_secrets(raw_cfg, root_dir)
+
+
+def _systemctl_restart(unit: str) -> tuple[bool, str]:
+    res = subprocess.run(
+        ["systemctl", "restart", unit],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if res.returncode == 0:
+        return True, "ok"
+    detail = "\n".join(part.strip() for part in (res.stderr, res.stdout) if part.strip())
+    return False, f"systemctl restart exited {res.returncode}: {detail}" if detail else f"systemctl restart exited {res.returncode}"
+
+
+def _wait_healthy(unit: str, health_urls: list[str], timeout: float) -> tuple[bool, str]:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + timeout
+    stable_pid: str | None = None
+    stable_since: float | None = None
+    last_reason = "timed out waiting for health check"
+    while True:
+        active_res = subprocess.run(["systemctl", "is-active", "--quiet", unit], capture_output=True)
+        if active_res.returncode != 0:
+            stable_pid = None
+            stable_since = None
+            last_reason = f"{unit} is not active"
+        elif health_urls:
+            all_ok = True
+            for url in health_urls:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    all_ok = False
+                    break
+                req = urllib.request.Request(url, method="GET")
+                try:
+                    with opener.open(req, timeout=min(2.0, remaining)) as resp:
+                        if resp.status != 200:
+                            all_ok = False
+                            last_reason = f"{url} returned HTTP {resp.status}"
+                            break
+                        data = json.loads(resp.read().decode("utf-8"))
+                except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+                    all_ok = False
+                    last_reason = f"{url}: {e}"
+                    break
+                if not isinstance(data, dict) or data.get("ok") is not True:
+                    all_ok = False
+                    last_reason = f"{url} returned unexpected JSON"
+                    break
+            if all_ok:
+                return True, f"active and {len(health_urls)} health endpoint(s) ok"
+        else:
+            pid_res = subprocess.run(
+                ["systemctl", "show", "-p", "MainPID", "--value", unit],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            pid = pid_res.stdout.strip() if pid_res.returncode == 0 else ""
+            if pid and pid != "0":
+                now = time.monotonic()
+                if pid == stable_pid and stable_since is not None:
+                    if now - stable_since >= 5.0:
+                        return True, f"active for 5s (MainPID={pid})"
+                    last_reason = f"{unit} active for {now - stable_since:.1f}s (need 5.0s)"
+                else:
+                    stable_pid = pid
+                    stable_since = now
+                    last_reason = f"{unit} started (MainPID={pid}), waiting for 5.0s stability"
+            else:
+                stable_pid = None
+                stable_since = None
+                last_reason = f"{unit} has no MainPID"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, last_reason
+        time.sleep(min(0.5, remaining))
+
+
+def _send_telegram_alert(
+    api_base: str,
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    secret_values: tuple[str, ...],
+) -> None:
+    url = f"{api_base.rstrip('/')}/bot{bot_token}/sendMessage"
+    target: int | str = int(chat_id) if chat_id.lstrip("-").isdigit() else chat_id
+    payload = json.dumps({"chat_id": target, "text": text[:4000]}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        scrubbed = _scrub_secrets(str(e), secret_values)
+        print(f"pris-restart: failed to send Telegram alert: {scrubbed}", file=sys.stderr)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Restart a Pris systemd service with health check and rollback.")
+    parser.add_argument("--unit", required=True)
+    parser.add_argument("--src", required=True)
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--previous-commit", default=None)
+    parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--telegram-api-base", default="https://api.telegram.org")
+    args = parser.parse_args()
+
+    src_dir = Path(args.src)
+    root_dir = Path(args.root)
+    health_urls, bot_token, admin_chat_id, secret_values = _read_root_config(root_dir)
+
+    ok, detail = _systemctl_restart(args.unit)
+    if ok:
+        ok, detail = _wait_healthy(args.unit, health_urls, args.timeout)
+    if ok:
+        print(f"pris-restart: {args.unit} healthy ({detail})")
+        return 0
+
+    journal_res = subprocess.run(
+        ["journalctl", "-u", args.unit, "-n", "30", "--no-pager"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    journal = _scrub_secrets(journal_res.stdout.strip(), secret_values) if journal_res.returncode == 0 else ""
+
+    # Clear restart.json before any rollback restart so the rolled-back service never runs continue_prompt.
+    restart_file = root_dir / "data" / "restart.json"
+    try:
+        restart_file.unlink()
+    except FileNotFoundError:
+        pass
+
+    failed_commit: str | None = None
+    rollback_status = "not attempted"
+    if args.previous_commit and (src_dir / ".git").exists():
+        head_res = subprocess.run(
+            ["git", "-C", str(src_dir), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if head_res.returncode == 0:
+            failed_commit = head_res.stdout.strip()
+
+        co_res = subprocess.run(
+            ["git", "-C", str(src_dir), "checkout", "--force", args.previous_commit],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if co_res.returncode != 0:
+            co_err = "\n".join(part.strip() for part in (co_res.stderr, co_res.stdout) if part.strip())
+            rollback_status = f"checkout failed ({co_res.returncode}): {co_err}"
+        else:
+            rb_ok, rb_detail = _systemctl_restart(args.unit)
+            if rb_ok:
+                rb_ok, rb_detail = _wait_healthy(args.unit, health_urls, args.timeout)
+            rollback_status = f"healthy ({rb_detail})" if rb_ok else f"failed ({rb_detail})"
+    elif not args.previous_commit:
+        rollback_status = "not attempted (no previous commit)"
+    else:
+        rollback_status = "not attempted (src is not a git repo)"
+
+    lines = [
+        f"pris-restart failed for {args.unit}",
+        f"reason: {detail}",
+        f"failed commit: {failed_commit if failed_commit else 'unknown'}",
+        f"rollback commit: {args.previous_commit if args.previous_commit else 'none'}",
+        f"rollback health: {rollback_status}",
+    ]
+    header = _scrub_secrets("\n".join(lines), secret_values)
+    if journal:
+        prefix = f"{header}\n\njournal:\n"
+        room = 4000 - len(prefix)
+        if room > 10:
+            tail = journal if len(journal) <= room else "...\n" + journal[-(room - 4) :]
+            report = prefix + tail
+        else:
+            report = header[:4000]
+    else:
+        report = header[:4000]
+
+    print(report, file=sys.stderr)
+    if bot_token is not None and admin_chat_id is not None:
+        _send_telegram_alert(args.telegram_api_base, bot_token, admin_chat_id, report, secret_values)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

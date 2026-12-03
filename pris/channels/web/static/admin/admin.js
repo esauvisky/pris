@@ -329,6 +329,66 @@ async function renderStatus(seq) {
     textContent: "Refresh",
     onClick: () => navigate(),
   });
+  const restartBtn = data.restart === null
+    ? el("button", {
+        type: "button",
+        className: "btn btn-danger",
+        textContent: "Restart when idle",
+        onClick: () => {
+          if (!confirm("Restart Pris once no turns are running?")) return;
+          runAction(restartBtn, async () => {
+            const res = await api("/api/admin/restart", { method: "POST" });
+            showOk(res.running_turns > 0
+              ? `Restart scheduled; waiting for ${res.running_turns} running turn${res.running_turns === 1 ? "" : "s"}.`
+              : "Restart scheduled.");
+            await renderStatus(seq);
+          });
+        },
+      })
+    : null;
+
+  let restartCard = null;
+  if (data.restart !== null) {
+    const req = data.restart;
+    const cancelBtn = req.status === "pending"
+      ? el("button", {
+          type: "button",
+          className: "btn btn-ghost btn-sm",
+          textContent: "Cancel restart",
+          onClick: () => runAction(cancelBtn, async () => {
+            await api("/api/admin/restart", { method: "DELETE" });
+            showOk("Restart cancelled.");
+            await renderStatus(seq);
+          }),
+        })
+      : null;
+    restartCard = el(
+      "section",
+      { className: "card" },
+      el(
+        "div",
+        { className: "card-head" },
+        el("div", { className: "badge-row" }, el("h2", { textContent: "Restart" }), stateBadge(req.status)),
+        cancelBtn,
+      ),
+      el(
+        "div",
+        { className: "card-body", style: "display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center" },
+        el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Requested by:" }), el("strong", { textContent: req.requested_by })),
+        el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Requested:" }), timeEl(req.requested_at)),
+        el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Continuation:" }), req.has_continuation ? badge("attached", "accent") : badge("none", "muted")),
+        req.conversation_id !== null
+          ? el(
+              "div",
+              { className: "badge-row" },
+              el("span", { className: "muted", textContent: "Conversation:" }),
+              req.source !== null ? badge(req.source, "muted") : null,
+              el("a", { href: `#history/${encodeURIComponent(req.conversation_id)}`, className: "mono", textContent: req.conversation_id.slice(0, 12) }),
+            )
+          : null,
+      ),
+    );
+  }
 
   // Channels table
   const channelRows = Object.entries(data.channels).map(([name, ch]) =>
@@ -526,19 +586,24 @@ async function renderStatus(seq) {
     errContent,
   );
 
+  const pageSub = el(
+    "div",
+    { className: "page-sub" },
+    `Process started ${fmtTime(data.started_at)} (${fmtRelative(data.started_at)})`,
+    data.running_commit !== null ? " · commit " : null,
+    data.running_commit !== null
+      ? el("span", { className: "mono", title: data.running_commit, textContent: data.running_commit.slice(0, 7) })
+      : null,
+  );
+
   view.replaceChildren(
     el(
       "div",
       { className: "page-head" },
-      el(
-        "div",
-        null,
-        el("h1", { textContent: "Status" }),
-        el("div", { className: "page-sub", textContent: `Process started ${fmtTime(data.started_at)} (${fmtRelative(data.started_at)})` }),
-      ),
-      el("div", { className: "head-actions" }, refreshBtn),
+      el("div", null, el("h1", { textContent: "Status" }), pageSub),
+      el("div", { className: "head-actions" }, restartBtn, refreshBtn),
     ),
-    el("div", { className: "stack" }, turnsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), errorsCard),
+    el("div", { className: "stack" }, restartCard, turnsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), errorsCard),
   );
 }
 
@@ -2205,6 +2270,29 @@ async function renderConfig(seq) {
 
   const cronEnabled = el("input", { type: "checkbox", checked: cfg.cron.enabled });
 
+  const reflOn = cfg.reflection.enabled;
+  const reflEnabled = el("input", { type: "checkbox", checked: reflOn });
+  const reflAt = el("input", {
+    type: "time",
+    className: "mono",
+    value: cfg.reflection.at !== null ? cfg.reflection.at : "04:30",
+    required: reflOn,
+    disabled: !reflOn,
+  });
+  reflEnabled.addEventListener("change", () => {
+    reflAt.disabled = !reflEnabled.checked;
+    reflAt.required = reflEnabled.checked;
+  });
+  const reflRunBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    textContent: "Run reflection now",
+    onClick: () => runAction(reflRunBtn, async () => {
+      await api("/api/admin/reflection/run", { method: "POST" });
+      showOk("Reflection started.");
+    }),
+  });
+
   const voiceOn = cfg.voice.enabled;
   const voiceEnabled = el("input", { type: "checkbox", checked: voiceOn });
   const vHost = el("input", { type: "text", value: voiceOn ? cfg.voice.host : "127.0.0.1" });
@@ -2316,6 +2404,7 @@ async function renderConfig(seq) {
               },
               telegram: telegramPatch,
               cron: { enabled: cronEnabled.checked },
+              reflection: { enabled: reflEnabled.checked, at: reflAt.value.trim() },
               voice: voicePatch,
             },
           });
@@ -2355,6 +2444,22 @@ async function renderConfig(seq) {
         { className: "subsection" },
         el("h3", { className: "subsection-title", textContent: "Cron" }),
         el("label", { className: "check-field" }, cronEnabled, el("span", { textContent: "Enable cron scheduler (requires Telegram)" })),
+      ),
+      el(
+        "div",
+        { className: "subsection" },
+        el("h3", { className: "subsection-title", textContent: "Nightly reflection" }),
+        el(
+          "div",
+          { className: "head-actions", style: "justify-content:space-between" },
+          el("label", { className: "check-field" }, reflEnabled, el("span", { textContent: "Enable nightly reflection" })),
+          reflRunBtn,
+        ),
+        el(
+          "div",
+          { className: "form-grid", style: "margin-top:10px" },
+          el("div", { className: "field" }, el("label", { textContent: "Run time (24h, server timezone)" }), reflAt),
+        ),
       ),
       el(
         "div",
