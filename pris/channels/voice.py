@@ -16,7 +16,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pris.channels.telegram.format import send_brain_notice
 from pris.core import db, speculation, status
 from pris.core.config import Config, VoiceConfig, load_config
-from pris.core.runtime import Started, TurnOutput, collect_turn_output, is_running, start_or_steer, stop_turn
+from pris.core.runtime import (
+    Started,
+    TurnOutput,
+    collect_turn_output,
+    is_running,
+    start_or_steer,
+    stop_turn,
+    subscribe_deltas,
+)
 
 log = logging.getLogger("pris.voice")
 
@@ -230,11 +238,79 @@ async def voice_completions(request: Request, authorization: str | None = Header
             effort=None,
             title=" ".join(prompt.split())[:120],
         )
+        # Subscribed before anything awaits, so no text delta of the new turn is missed.
+        deltas = subscribe_deltas(conv_id) if stream_mode else None
         # A merge into a conversation that is not the session pointer's keeps the pointer.
         if not busy and not (mergeable and conv_id != active_id):
             db.set_chat_state("voice", active_conversation_id=conv_id)
 
     collecting = asyncio.create_task(_collect_and_notify(cfg, started))
+    cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    created = int(time.time())
+
+    def frame(delta: dict, finish: str | None = None) -> str:
+        chunk = {
+            "id": cid,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": req_model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }
+        return f"data: {json.dumps(chunk)}\n\n"
+
+    if stream_mode:
+        # The reply is spoken while it is generated: the voice client splits the streamed text into sentences and
+        # starts the speech on the first one. A turn that outlasts wait_seconds is handed to the late announce.
+        async def sse():
+            yield frame({"role": "assistant", "content": ""})
+            streamed = False
+            handed_off = False
+            deadline = time.monotonic() + voice_cfg.wait_seconds
+            while True:
+                try:
+                    if voice_cfg.announce is None:
+                        item = await deltas.get()
+                    else:
+                        item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
+                except TimeoutError:
+                    handed_off = True
+                    break
+                if item is None:
+                    break
+                # A newer request took over this one: its stopped turn has nothing to say.
+                if slot.superseded:
+                    continue
+                if item["new_block"]:
+                    # A separator between two text blocks of one turn (a heads-up, then the answer).
+                    if streamed:
+                        yield frame({"content": " "})
+                    continue
+                text = _MD_STRIP.sub("", item["text"])
+                if text:
+                    streamed = True
+                    yield frame({"content": text})
+            if handed_off:
+                if not slot.superseded:
+                    late = asyncio.create_task(_announce_when_done(collecting, voice_cfg))
+                    _late_answers.add(late)
+                    late.add_done_callback(_late_answers.discard)
+                    late.add_done_callback(_log_late_failure)
+                    slot.acked = True
+                    # A heads-up that was already spoken needs no second one.
+                    if not streamed:
+                        yield frame({"content": voice_cfg.ack})
+            else:
+                out = await collecting
+                reply = _spoken(out)
+                # Nothing was streamed (a steered message, or a failure): speak the final text.
+                if not slot.superseded and reply and (not streamed or out.error is not None):
+                    yield frame({"content": (" " if streamed else "") + reply})
+            slot.answered_at = time.time()
+            yield frame({}, "stop")
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
     # announce is optional by design: when omitted, wait for completion instead of returning ack early.
     if voice_cfg.announce is None:
         reply = _spoken(await collecting)
@@ -256,31 +332,6 @@ async def voice_completions(request: Request, authorization: str | None = Header
     if slot.superseded:
         reply = ""
     slot.answered_at = time.time()
-
-    cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-    created = int(time.time())
-
-    if stream_mode:
-        async def sse():
-            chunk = {
-                "id": cid,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": req_model,
-                "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}, "finish_reason": None}],
-            }
-            yield f"data: {json.dumps(chunk)}\n\n"
-            done_chunk = {
-                "id": cid,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": req_model,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-            }
-            yield f"data: {json.dumps(done_chunk)}\n\n"
-            yield "data: [DONE]\n\n"
-
-        return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
     return JSONResponse({
         "id": cid,

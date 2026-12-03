@@ -26,6 +26,8 @@ class Run:
         self.stop_requested: bool = False
         self.cancel_sent: bool = False
         self.active_tasks: dict[str, dict] = {}
+        # Live text deltas for a consumer that speaks the reply while it is generated. Never stored.
+        self.delta_queues: list[asyncio.Queue] = []
 
     def notify(self) -> None:
         self.changed.set()
@@ -71,6 +73,14 @@ def is_running(conversation_id: str) -> bool:
     """A turn is running until its last result is stored or it fails. The CLI is still closing for a moment after that."""
     run = RUNS.get(conversation_id)
     return run is not None and not run.turn.finished and run.turn.failed is None
+
+
+def subscribe_deltas(conversation_id: str) -> asyncio.Queue:
+    """Queue of the running turn's {"type": "delta"} events; None marks the end of the turn. Call it right after
+    start_or_steer, before awaiting anything else, so no delta is missed."""
+    queue: asyncio.Queue = asyncio.Queue()
+    RUNS[conversation_id].delta_queues.append(queue)
+    return queue
 
 
 def notify_conversation(conversation_id: str) -> None:
@@ -299,6 +309,10 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
         brain.commit_external(BRAIN_DIR)
         async with contextlib.aclosing(run.turn.events()) as events:
             async for event in events:
+                if event["type"] == "delta":
+                    for queue in run.delta_queues:
+                        queue.put_nowait(event)
+                    continue
                 _update_active_tasks(run.active_tasks, event)
                 db.append_event(conversation_id, event)
                 etype = event["type"]
@@ -391,6 +405,8 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
             active_ask_user.clear()
         finally:
             run.active_tasks.clear()
+            for queue in run.delta_queues:
+                queue.put_nowait(None)
             db.cancel_pending_questions_for_conversation(conversation_id)
             # Followers run only after this task ends, so they see the entry gone either way. Notifying first
             # wakes them even when the delete raises, which it does if two runs were registered under one id.

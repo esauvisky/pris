@@ -18,6 +18,7 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     HookMatcher,
     ResultMessage,
+    StreamEvent,
     SystemMessage,
     TaskNotificationMessage,
     TaskProgressMessage,
@@ -284,6 +285,8 @@ def _options(
         env=cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")},
         agents=agents,
         hooks=hooks,
+        # Voice speaks the reply while it is generated, so it needs the raw text deltas.
+        include_partial_messages=channel == "voice",
         resume=opt_resume,
         resume_session_at=opt_resume_at,
         fork_session=opt_fork,
@@ -418,6 +421,16 @@ def _browser_events(message) -> list[dict]:
             "last_tool": None,
             "summary": message.summary,
         }]
+    if isinstance(message, StreamEvent):
+        # Only produced when include_partial_messages is on (voice). Text deltas of the main agent only.
+        if message.parent_tool_use_id is not None:
+            return []
+        ev = message.event
+        if ev["type"] == "content_block_start" and ev["content_block"]["type"] == "text":
+            return [{"type": "delta", "text": "", "new_block": True}]
+        if ev["type"] == "content_block_delta" and ev["delta"]["type"] == "text_delta":
+            return [{"type": "delta", "text": ev["delta"]["text"], "new_block": False}]
+        return []
     if isinstance(message, SystemMessage):
         return []
     return [{"type": "other", "agent": None, "kind": type(message).__name__}]
