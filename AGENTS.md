@@ -11,10 +11,11 @@ src/
 ├── prompts/                # shipped terse English default prompts
 ├── templates/              # starter persona files for `pris init`
 └── pris/
-    ├── __main__.py         # supervisor and CLI: python -m pris, init <root>
+    ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, passwd <user>
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
+    ├── passwd.py           # set an admin password (`python -m pris passwd <user>`)
     ├── core/               # config, db, agent, runtime, commands, speech, brain
-    ├── channels/           # web/, telegram/, voice.py, cron.py
+    ├── channels/           # web/ (app.py, auth.py, static/), telegram/, voice.py, cron.py
     └── tools/              # built-in MCP server & tool modules
 ```
 
@@ -59,6 +60,13 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (admin DM for voice and cron).
 - `/undo` reverts the turn's brain commits, deletes its events, and rewinds the CLI session (`resume_session_at` + `fork_session`); `/retry` undoes and resends with current model/effort.
 
+## Users & Access
+
+- `config.json["users"]` defines users: `role` (`admin` or `user`), optional `telegram_id`, admin-only `password_hash`, and `full_access`.
+- `web.username` must name a configured user; the open LAN chat speaks as that user.
+- `/admin` and `/api/admin/*` require a signed HttpOnly cookie (`web.session_secret`) obtained via `/admin/login`; set the first password with `python -m pris passwd <user>`. Failed logins are throttled per IP.
+- `full_access: false` restricts a turn to `WebSearch`, `WebFetch`, `Skill`, external `mcp_servers` marked `"restricted": true`, and `session_search` scoped to that user's conversations.
+
 ## Terse English Defaults
 
 All code strings, command replies, progress indicators, Web UI copy, and shipped `prompts/*.md` files must be terse, clear English. No verbose prose, no i18n framework, and no hardcoded non-English strings in this repo.
@@ -83,4 +91,4 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 
 - **Root ownership**: `pris.service` and `pris-browser.service` run as `root` with `PRIS_ROOT=/root/pris` and `UMask=0077`.
 - **Safe restarts**: before restarting `pris.service`, confirm no `claude` CLI turn is active: `ps -eo args | grep -c "[_]bundled/claude"` must print 0 (`pgrep -f` also counts the shell that runs it).
-- **Web auth**: the web app has no built-in authentication; a reverse proxy handles external auth while the LAN is trusted.
+- **Web auth**: the chat stays open on the LAN (a reverse proxy handles external auth); `/admin` and `/api/admin/*` require an admin session cookie.

@@ -20,7 +20,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
-    User,
+    User as TgUser,
 )
 
 from pris.channels.telegram.format import (
@@ -43,7 +43,7 @@ from pris.core.commands import (
     execute_command,
     parse_command,
 )
-from pris.core.config import Config, load_config, load_prompt
+from pris.core.config import Config, User, load_config, load_prompt
 from pris.core.runtime import Started, collect_turn_output, ensure_conv_dirs, is_running, start_or_steer
 from pris.core.speech import transcribe_groq
 
@@ -64,14 +64,12 @@ def _chat_key(msg: Message) -> str:
     return f"{msg.chat.id}:{tid}" if tid else str(msg.chat.id)
 
 
-def _allowed_user(cfg: Config, user: User | None) -> str | None:
-    """The name of the allow-listed user; None for anybody else."""
+def _allowed_user(cfg: Config, user: TgUser | None) -> User | None:
+    """The configured user matching this Telegram sender; None for anybody else."""
     # The Bot API leaves the sender out of messages sent on behalf of a channel.
     if user is None:
         return None
-    if cfg.telegram is None:
-        raise RuntimeError("telegram is not configured")
-    return cfg.telegram.allowed_users.get(str(user.id))
+    return cfg.user_by_telegram_id(user.id)
 
 
 def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
@@ -206,8 +204,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     @dp.message(F.text.regexp(COMMAND_RE))
     async def handle_command(msg: Message) -> None:
         cur_cfg = load_config()
-        user_name = _allowed_user(cur_cfg, msg.from_user)
-        if user_name is None:
+        user = _allowed_user(cur_cfg, msg.from_user)
+        if user is None:
             return
         cmd, args = parse_command(msg.text)
         ck = _chat_key(msg)
@@ -229,7 +227,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         cur_cfg,
                         res.retry.conversation_id,
                         source="telegram",
-                        user_name=user_name,
+                        user_name=user.name,
+                        full_access=user.full_access,
                         prompt=res.retry.prompt,
                         images=res.retry.images,
                         user_event=res.retry.user_event,
@@ -298,8 +297,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     @dp.message(F.text | F.caption | F.photo | F.voice | F.audio | F.document)
     async def handle_message(msg: Message) -> None:
         cur_cfg = load_config()
-        user_name = _allowed_user(cur_cfg, msg.from_user)
-        if user_name is None:
+        user = _allowed_user(cur_cfg, msg.from_user)
+        if user is None:
             return
 
         ck = _chat_key(msg)
@@ -418,13 +417,14 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             # A group has several speakers, and a message steered into a running turn does not change
             # the speaker named in that turn's system prompt.
             if msg.chat.type != "private":
-                prompt = load_prompt("telegram-sender", user_name=user_name, text=prompt)
+                prompt = load_prompt("telegram-sender", user_name=user.name, text=prompt)
 
             started = await start_or_steer(
                 cur_cfg,
                 conversation_id,
                 source="telegram",
-                user_name=user_name,
+                user_name=user.name,
+                full_access=user.full_access,
                 prompt=prompt,
                 images=images,
                 user_event={"type": "user", "text": text, "images": image_names, "files": event_files, "at": time.time()},

@@ -25,7 +25,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
     try:
         chat_id, topic_id = cfg.resolve_telegram_target(job["deliver_chat_id"])
     except ValueError:
-        # The target left telegram.allowed_users after the job was created: the job does not run and the home channel is told.
+        # The target left users after the job was created: the job does not run and the home channel is told.
         log.error(
             "Cron job %s (%s) skipped: delivery target %s not allowed",
             job["id"],
@@ -52,6 +52,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             str(uuid.uuid4()),
             source="cron",
             user_name="cron",
+            # Cron jobs run with full access.
+            full_access=True,
             prompt=load_prompt("cron", name=job["name"], prompt=job["prompt"], silence_token=SILENCE_TOKEN),
             images=[],
             user_event={

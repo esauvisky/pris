@@ -11,7 +11,7 @@ from pris.core.config import Config, load_config, load_prompt
 def register(mcp: MCPServer, cfg: Config) -> None:
     if cfg.telegram is None:
         raise RuntimeError("telegram is not configured")
-    names = ", ".join(cfg.telegram.allowed_users.values())
+    names = ", ".join(u.name for u in cfg.users.values() if u.telegram_id is not None)
 
     @mcp.tool(description=load_prompt("tool-send_telegram", names=names))
     async def send_telegram(target: str, text: str = "", file_path: str | None = None) -> str:

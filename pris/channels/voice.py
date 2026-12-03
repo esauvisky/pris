@@ -146,6 +146,8 @@ async def voice_completions(request: Request, authorization: str | None = Header
             conv_id,
             source="voice",
             user_name="voice",
+            # Voice is a system channel authenticated by API key and runs with full access.
+            full_access=True,
             prompt=f"{load_prompt('voice')} {user_text}",
             images=[],
             user_event={"type": "user", "text": user_text, "images": [], "files": [], "at": time.time()},

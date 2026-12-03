@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import os
 import signal
 import sys
 from pathlib import Path
@@ -186,6 +187,17 @@ if __name__ == "__main__":
         except FileExistsError as e:
             print(f"error: {e}", file=sys.stderr)
             sys.exit(1)
+    elif len(argv) == 2 and argv[0] == "passwd":
+        if "PRIS_ROOT" not in os.environ:
+            print("error: PRIS_ROOT is not set", file=sys.stderr)
+            sys.exit(1)
+        from pris.passwd import set_password
+
+        try:
+            set_password(argv[1])
+        except (KeyError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
     else:
-        print("usage: python -m pris [init <root>]", file=sys.stderr)
+        print("usage: python -m pris [init <root> | passwd <user>]", file=sys.stderr)
         sys.exit(2)

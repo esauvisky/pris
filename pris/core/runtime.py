@@ -114,6 +114,7 @@ async def start_or_steer(
     *,
     source: str,
     user_name: str,
+    full_access: bool,
     prompt: str,
     images: list[dict],
     user_event: dict,
@@ -140,10 +141,17 @@ async def start_or_steer(
     else:
         db.touch_conversation(conversation_id, profile.model)
 
-    # A finished or failing turn keeps its entry while the CLI closes. RUNS is read again after each wait,
-    # and nothing below awaits before the new run is registered, so of two messages waiting here the second
+    # A finished or failing turn keeps its entry while the CLI closes. Never steer across access levels
+    # or between different restricted users: a steered message shares the running CLI process, its tool
+    # set, and its pris MCP server's PRIS_USER. RUNS is read again after each wait, and nothing below
+    # awaits before the new run is registered, so of two compatible messages waiting here the second
     # steers the turn the first one started.
-    while (run := RUNS.get(conversation_id)) is not None and (run.turn.finished or run.turn.failed is not None):
+    while (run := RUNS.get(conversation_id)) is not None and (
+        run.turn.finished
+        or run.turn.failed is not None
+        or run.turn.full_access != full_access
+        or (not full_access and run.turn.user_name != user_name)
+    ):
         await asyncio.wait({run.task})
 
     conv_dir = ensure_conv_dirs(conversation_id)
@@ -165,6 +173,7 @@ async def start_or_steer(
         session_id=conv["session_id"],
         resume_at=conv["resume_at"],
         user_name=user_name,
+        full_access=full_access,
         channel=source,
         profile=profile,
         prompt=prompt,

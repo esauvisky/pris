@@ -209,21 +209,24 @@ def delete_events_from(conversation_id: str, from_seq: int) -> None:
         raise
 
 
-def search_sessions(query: str, limit: int = 15) -> list[dict]:
+def search_sessions(query: str, limit: int = 15, user_id: str | None = None) -> list[dict]:
     # Raw text is not valid FTS5 syntax ("wi-fi" parses as column "fi"), so each word is matched as a quoted phrase.
     match = "text : (" + " ".join('"' + t.replace('"', '""') + '"' for t in query.split()) + ")"
+    # user_id is None for full-access turns (all conversations) and set for restricted turns (caller's own only).
+    user_filter = "" if user_id is None else "AND c.user_id = ?"
+    params = (match, limit) if user_id is None else (match, user_id, limit)
     rows = _conn.execute(
-        """
+        f"""
         SELECT events_fts.conversation_id, c.source, c.user_id, c.title, events_fts.role,
                snippet(events_fts, 2, '[', ']', '...', 32) AS snippet,
                events_fts.ts
         FROM events_fts
         JOIN conversations c ON c.id = events_fts.conversation_id
-        WHERE events_fts MATCH ?
+        WHERE events_fts MATCH ? {user_filter}
         ORDER BY events_fts.ts DESC
         LIMIT ?
         """,
-        (match, limit),
+        params,
     ).fetchall()
     return [dict(r) for r in rows]
 

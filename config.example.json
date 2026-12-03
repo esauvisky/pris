@@ -34,18 +34,23 @@
     "at_hour": 12,
     "idle_minutes": 360
   },
+  "users": {
+    "alice": {
+      "role": "admin",
+      "telegram_id": "123456",
+      "full_access": true
+    }
+  },
   "web": {
     "host": "0.0.0.0",
     "port": 9119,
     "username": "alice",
+    "session_secret": null,
     "title": "Pris",
     "examples": []
   },
   "telegram": {
     "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",
-    "allowed_users": {
-      "123456": "alice"
-    },
     "home_channel": "123456"
   },
   "voice": {
@@ -78,7 +83,8 @@
   "mcp_servers": {
     "example-stdio": {
       "command": "/root/pris/.venv/bin/python",
-      "args": ["/root/pris/brain/scripts/example_mcp.py"]
+      "args": ["/root/pris/brain/scripts/example_mcp.py"],
+      "restricted": false
     }
   }
 }

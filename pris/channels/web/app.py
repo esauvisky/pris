@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from pris.channels.web.auth import install_admin_auth
 from pris.core import db
 from pris.core.commands import KNOWN_COMMANDS, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
@@ -60,6 +61,7 @@ def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
 
 # Uploads arrive base64-encoded inside the JSON body of /api/chat, which is buffered whole in memory.
 web_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, max_body_size=64 * 1024 * 1024)
+install_admin_auth(web_app)
 web_app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 
 
@@ -158,6 +160,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
     cfg = load_config()
     if cfg.web is None:
         raise RuntimeError("web is not configured")
+    user = cfg.users[cfg.web.username]
     if body.conversation_id is not None and db.get_conversation(body.conversation_id) is None:
         raise HTTPException(404, "conversation not found")
 
@@ -183,7 +186,8 @@ async def chat(body: ChatIn) -> StreamingResponse:
                     cfg,
                     retry.conversation_id,
                     source="web",
-                    user_name=cfg.web.username,
+                    user_name=user.name,
+                    full_access=user.full_access,
                     prompt=retry.prompt,
                     images=retry.images,
                     user_event=retry.user_event,
@@ -263,7 +267,8 @@ async def chat(body: ChatIn) -> StreamingResponse:
         cfg,
         conversation_id,
         source="web",
-        user_name=cfg.web.username,
+        user_name=user.name,
+        full_access=user.full_access,
         prompt=prompt,
         images=[image.model_dump() for image in body.images],
         user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},

@@ -1,6 +1,9 @@
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,6 +27,12 @@ EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 AGENT_NAMES: tuple[str, ...] = ("chat", "voice", "cron")
 # Which agent profile a channel's turns use. Keys are the `source` values passed to start_or_steer.
 CHANNEL_AGENT: dict[str, str] = {"web": "chat", "telegram": "chat", "voice": "voice", "cron": "cron"}
+USER_ROLES: tuple[str, ...] = ("admin", "user")
+SCRYPT_N = 16384
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_DKLEN = 32
+SCRYPT_MAXMEM = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -52,10 +61,20 @@ class SessionResetConfig:
 
 
 @dataclass(frozen=True)
+class User:
+    name: str
+    role: str                  # one of USER_ROLES ("admin", "user")
+    telegram_id: str | None    # positive integer string, or None when user has no Telegram account
+    password_hash: str | None  # "scrypt$..." hash; allowed only when role == "admin"
+    full_access: bool          # True = full agent; False = restricted tool set + own session_search
+
+
+@dataclass(frozen=True)
 class WebConfig:
     host: str
     port: int
     username: str
+    session_secret: str | None
     title: str
     examples: tuple[str, ...]
 
@@ -63,23 +82,7 @@ class WebConfig:
 @dataclass(frozen=True)
 class TelegramConfig:
     bot_token: str
-    allowed_users: dict[str, str]
     home_channel: str
-
-    def resolve_target(self, target: str) -> tuple[int, int | None]:
-        """(chat_id, topic_id) for '<chat_id>', '<chat_id>:<topic_id>' or an allowed user's name.
-        Only chats in telegram.allowed_users and the chat of telegram.home_channel can be targeted."""
-        target = target.strip()
-        numeric = re.fullmatch(r"(-?\d+)(?::(\d+))?", target)
-        if numeric is None:
-            ids = [uid for uid, name in self.allowed_users.items() if name.casefold() == target.casefold()]
-            if len(ids) != 1:
-                raise ValueError(f"Telegram target {target!r} matches {len(ids)} names in telegram.allowed_users")
-            return int(ids[0]), None
-        chat_id, topic_id = numeric.groups()
-        if chat_id not in self.allowed_users and chat_id != self.home_channel.partition(":")[0]:
-            raise ValueError(f"Telegram chat {chat_id} is neither in telegram.allowed_users nor telegram.home_channel")
-        return int(chat_id), None if topic_id is None else int(topic_id)
 
 
 @dataclass(frozen=True)
@@ -110,7 +113,7 @@ class SpeechConfig:
 
 
 _KNOWN_SECTIONS = frozenset(
-    {"timezone", "llm", "agents", "session_reset", "web", "telegram", "voice", "cron", "speech", "mcp_servers"}
+    {"timezone", "llm", "agents", "session_reset", "users", "web", "telegram", "voice", "cron", "speech", "mcp_servers"}
 )
 _SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
 
@@ -169,6 +172,7 @@ class Config:
     llm: LLMConfig
     agents: dict[str, AgentProfile]
     session_reset: SessionResetConfig
+    users: dict[str, User]
     web: WebConfig | None
     telegram: TelegramConfig | None
     voice: VoiceConfig | None
@@ -176,19 +180,47 @@ class Config:
     speech: SpeechConfig | None
     mcp_servers: dict[str, dict]
 
+    def user_by_name(self, name: str) -> User | None:
+        """Exact lookup by user name."""
+        return self.users.get(name)
+
+    def user_by_telegram_id(self, telegram_id: str | int) -> User | None:
+        """Lookup by Telegram numeric user id (int or str)."""
+        tid = str(telegram_id)
+        for user in self.users.values():
+            if user.telegram_id == tid:
+                return user
+        return None
+
     def resolve_telegram_target(self, target: str) -> tuple[int, int | None]:
+        """(chat_id, topic_id) for '<chat_id>', '<chat_id>:<topic_id>', or a user's name.
+        Only users with a telegram_id and the chat of telegram.home_channel can be targeted."""
         if self.telegram is None:
             raise RuntimeError("telegram is not configured")
-        return self.telegram.resolve_target(target)
+        target = target.strip()
+        numeric = re.fullmatch(r"(-?\d+)(?::(\d+))?", target)
+        if numeric is None:
+            matches = [
+                u for u in self.users.values() if u.telegram_id is not None and u.name.casefold() == target.casefold()
+            ]
+            if len(matches) != 1:
+                raise ValueError(f"Telegram target {target!r} matches {len(matches)} users with a telegram_id")
+            return int(matches[0].telegram_id), None
+        chat_id, topic_id = numeric.groups()
+        allowed_chats = {u.telegram_id for u in self.users.values() if u.telegram_id is not None}
+        allowed_chats.add(self.telegram.home_channel.partition(":")[0])
+        if chat_id not in allowed_chats:
+            raise ValueError(f"Telegram chat {chat_id} is neither a configured user nor telegram.home_channel")
+        return int(chat_id), None if topic_id is None else int(topic_id)
 
     def admin_telegram_id(self) -> int:
-        """Telegram user id of the admin. Until piece 3 adds users, resolved from web.username."""
+        """Telegram user id of the first admin user with a telegram_id."""
         if self.telegram is None:
             raise RuntimeError("telegram is not configured")
-        if self.web is None:
-            raise RuntimeError("web is not configured")
-        chat_id, _ = self.telegram.resolve_target(self.web.username)
-        return chat_id
+        admins = [u for u in self.users.values() if u.role == "admin" and u.telegram_id is not None]
+        if not admins:
+            raise RuntimeError("no admin user with a telegram_id is configured")
+        return int(admins[0].telegram_id)
 
     def child_env(self) -> dict[str, str]:
         env = load_env_file(ENV_PATH)
@@ -213,6 +245,11 @@ class Config:
     def secret_values(self) -> tuple[str, ...]:
         """Known secret strings (>=8 chars) from config.json and .env to scrub from visible output."""
         candidates: list[str] = [self.llm.api_key]
+        if self.web is not None and self.web.session_secret is not None:
+            candidates.append(self.web.session_secret)
+        for user in self.users.values():
+            if user.password_hash is not None:
+                candidates.append(user.password_hash)
         if self.telegram is not None:
             candidates.append(self.telegram.bot_token)
         if self.voice is not None:
@@ -275,11 +312,62 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
     return agents
 
 
+def _parse_users(raw_users) -> dict[str, User]:
+    if not isinstance(raw_users, dict) or not raw_users:
+        raise ValueError("users must be a non-empty object")
+    users: dict[str, User] = {}
+    seen_names: set[str] = set()
+    seen_tg_ids: set[str] = set()
+    for name, raw_u in raw_users.items():
+        if not isinstance(name, str) or not name or name.strip() != name:
+            raise ValueError(f"invalid user name: {name!r}")
+        folded = name.casefold()
+        if folded in seen_names:
+            raise ValueError(f"duplicate user name: {name!r}")
+        seen_names.add(folded)
+        if not isinstance(raw_u, dict):
+            raise ValueError(f"users.{name} must be an object")
+        role = raw_u["role"]
+        if not isinstance(role, str) or role not in USER_ROLES:
+            raise ValueError(f"users.{name}.role must be one of {', '.join(USER_ROLES)}, found {role!r}")
+        full_access = raw_u["full_access"]
+        if not isinstance(full_access, bool):
+            raise ValueError(f"users.{name}.full_access must be a bool, found {full_access!r}")
+        # telegram_id is optional by design: a user may have no Telegram account.
+        telegram_id = raw_u["telegram_id"] if "telegram_id" in raw_u else None
+        if telegram_id is not None:
+            if not isinstance(telegram_id, str) or re.fullmatch(r"[0-9]+", telegram_id) is None:
+                raise ValueError(f"users.{name}.telegram_id must be a numeric string, found {telegram_id!r}")
+            if telegram_id in seen_tg_ids:
+                raise ValueError(f"duplicate users.*.telegram_id: {telegram_id!r}")
+            seen_tg_ids.add(telegram_id)
+        # password_hash is optional by design on admin users (unset until `pris passwd`).
+        password_hash = raw_u["password_hash"] if "password_hash" in raw_u else None
+        if password_hash is not None:
+            if role != "admin":
+                raise ValueError(f"users.{name}.password_hash is only allowed on admin users")
+            if not isinstance(password_hash, str) or not password_hash.startswith("scrypt$"):
+                raise ValueError(f"users.{name}.password_hash must be a non-empty string starting with 'scrypt$'")
+        users[name] = User(
+            name=name,
+            role=role,
+            telegram_id=telegram_id,
+            password_hash=password_hash,
+            full_access=full_access,
+        )
+    return users
+
+
 def _parse_web(raw_web: dict) -> WebConfig:
+    # session_secret is optional by design (None until `pris init` or `pris passwd` generates it).
+    session_secret = raw_web["session_secret"] if "session_secret" in raw_web else None
+    if session_secret is not None and (not isinstance(session_secret, str) or len(session_secret) < 32):
+        raise ValueError("web.session_secret must be a string of at least 32 characters")
     return WebConfig(
         host=raw_web["host"],
         port=int(raw_web["port"]),
         username=raw_web["username"],
+        session_secret=session_secret,
         # title and examples are optional UI customization fields.
         title=raw_web["title"] if "title" in raw_web else "Pris",
         examples=tuple(raw_web["examples"]) if "examples" in raw_web else (),
@@ -289,7 +377,6 @@ def _parse_web(raw_web: dict) -> WebConfig:
 def _parse_telegram(raw_tg: dict) -> TelegramConfig:
     return TelegramConfig(
         bot_token=raw_tg["bot_token"],
-        allowed_users={str(k): str(v) for k, v in raw_tg["allowed_users"].items()},
         home_channel=str(raw_tg["home_channel"]),
     )
 
@@ -350,6 +437,7 @@ def load_config() -> Config:
         if raw_reset is None
         else SessionResetConfig(at_hour=int(raw_reset["at_hour"]), idle_minutes=int(raw_reset["idle_minutes"]))
     )
+    users = _parse_users(raw["users"])
     # Channel and integration sections are optional by design: omitting one disables that channel/tool.
     raw_web = raw["web"] if "web" in raw else None
     raw_tg = raw["telegram"] if "telegram" in raw else None
@@ -358,19 +446,105 @@ def load_config() -> Config:
     raw_speech = raw["speech"] if "speech" in raw else None
     raw_mcp = raw["mcp_servers"] if "mcp_servers" in raw else None
 
+    web = None if raw_web is None else _parse_web(raw_web)
+    if web is not None and web.username not in users:
+        raise ValueError(f"web.username {web.username!r} is not in users")
+
+    mcp_servers: dict[str, dict] = {}
+    if raw_mcp is not None:
+        for name, spec in raw_mcp.items():
+            if not isinstance(spec, dict):
+                raise ValueError(f"mcp_servers.{name} must be an object")
+            if "subagent" in spec and not isinstance(spec["subagent"], bool):
+                raise ValueError(f"mcp_servers.{name}.subagent must be a bool, found {spec['subagent']!r}")
+            if "restricted" in spec and not isinstance(spec["restricted"], bool):
+                raise ValueError(f"mcp_servers.{name}.restricted must be a bool, found {spec['restricted']!r}")
+            mcp_servers[str(name)] = dict(spec)
+
     return Config(
         raw=raw,
         timezone=timezone,
         llm=_parse_llm(raw["llm"]),
         agents=_parse_agents(raw["agents"]),
         session_reset=session_reset,
-        web=None if raw_web is None else _parse_web(raw_web),
+        users=users,
+        web=web,
         telegram=None if raw_tg is None else _parse_telegram(raw_tg),
         voice=None if raw_voice is None else _parse_voice(raw_voice),
         cron_enabled=False if raw_cron is None else bool(raw_cron["enabled"]),
         speech=None if raw_speech is None else _parse_speech(raw_speech),
-        mcp_servers={} if raw_mcp is None else {str(k): dict(v) for k, v in raw_mcp.items()},
+        mcp_servers=mcp_servers,
     )
+
+
+def hash_password(password: str) -> str:
+    """Hashes password with stdlib hashlib.scrypt. Raises ValueError on empty password.
+    Format: 'scrypt$<n>$<r>$<p>$<salt_hex>$<dk_hex>' (16-byte random salt, 32-byte key)."""
+    if not password:
+        raise ValueError("password must not be empty")
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=SCRYPT_N,
+        r=SCRYPT_R,
+        p=SCRYPT_P,
+        maxmem=SCRYPT_MAXMEM,
+        dklen=SCRYPT_DKLEN,
+    )
+    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verifies password against a 'scrypt$...' hash using hmac.compare_digest.
+    Raises ValueError on malformed or unsupported hash format."""
+    parts = stored_hash.split("$")
+    if len(parts) != 6 or parts[0] != "scrypt":
+        raise ValueError("unsupported password hash format")
+    n = int(parts[1])
+    r = int(parts[2])
+    p = int(parts[3])
+    if not re.fullmatch(r"[0-9a-fA-F]+", parts[4]) or not re.fullmatch(r"[0-9a-fA-F]+", parts[5]):
+        raise ValueError("malformed password hash")
+    salt = bytes.fromhex(parts[4])
+    expected = bytes.fromhex(parts[5])
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=n,
+        r=r,
+        p=p,
+        maxmem=SCRYPT_MAXMEM,
+        dklen=len(expected),
+    )
+    return hmac.compare_digest(dk, expected)
+
+
+def generate_session_secret() -> str:
+    """Returns a fresh 64-character hex secret (secrets.token_hex(32))."""
+    return secrets.token_hex(32)
+
+
+def save_raw_config(raw: dict) -> None:
+    """Atomically writes raw dict as UTF-8 JSON to CONFIG_PATH with mode 0o600
+    (os.open + os.fchmod + fsync + os.replace via a sibling temp file)."""
+    payload = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+    tmp = CONFIG_PATH.parent / f".{CONFIG_PATH.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, CONFIG_PATH)
+    except BaseException:
+        if fd != -1:
+            os.close(fd)
+        if tmp.exists():
+            tmp.unlink()
+        raise
 
 
 def load_prompt(name: str, /, **values: str) -> str:

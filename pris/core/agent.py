@@ -38,6 +38,7 @@ from pris.core.config import (
 
 TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill", "Agent"]
 SUBAGENT_TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill"]
+RESTRICTED_TOOLS = ["WebSearch", "WebFetch", "Skill"]
 
 SRC_DIR = Path(__file__).resolve().parents[2]
 
@@ -66,6 +67,7 @@ def _options(
     session_id: str,
     resume_at: str | None,
     user_name: str,
+    full_access: bool,
     channel: str,
     profile: AgentProfile,
     conversation: Path,
@@ -118,6 +120,42 @@ def _options(
         return {}
 
     out_dir = conversation / "out"
+    # Everything in the mcp_servers dict and a system prompt given as a string end up on the CLI's command
+    # line, which any local user can read: the prompt goes by file, and the pris server is started through
+    # "env -i" with only the non-secret variables it needs (it reads config.json itself).
+    mcp_servers: dict[str, dict] = {
+        "pris": {
+            "command": "/usr/bin/env",
+            "args": [
+                "-i",
+                f"PRIS_ROOT={PRIS_ROOT}",
+                f"PRIS_OUT_DIR={out_dir}",
+                f"PYTHONPATH={SRC_DIR}",
+                f"TZ={cfg.timezone.key}",
+                f"PRIS_USER={user_name}",
+                f"PRIS_FULL_ACCESS={'1' if full_access else '0'}",
+                sys.executable,
+                "-m",
+                "pris.tools.server",
+            ],
+        },
+    }
+    subagent_mcp_tools: list[str] = ["mcp__pris__*"]
+    for name, spec in cfg.mcp_servers.items():
+        if name == "pris":
+            raise ValueError("mcp_servers cannot override the built-in 'pris' server")
+        # "restricted" is an optional Pris-only bool (default False) allowing a server on full_access=False turns.
+        allow_restricted = spec["restricted"] if "restricted" in spec else False
+        if not full_access and not allow_restricted:
+            continue
+        # "subagent" is an optional Pris-only bool (default True) controlling worker access to this server.
+        include_in_subagent = spec["subagent"] if "subagent" in spec else True
+        mcp_servers[name] = {k: v for k, v in spec.items() if k not in ("subagent", "restricted")}
+        if include_in_subagent:
+            subagent_mcp_tools.append(f"mcp__{name}__*")
+
+    external_names = sorted(name for name in mcp_servers if name != "pris")
+
     parts: list[str] = []
     for fname in ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md"):
         path = BRAIN_DIR / fname
@@ -125,7 +163,7 @@ def _options(
         if fname == "SOUL.md" or path.exists():
             parts.append(path.read_text(encoding="utf-8").strip())
 
-    extra_tools = ", ".join(sorted(cfg.mcp_servers)) if cfg.mcp_servers else "none"
+    extra_tools = ", ".join(external_names) if external_names else "none"
     parts.append(load_prompt(
         "harness",
         root=str(PRIS_ROOT),
@@ -142,9 +180,6 @@ def _options(
         extra_tools=extra_tools,
     ))
     sys_prompt = "\n\n---\n\n".join(parts)
-    # Everything in the mcp_servers dict and a system prompt given as a string end up on the CLI's command
-    # line, which any local user can read: the prompt goes by file, and the pris server is started through
-    # "env -i" with only the non-secret variables it needs (it reads config.json itself).
     prompt_path = conversation / "system_prompt.md"
     fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
@@ -156,32 +191,25 @@ def _options(
         if fd != -1:
             os.close(fd)
 
-    mcp_servers: dict[str, dict] = {
-        "pris": {
-            "command": "/usr/bin/env",
-            "args": [
-                "-i",
-                f"PRIS_ROOT={PRIS_ROOT}",
-                f"PRIS_OUT_DIR={out_dir}",
-                f"PYTHONPATH={SRC_DIR}",
-                f"TZ={cfg.timezone.key}",
-                sys.executable,
-                "-m",
-                "pris.tools.server",
-            ],
-        },
-    }
-    subagent_mcp_tools: list[str] = ["mcp__pris__*"]
-    for name, spec in cfg.mcp_servers.items():
-        if name == "pris":
-            raise ValueError("mcp_servers cannot override the built-in 'pris' server")
-        # "subagent" is an optional Pris-only bool (default True) controlling worker access to this server.
-        include_in_subagent = spec["subagent"] if "subagent" in spec else True
-        mcp_servers[name] = {k: v for k, v in spec.items() if k != "subagent"}
-        if include_in_subagent:
-            subagent_mcp_tools.append(f"mcp__{name}__*")
-
-    allowed_tools = TOOLS + ["mcp__pris__*"] + [f"mcp__{name}__*" for name in cfg.mcp_servers]
+    external_mcp_tools = [f"mcp__{name}__*" for name in external_names]
+    if full_access:
+        tools = TOOLS
+        allowed_tools = TOOLS + ["mcp__pris__*"] + external_mcp_tools
+        disallowed_tools: list[str] = []
+        agents: dict[str, AgentDefinition] | None = {
+            "worker": AgentDefinition(
+                description=load_prompt("worker-description"),
+                prompt=sys_prompt + "\n\n" + load_prompt("worker"),
+                tools=SUBAGENT_TOOLS + subagent_mcp_tools,
+                model=profile.subagent.model,
+                effort=profile.subagent.effort,
+            )
+        }
+    else:
+        tools = RESTRICTED_TOOLS
+        allowed_tools = RESTRICTED_TOOLS + ["mcp__pris__session_search"] + external_mcp_tools
+        disallowed_tools = [t for t in TOOLS if t not in RESTRICTED_TOOLS]
+        agents = None
 
     if resume_at is not None:
         # Rewind after /undo: fork the CLI transcript at the last message of the kept turn.
@@ -207,8 +235,9 @@ def _options(
         model=profile.model,
         effort=profile.effort,
         system_prompt={"type": "file", "path": str(prompt_path)},
-        tools=TOOLS,
+        tools=tools,
         allowed_tools=allowed_tools,
+        disallowed_tools=disallowed_tools,
         mcp_servers=mcp_servers,
         permission_mode="dontAsk",
         cwd=str(WORKSPACE_DIR),
@@ -216,15 +245,7 @@ def _options(
         skills="all",
         strict_mcp_config=True,
         env=cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")},
-        agents={
-            "worker": AgentDefinition(
-                description=load_prompt("worker-description"),
-                prompt=sys_prompt + "\n\n" + load_prompt("worker"),
-                tools=SUBAGENT_TOOLS + subagent_mcp_tools,
-                model=profile.subagent.model,
-                effort=profile.subagent.effort,
-            )
-        },
+        agents=agents,
         hooks={
             "PostToolUse": [HookMatcher(hooks=[post_tool_use])],
             "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_failure])],
@@ -316,6 +337,7 @@ class Turn:
         session_id: str,
         resume_at: str | None,
         user_name: str,
+        full_access: bool,
         channel: str,
         profile: AgentProfile,
         prompt: str,
@@ -327,6 +349,7 @@ class Turn:
         self.session_id = session_id
         self.resume_at = resume_at
         self.user_name = user_name
+        self.full_access = full_access
         self.channel = channel
         self.profile = profile
         self.prompt = prompt
@@ -356,6 +379,7 @@ class Turn:
                 self.session_id,
                 self.resume_at,
                 self.user_name,
+                self.full_access,
                 self.channel,
                 self.profile,
                 self.conversation,
