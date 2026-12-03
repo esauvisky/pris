@@ -8,6 +8,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -32,15 +33,15 @@ TZ = ZoneInfo("America/Sao_Paulo")
 MAX_TG_LEN = 4096
 # Seconds between two writes of a progress message: Telegram rate-limits edits.
 EDIT_INTERVAL = 2.0
-# A thinking or tool line of the progress message: one or two lines on a phone.
-STEP_CHARS = 140
-# One line of narration in the progress message. Even with every character HTML-escaped (five-fold) it
-# fits in one message, so the newest line can always be shown.
-LINE_CHARS = 600
-# Room kept in a progress message for the note that counts the dropped lines.
-DROPPED_NOTE_ROOM = 64
+# Character caps per thought, tool argument, and narration line inside a cycle quote.
+THOUGHT_CHARS = 500
+TOOL_CHARS = 260
+LINE_CHARS = 500
+# Room kept in a progress message for the note that counts omitted older cycles.
+DROPPED_NOTE_ROOM = 96
 
-TOOL_MARK = "›"
+RUNNING_MARK = "⏳"
+OK_MARK = "✓"
 FAILED_MARK = "✗"
 QUOTE_OPEN = "<blockquote expandable>"
 QUOTE_CLOSE = "</blockquote>"
@@ -181,13 +182,43 @@ async def _reply(bot: Bot, msg: Message, text: str) -> None:
 
 # --- Progress message: what the agent is doing, while it does it ---
 
+_TAG_RE = re.compile(r"<[^>]+>")
+
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _one_line(text: str) -> str:
-    return _clip(" ".join(text.split()), STEP_CHARS)
+def _one_line(text: str, limit: int = TOOL_CHARS) -> str:
+    return _clip(" ".join(text.split()), limit)
+
+
+def _rendered_tg_len(markup: str) -> int:
+    """Length Telegram counts against MAX_TG_LEN: visible characters after HTML tag and entity parsing."""
+    return _tg_len(html.unescape(_TAG_RE.sub("", markup)))
+
+
+def _secret_values(cfg: Config) -> tuple[str, ...]:
+    """Known token/key strings from config.json to scrub before displaying tool inputs in chat."""
+    candidates = [
+        cfg.telegram_bot_token,
+        cfg.cpa_api_key,
+        cfg.ha_token,
+        cfg.tralha_api_token,
+        cfg.groq_api_key,
+        cfg.elevenlabs_api_key,
+        cfg.nabu_api_key,
+        cfg.raw["browser"]["vnc_password"],
+        cfg.raw["xai"]["api_key"],
+    ]
+    return tuple(s for s in candidates if len(s) >= 8)
+
+
+def _scrub(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        if secret in text:
+            text = text.replace(secret, "<REDACTED>")
+    return text
 
 
 def _who(ev: dict) -> str:
@@ -195,35 +226,72 @@ def _who(ev: dict) -> str:
     return "" if ev["agent"] is None else "[subagente] "
 
 
-def _window(lines: list[str], budget: int) -> str:
-    """The newest lines that fit in `budget` Telegram characters, under a note that counts the older ones."""
+@dataclass
+class _ToolStep:
+    who: str
+    name: str
+    summary: str
+    mark: str = RUNNING_MARK
+
+
+@dataclass
+class _Cycle:
+    header: str  # HTML-ready header text (italic thought, narration, or steer marker); may be empty
+    tools: list[_ToolStep] = field(default_factory=list)
+
+
+def _render_tool(step: _ToolStep) -> str:
+    prefix = f"{html.escape(step.who, quote=False)}" if step.who else ""
+    name_html = f"<b>{html.escape(step.name, quote=False)}</b>"
+    if not step.summary:
+        return f"{step.mark} {prefix}{name_html}"
+    code_html = f"<code>{html.escape(step.summary, quote=False)}</code>"
+    return f"{step.mark} {prefix}{name_html}\n{code_html}"
+
+
+def _render_cycle(cycle: _Cycle) -> str:
+    body_parts: list[str] = []
+    if cycle.header:
+        body_parts.append(cycle.header)
+    if cycle.tools:
+        body_parts.append("\n".join(_render_tool(t) for t in cycle.tools))
+    body = "\n\n".join(body_parts)
+    return f"{QUOTE_OPEN}{body}{QUOTE_CLOSE}"
+
+
+def _window_cycles(cycles: list[_Cycle], budget: int) -> str:
+    """Renders the newest cycles as stacked expandable blockquotes fitting inside `budget` Telegram chars."""
+    rendered = [_render_cycle(c) for c in cycles]
     room = budget - DROPPED_NOTE_ROOM
     kept: list[str] = []
-    for line in reversed(lines):
-        room -= _tg_len(line) + 1
-        if room < 0:
+    for block in reversed(rendered):
+        cost = _rendered_tg_len(block) + 1
+        if kept and room - cost < 0:
             break
-        kept.append(line)
-    dropped = len(lines) - len(kept)
+        room -= cost
+        kept.append(block)
+    dropped = len(rendered) - len(kept)
     if dropped:
-        kept.append(f"… linhas anteriores omitidas: {dropped}")
+        kept.append(f"<i>… {dropped} ciclos anteriores omitidos</i>")
     return "\n".join(reversed(kept))
 
 
 class Progress:
-    """The one message that shows the steps of a turn while it runs: thinking, tool calls, narration.
+    """The one message that shows the steps of a turn while it runs: each thinking cycle as its own
+    expandable blockquote with its tool calls below inside <code> blocks.
 
-    add() takes every event of the turn and only updates the step list. A writer task copies the list
-    into the Telegram message, at most once per EDIT_INTERVAL. finish() ends the turn's view by turning
-    the message into a collapsed quote. A turn that has no step never creates the message."""
+    add() takes every event of the turn and only updates the cycle list. A writer task renders the list
+    as HTML and edits the Telegram message at most once per EDIT_INTERVAL. finish() flushes the final
+    state. A turn that has no step never creates the message."""
 
-    def __init__(self, bot: Bot, chat_id: int, topic_id: int | None) -> None:
+    def __init__(self, bot: Bot, chat_id: int, topic_id: int | None, cfg: Config) -> None:
         self._bot = bot
         self._chat_id = chat_id
         self._topic_id = topic_id
-        self._steps: list[str] = []
-        self._tool_step: dict[str, int] = {}  # tool_use id -> index in _steps
-        # The newest text of the main agent. It becomes a narration step when anything follows it; the
+        self._secrets = _secret_values(cfg)
+        self._cycles: list[_Cycle] = []
+        self._tool_step: dict[str, _ToolStep] = {}
+        # The newest text of the main agent. It becomes a narration cycle when anything follows it; the
         # text a turn ends with is the answer, which is sent as its own message.
         self._held: str | None = None
         self._seen_user = False
@@ -237,10 +305,14 @@ class Progress:
         """Takes one event of the turn. No I/O happens here."""
         match ev["type"]:
             case "thinking":
-                thought = _one_line(ev["text"])
-                # A thinking block can arrive without text.
-                self._append(f"{_who(ev)}pensando: {thought}" if thought else f"{_who(ev)}pensando…")
+                self._commit_narration()
+                thought = _one_line(_scrub(ev["text"], self._secrets), THOUGHT_CHARS)
+                who = html.escape(_who(ev), quote=False)
+                header = f"<i>{who}{html.escape(thought, quote=False)}</i>" if thought else f"<i>{who}pensando…</i>"
+                self._cycles.append(_Cycle(header=header))
+                self._dirty.set()
             case "tool_use":
+                self._commit_narration()
                 name, tool_input = ev["name"], ev["input"]
                 key = MAIN_ARGUMENT.get(name)
                 if key in tool_input:
@@ -253,40 +325,48 @@ class Progress:
                         for k, v in tool_input.items()
                     )
                 shown = name.removeprefix("mcp__").replace("__", ".")
-                tool_line = f"{shown}: {_one_line(summary)}" if summary else shown
-                self._append(f"{_who(ev)}{TOOL_MARK} {tool_line}")
-                self._tool_step[ev["id"]] = len(self._steps) - 1
+                step = _ToolStep(
+                    who=_who(ev),
+                    name=shown,
+                    summary=_one_line(_scrub(summary, self._secrets), TOOL_CHARS) if summary else "",
+                )
+                if not self._cycles:
+                    self._cycles.append(_Cycle(header=""))
+                self._cycles[-1].tools.append(step)
+                self._tool_step[ev["id"]] = step
+                self._dirty.set()
             # The call of a result can predate this message: a Telegram message steered into a turn
             # that the web chat started is collected from the middle of that turn.
-            case "tool_result" if ev["is_error"] and ev["tool_use_id"] in self._tool_step:
-                i = self._tool_step[ev["tool_use_id"]]
-                self._steps[i] = self._steps[i].replace(TOOL_MARK, FAILED_MARK, 1)
+            case "tool_result" if ev["tool_use_id"] in self._tool_step:
+                step = self._tool_step[ev["tool_use_id"]]
+                step.mark = FAILED_MARK if ev["is_error"] else OK_MARK
                 self._dirty.set()
             case "text" if ev["text"].strip() and ev["agent"] is None:
                 self._commit_narration()
                 self._held = ev["text"]
             case "text" if ev["text"].strip():
-                self._append(f"{_who(ev)}{_one_line(ev['text'])}")
+                self._commit_narration()
+                line = _one_line(_scrub(ev["text"], self._secrets), LINE_CHARS)
+                who = html.escape(_who(ev), quote=False)
+                self._cycles.append(_Cycle(header=f"{who}{html.escape(line, quote=False)}"))
+                self._dirty.set()
             # The first user event is the message this turn answers; a later one was steered into it.
             case "user" if self._seen_user:
-                self._append(f"» nova mensagem: {_one_line(ev['text'])}")
+                self._commit_narration()
+                line = _one_line(ev["text"], LINE_CHARS)
+                self._cycles.append(_Cycle(header=f"<b>» nova mensagem:</b> {html.escape(line, quote=False)}"))
+                self._dirty.set()
             case "user":
                 self._seen_user = True
 
     def _commit_narration(self) -> None:
         if self._held is not None:
-            self._steps.append(self._held)
+            text = _scrub(self._held, self._secrets)
+            lines = [_clip(line.rstrip(), LINE_CHARS) for line in text.splitlines() if line.strip()]
+            if lines:
+                self._cycles.append(_Cycle(header=html.escape("\n".join(lines), quote=False)))
             self._held = None
             self._dirty.set()
-
-    def _append(self, step: str) -> None:
-        self._commit_narration()
-        self._steps.append(step)
-        self._dirty.set()
-
-    def _lines(self) -> list[str]:
-        """The steps as display lines; a narration step has one per line of its text."""
-        return [_clip(line.rstrip(), LINE_CHARS) for step in self._steps for line in step.splitlines() if line.strip()]
 
     async def _write_loop(self) -> None:
         while True:
@@ -294,14 +374,16 @@ class Progress:
             if self._ended.is_set():
                 return
             self._dirty.clear()
-            await self._write(_window(self._lines(), MAX_TG_LEN), parse_mode=None)
+            if not self._cycles:
+                continue
+            await self._write(_window_cycles(self._cycles, MAX_TG_LEN))
             # Nothing more is written for EDIT_INTERVAL, unless the turn ends first.
             try:
                 await asyncio.wait_for(self._ended.wait(), timeout=EDIT_INTERVAL)
             except asyncio.TimeoutError:
                 pass
 
-    async def _write(self, text: str, parse_mode: str | None) -> None:
+    async def _write(self, text: str) -> None:
         """Makes the Telegram message show `text`: creates it on the first write, edits it afterwards."""
         if text == self._shown:
             return
@@ -310,7 +392,7 @@ class Progress:
                 chat_id=self._chat_id,
                 message_thread_id=self._topic_id,
                 text=text,
-                parse_mode=parse_mode,
+                parse_mode="HTML",
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
                 disable_notification=True,
             ))
@@ -320,24 +402,27 @@ class Progress:
                 chat_id=self._chat_id,
                 message_id=self._message_id,
                 text=text,
-                parse_mode=parse_mode,
+                parse_mode="HTML",
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
             ))
         self._shown = text
 
     async def finish(self, answer: str) -> None:
-        """Ends the live updates and leaves the steps as a collapsed quote. `answer` is the final text of
-        the turn: the model's last text is listed only when it is not that answer."""
+        """Ends the live updates and flushes the final stacked expandable quotes. `answer` is the final
+        text of the turn: the model's last text is listed only when it is not that answer."""
         self._ended.set()
         self._dirty.set()
         await self._writer
         if self._held is not None and self._held.strip() != answer.strip():
             self._commit_narration()
-        lines = [html.escape(line, quote=False) for line in self._lines()]
-        if not lines:
+        if not self._cycles:
             return
-        quote = _window(lines, MAX_TG_LEN - len(QUOTE_OPEN) - len(QUOTE_CLOSE))
-        await self._write(f"{QUOTE_OPEN}{quote}{QUOTE_CLOSE}", parse_mode="HTML")
+        # Any tool call that never received a result before shutdown/stop is marked done instead of ⏳.
+        for cycle in self._cycles:
+            for step in cycle.tools:
+                if step.mark == RUNNING_MARK:
+                    step.mark = OK_MARK
+        await self._write(_window_cycles(self._cycles, MAX_TG_LEN))
 
     def stop(self) -> None:
         """Ends the writer task when the handler leaves without finish(). After finish() it does nothing."""
@@ -608,7 +693,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     pass
 
         typing_task = asyncio.create_task(_typing_loop())
-        progress = Progress(bot, msg.chat.id, tid)
+        progress = Progress(bot, msg.chat.id, tid, cfg)
         try:
             out = await collect_turn_output(started, on_event=progress.add)
             try:
