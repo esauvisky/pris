@@ -106,7 +106,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
         raise HTTPException(400, "no user message")
 
     # "stream" is optional in the OpenAI API and defaults to false. The model is only echoed back:
-    # the turn always runs on cfg.voice.model.
+    # the turn runs on the voice agent profile.
     stream_mode = bool(body["stream"]) if "stream" in body else False
     req_model = body["model"]
 
@@ -129,7 +129,9 @@ async def voice_completions(request: Request, authorization: str | None = Header
             prompt=f"{load_prompt('voice')} {user_text}",
             images=[],
             user_event={"type": "user", "text": user_text, "images": [], "files": [], "at": time.time()},
-            model=voice_cfg.model,
+            # No override: input is speech, so there is no /model or /effort for the voice chat.
+            model=None,
+            effort=None,
         )
         if not busy:
             db.set_chat_state("voice", active_conversation_id=conv_id)

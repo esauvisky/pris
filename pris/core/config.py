@@ -20,15 +20,29 @@ CONVERSATIONS_DIR = DATA_DIR / "conversations"
 CLAUDE_CONFIG_DIR = DATA_DIR / "claude-config"
 WORKSPACE_DIR = PRIS_ROOT / "workspace"
 
+EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+AGENT_NAMES: tuple[str, ...] = ("chat", "voice", "cron")
+# Which agent profile a channel's turns use. Keys are the `source` values passed to start_or_steer.
+CHANNEL_AGENT: dict[str, str] = {"web": "chat", "telegram": "chat", "voice": "voice", "cron": "cron"}
+
 
 @dataclass(frozen=True)
 class LLMConfig:
     base_url: str
     api_key: str
-    default_model: str
-    subagent_model: str
-    effort: str
-    modes: dict[str, str]
+
+
+@dataclass(frozen=True)
+class SubagentProfile:
+    model: str
+    effort: str  # one of EFFORTS
+
+
+@dataclass(frozen=True)
+class AgentProfile:
+    model: str
+    effort: str  # one of EFFORTS
+    subagent: SubagentProfile
 
 
 @dataclass(frozen=True)
@@ -80,8 +94,6 @@ class VoiceConfig:
     host: str
     port: int
     api_key: str
-    model: str
-    effort: str
     wait_seconds: float
     ack: str
     announce: VoiceAnnounceConfig | None
@@ -98,7 +110,7 @@ class SpeechConfig:
 
 
 _KNOWN_SECTIONS = frozenset(
-    {"timezone", "llm", "session_reset", "web", "telegram", "voice", "cron", "speech", "mcp_servers"}
+    {"timezone", "llm", "agents", "session_reset", "web", "telegram", "voice", "cron", "speech", "mcp_servers"}
 )
 _SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
 
@@ -155,6 +167,7 @@ class Config:
     raw: dict
     timezone: ZoneInfo
     llm: LLMConfig
+    agents: dict[str, AgentProfile]
     session_reset: SessionResetConfig
     web: WebConfig | None
     telegram: TelegramConfig | None
@@ -220,12 +233,37 @@ def _parse_llm(raw_llm: dict) -> LLMConfig:
     return LLMConfig(
         base_url=raw_llm["base_url"].rstrip("/"),
         api_key=raw_llm["api_key"],
-        default_model=raw_llm["default_model"],
-        subagent_model=raw_llm["subagent_model"],
-        effort=raw_llm["effort"],
-        # modes is optional by design: aliases for /mode.
-        modes={str(k): str(v) for k, v in raw_llm["modes"].items()} if "modes" in raw_llm else {},
     )
+
+
+def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
+    # Every profile is required, also for a channel that is off: one rule checked at start.
+    if set(raw_agents) != set(AGENT_NAMES):
+        raise ValueError(f"agents must have exactly the keys {sorted(AGENT_NAMES)}, found {sorted(raw_agents)}")
+    agents: dict[str, AgentProfile] = {}
+    for name in AGENT_NAMES:
+        raw = raw_agents[name]
+        raw_sub = raw["subagent"]
+        for path, effort in (
+            (f"agents.{name}.effort", raw["effort"]),
+            (f"agents.{name}.subagent.effort", raw_sub["effort"]),
+        ):
+            if effort not in EFFORTS:
+                raise ValueError(f"{path} must be one of {', '.join(EFFORTS)}, found {effort!r}")
+        for path, model in (
+            (f"agents.{name}.model", raw["model"]),
+            (f"agents.{name}.subagent.model", raw_sub["model"]),
+        ):
+            # The SDK drops an empty model without a word: the turn would run on the CLI's default, the
+            # worker on the main model.
+            if not isinstance(model, str) or not model:
+                raise ValueError(f"{path} must be a model id, found {model!r}")
+        agents[name] = AgentProfile(
+            model=raw["model"],
+            effort=raw["effort"],
+            subagent=SubagentProfile(model=raw_sub["model"], effort=raw_sub["effort"]),
+        )
+    return agents
 
 
 def _parse_web(raw_web: dict) -> WebConfig:
@@ -262,8 +300,6 @@ def _parse_voice(raw_voice: dict) -> VoiceConfig:
         host=raw_voice["host"],
         port=int(raw_voice["port"]),
         api_key=raw_voice["api_key"],
-        model=raw_voice["model"],
-        effort=raw_voice["effort"],
         # wait_seconds and ack are optional when announce is omitted.
         wait_seconds=float(raw_voice["wait_seconds"]) if "wait_seconds" in raw_voice else 12.0,
         ack=raw_voice["ack"] if "ack" in raw_voice else "Checking, I'll get back to you.",
@@ -317,6 +353,7 @@ def load_config() -> Config:
         raw=raw,
         timezone=timezone,
         llm=_parse_llm(raw["llm"]),
+        agents=_parse_agents(raw["agents"]),
         session_reset=session_reset,
         web=None if raw_web is None else _parse_web(raw_web),
         telegram=None if raw_tg is None else _parse_telegram(raw_tg),

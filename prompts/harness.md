@@ -6,6 +6,7 @@
   - Core files: `IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md` (reloaded on every turn when present).
   - Topic memory files live in `{{memory}}`. Existing now: [{{memory_topics}}]. Write durable facts or preferences there, or to `MEMORY.md` / `USER.md`, with `Edit` or `Write`.
   - Skills: `{{skills}}/<skill-name>/SKILL.md` (one level deep). Edits take effect on the next turn.
+    - Skill frontmatter may set `effort:` (`low`, `medium`, `high`, `xhigh`, `max`) and `model:` (a model id). Both apply from the load of the skill to the end of the turn; `model:` only when you load the skill yourself, not the `worker`.
   - Helper scripts and data: `{{scripts}}`.
   - Prompt overrides: `{{brain}}/prompts/*.md` override the shipped defaults on the next turn.
 - **Config & environment**:

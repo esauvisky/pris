@@ -35,13 +35,21 @@ Keep shared logic (turn lifecycle, slash commands, persistence, config, speech) 
 
 ## Interactive Visual Selectors
 
-Always prefer native button/pill selectors whenever presenting selectable lists or asking the user to choose among discrete options (commands like `/model` and `/mode`, or agent-driven option pickers):
+Always prefer native button/pill selectors whenever presenting selectable lists or asking the user to choose among discrete options (commands like `/model` and `/effort`, or agent-driven option pickers):
 
 - Return structured choices via `CommandResult.choices` (`Choice(label, command)`).
 - **Telegram** renders choices as an `InlineKeyboardMarkup` grid handled by `CallbackQuery`.
 - **Web UI** renders `{type: "choices", items: [{label, command}]}` events as clickable choice pills inside the turn.
 
 Do not force users to retype IDs or aliases when a visual selector can be offered.
+
+## Agent Profiles
+
+- `config.json["agents"]` has one profile per agent (`chat`, `voice`, `cron`): `model`, `effort`, `subagent.model`, `subagent.effort`.
+- `pris.core.config.CHANNEL_AGENT` maps a channel to its profile. A new channel adds its entry there.
+- Per-chat `/model` and `/effort` live in `chat_state` and override the profile.
+- A cron job's `model` overrides the cron profile.
+- Skill frontmatter: `effort:` is applied by the CLI, `model:` by the harness (PostToolUse hook of `Skill`, main agent only).
 
 ## Terse English Defaults
 

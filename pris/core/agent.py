@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 from claude_agent_sdk import (
@@ -31,6 +31,7 @@ from pris.core.config import (
     SCRIPTS_DIR,
     SKILLS_DIR,
     WORKSPACE_DIR,
+    AgentProfile,
     Config,
     load_prompt,
 )
@@ -64,8 +65,9 @@ def _options(
     conversation_id: str,
     user_name: str,
     channel: str,
-    model: str,
+    profile: AgentProfile,
     conversation: Path,
+    switch_model: Callable[[str], Awaitable[None]],
 ) -> ClaudeAgentOptions:
     # agent_id is sent only for a call made inside a subagent, duration_ms only when the CLI timed the call.
     async def post_tool_use(hook_input, tool_use_id, context):
@@ -84,6 +86,20 @@ def _options(
             None,
             hook_input.get("duration_ms"),
         )
+        # agent_id is sent only for a call made inside a subagent, and set_model changes the main loop only.
+        # The CLI puts "model" in the Skill response only for an inline skill whose frontmatter has model:.
+        if hook_input["tool_name"] == "Skill" and "agent_id" not in hook_input and "model" in hook_input["tool_response"]:
+            model = hook_input["tool_response"]["model"]
+            log.info(
+                "Skill %s switches conversation %s to model %s",
+                hook_input["tool_input"]["skill"], conversation_id, model,
+            )
+            try:
+                await switch_model(model)
+            except Exception:
+                # The SDK answers the CLI with the error and logs nothing itself.
+                log.exception("Model switch to %s failed in conversation %s", model, conversation_id)
+                raise
         return {}
 
     async def post_tool_use_failure(hook_input, tool_use_id, context):
@@ -165,18 +181,11 @@ def _options(
 
     allowed_tools = TOOLS + ["mcp__pris__*"] + [f"mcp__{name}__*" for name in cfg.mcp_servers]
 
-    if channel == "voice":
-        if cfg.voice is None:
-            raise RuntimeError("voice channel turn requested but voice is not configured")
-        effort = cfg.voice.effort
-    else:
-        effort = cfg.llm.effort
-
     resume = cli_session_exists(conversation_id)
 
     return ClaudeAgentOptions(
-        model=model,
-        effort=effort,
+        model=profile.model,
+        effort=profile.effort,
         system_prompt={"type": "file", "path": str(prompt_path)},
         tools=TOOLS,
         allowed_tools=allowed_tools,
@@ -192,7 +201,8 @@ def _options(
                 description=load_prompt("worker-description"),
                 prompt=sys_prompt + "\n\n" + load_prompt("worker"),
                 tools=SUBAGENT_TOOLS + subagent_mcp_tools,
-                model=cfg.llm.subagent_model,
+                model=profile.subagent.model,
+                effort=profile.subagent.effort,
             )
         },
         hooks={
@@ -240,6 +250,9 @@ def _browser_events(message) -> list[dict]:
     if isinstance(message, UserMessage):
         agent = message.parent_tool_use_id
         if isinstance(message.content, str):
+            if message.content.startswith("<local-command-stdout>"):
+                # The CLI's echo of a control request (set_model), not a prompt.
+                return []
             return [{"type": "prompt", "agent": agent, "text": message.content}]
         events = []
         for block in message.content:
@@ -278,7 +291,7 @@ class Turn:
         conversation_id: str,
         user_name: str,
         channel: str,
-        model: str,
+        profile: AgentProfile,
         prompt: str,
         images: list[dict],
         conversation: Path,
@@ -287,7 +300,7 @@ class Turn:
         self.conversation_id = conversation_id
         self.user_name = user_name
         self.channel = channel
-        self.model = model
+        self.profile = profile
         self.prompt = prompt
         self.images = images
         self.conversation = conversation
@@ -296,8 +309,15 @@ class Turn:
         self.pending: list[tuple[str, list[dict], dict]] = []
         self.in_flight = False
         self.interrupting = False
+        self.switched = False  # a skill's model: replaced the profile's model in the running CLI
         self.finished = False
         self.failed: BaseException | None = None
+
+    async def _switch_model(self, model: str) -> None:
+        # Marked before the request: a hook that is cancelled or times out after the write has still changed
+        # the CLI's model. A switch back that was not needed is harmless, a missed one is not.
+        self.switched = True
+        await self.client.set_model(model)
 
     async def events(self) -> AsyncIterator[dict]:
         try:
@@ -307,8 +327,9 @@ class Turn:
                 self.conversation_id,
                 self.user_name,
                 self.channel,
-                self.model,
+                self.profile,
                 self.conversation,
+                self._switch_model,
             )
             async with ClaudeSDKClient(options) as client:
                 self.client = client
@@ -335,6 +356,12 @@ class Turn:
                         self.in_flight = False
                         yield events[0] | {"interrupted": self.interrupting}
                         self.interrupting = False
+                        if self.pending and self.switched:
+                            # A skill's model lasts to the end of its turn: the steered message runs on the
+                            # profile's again. Done before pending is taken, so a stop during the wait still
+                            # drops the message and a steer during it joins the batch.
+                            await client.set_model(self.profile.model)
+                            self.switched = False
                         if not self.pending:
                             self.finished = True
                             return

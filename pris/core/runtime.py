@@ -1,12 +1,12 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pris.core import db
 from pris.core.agent import Turn
-from pris.core.config import CONVERSATIONS_DIR, Config
+from pris.core.config import CHANNEL_AGENT, CONVERSATIONS_DIR, Config
 
 log = logging.getLogger("pris.runtime")
 
@@ -107,20 +107,28 @@ async def start_or_steer(
     prompt: str,
     images: list[dict],
     user_event: dict,
-    model: str,
+    model: str | None,
+    effort: str | None,
 ) -> Started:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
-    id; a conversation that has no row yet is created here."""
+    id; a conversation that has no row yet is created here. model and effort override the channel's agent
+    profile; None means this chat or job has no override. A steered message does not change the running turn's."""
+    profile = cfg.agents[CHANNEL_AGENT[source]]
+    if model is not None:
+        profile = replace(profile, model=model)
+    if effort is not None:
+        profile = replace(profile, effort=effort)
+
     if db.get_conversation(conversation_id) is None:
         db.create_conversation(
             conversation_id,
             source=source,
             user_id=user_name,
             title=user_event["text"][:120],
-            model=model,
+            model=profile.model,
         )
     else:
-        db.touch_conversation(conversation_id, model)
+        db.touch_conversation(conversation_id, profile.model)
 
     # A finished or failing turn keeps its entry while the CLI closes. RUNS is read again after each wait,
     # and nothing below awaits before the new run is registered, so of two messages waiting here the second
@@ -143,7 +151,7 @@ async def start_or_steer(
         conversation_id=conversation_id,
         user_name=user_name,
         channel=source,
-        model=model,
+        profile=profile,
         prompt=prompt,
         images=images,
         conversation=conv_dir,

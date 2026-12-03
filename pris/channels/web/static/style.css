@@ -129,6 +129,13 @@ body:not(.empty) #dock {
   box-shadow: 0 0 0 1px var(--line); font-size: .85rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .shots .file-chip { height: 40px; color: var(--accent); text-decoration: none; }
+/* slash completion: a full row of the composer, above the input */
+#commands { flex: 0 0 100%; list-style: none; margin: 0; padding: 0 0 10px; display: grid; gap: 2px; border-bottom: 1px solid var(--line); }
+#commands li { display: flex; align-items: baseline; gap: 12px; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+#commands li[aria-selected="true"] { background: var(--accent-tint); }
+#commands .name { flex: none; font-weight: 600; color: var(--ink); }
+#commands li[aria-selected="true"] .name { color: var(--accent); }
+#commands .desc { min-width: 0; font-size: .88rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #attach {
   flex: none; width: 40px; height: 40px; border: 0; border-radius: 9px; display: grid; place-items: center;
   background: transparent; color: var(--ink-soft); transition: background-color .15s var(--ease-out), color .15s var(--ease-out), opacity .2s;
@@ -308,6 +315,7 @@ body.drawer-open #drawer { transform: none; visibility: visible; transition: tra
   #stop:hover { background: var(--line); }
   .attached button:hover { background: var(--accent); }
   .shots a:hover img { box-shadow: 0 0 0 1px var(--accent); }
+  #commands li[aria-selected="false"]:hover { background: var(--band-deep); }
   .pill:hover { background: var(--accent); color: var(--band); }
   .choice:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--band); }
   .turn > summary:hover .q { color: var(--accent); }
@@ -331,6 +339,7 @@ body.drawer-open #drawer { transform: none; visibility: visible; transition: tra
   .corner, #attach, #send, #stop { width: 44px; height: 44px; }
   #share-btn { right: calc(max(14px, env(safe-area-inset-right)) + 44px + 6px); }
   .pill, .choice { min-height: 44px; }
+  #commands li { min-height: 44px; align-items: center; }
   .steps-toggle { padding: 11px 0; }
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }

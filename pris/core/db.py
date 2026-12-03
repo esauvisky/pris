@@ -56,8 +56,9 @@ CREATE INDEX IF NOT EXISTS audit_conversation ON audit (conversation_id, ts);
 CREATE TABLE IF NOT EXISTS chat_state (
     chat_key               TEXT PRIMARY KEY,
     active_conversation_id TEXT,
-    model                  TEXT,
-    updated_at             REAL NOT NULL
+    model                  TEXT,            -- NULL = the agent profile's model
+    updated_at             REAL NOT NULL,
+    effort                 TEXT             -- NULL = the agent profile's effort
 );
 
 CREATE TABLE IF NOT EXISTS cron_jobs (
@@ -72,7 +73,7 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     next_run_at     REAL,
     last_run_at     REAL,
     last_status     TEXT,
-    model           TEXT                    -- NULL = llm.default_model
+    model           TEXT                    -- NULL = agents.cron.model
 );
 """
 
@@ -210,14 +211,16 @@ def set_chat_state(
     chat_key: str,
     active_conversation_id: str | None = None,
     model: str | None = None,
+    effort: str | None = None,
     clear_conversation: bool = False,
 ) -> None:
     now = time.time()
     cur = get_chat_state(chat_key)
     if cur is None:
         _conn.execute(
-            "INSERT INTO chat_state (chat_key, active_conversation_id, model, updated_at) VALUES (?, ?, ?, ?)",
-            (chat_key, None if clear_conversation else active_conversation_id, model, now),
+            "INSERT INTO chat_state (chat_key, active_conversation_id, model, effort, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (chat_key, None if clear_conversation else active_conversation_id, model, effort, now),
         )
         return
     new_conv = (
@@ -226,9 +229,10 @@ def set_chat_state(
         else (active_conversation_id if active_conversation_id is not None else cur["active_conversation_id"])
     )
     new_model = model if model is not None else cur["model"]
+    new_effort = effort if effort is not None else cur["effort"]
     _conn.execute(
-        "UPDATE chat_state SET active_conversation_id = ?, model = ?, updated_at = ? WHERE chat_key = ?",
-        (new_conv, new_model, now, chat_key),
+        "UPDATE chat_state SET active_conversation_id = ?, model = ?, effort = ?, updated_at = ? WHERE chat_key = ?",
+        (new_conv, new_model, new_effort, now, chat_key),
     )
 
 

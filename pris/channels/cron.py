@@ -61,7 +61,10 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
                 "files": [],
                 "at": time.time(),
             },
-            model=cfg.llm.default_model if job["model"] is None else job["model"],
+            # NULL when the job has no model of its own: the cron profile's model is used.
+            model=job["model"],
+            # A job carries only a model, so the effort is always the cron profile's.
+            effort=None,
         )
         out = await collect_turn_output(started)
     if out.error is not None:

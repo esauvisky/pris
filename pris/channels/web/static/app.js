@@ -4,6 +4,7 @@ const dock = document.getElementById("dock");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const tray = document.getElementById("tray");
+const menuBox = document.getElementById("commands");
 const attachBtn = document.getElementById("attach");
 const stopBtn = document.getElementById("stop");
 const filesInput = document.getElementById("files");
@@ -18,6 +19,10 @@ let current = null;   // conversation id
 let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
 let attachments = []; // waiting in the composer: {kind: "image", media_type, data (base64), url} or {kind: "file", name, data}
+let commands = [];    // slash commands, {name, description}; empty until /api/commands has answered
+let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
+let menuAt = 0;       // highlighted row of the menu
+let dismissed = null; // input value the menu was closed for with Esc
 
 const MAX_IMAGES = 5;
 const MAX_FILES = 10;
@@ -201,10 +206,10 @@ class Turn {
       if (item.label.startsWith("✓ ")) btn.classList.add("active");
       btn.textContent = item.label;
       btn.onclick = () => {
-        if (busy) return;
         for (const b of box.querySelectorAll("button")) b.disabled = true;
         btn.classList.add("picked");
-        ask(item.command, [], []);
+        if (busy) command(item.command);
+        else ask(item.command, [], []);
       };
       box.append(btn);
     }
@@ -565,6 +570,33 @@ async function steer(question, images, files) {
   await openConversation(current);
 }
 
+// A slash command sent while a turn runs is answered beside it, as a turn of its own: the running turn's
+// stream and the busy state stay as they are. Command replies are not stored, so steer()'s reload would
+// lose the reply.
+async function command(question) {
+  const turn = new Turn(question, Date.now());
+  turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+  let r;
+  try {
+    r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: current, message: question, images: [], files: [] }),
+    });
+  } catch (err) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail("Request failed", String(err));
+    throw err;
+  }
+  if (!r.ok) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
+    return;
+  }
+  await follow(r, { turn });
+  turn.abandon(); // does nothing after a result: only a reply cut short is marked
+}
+
 async function stopTurn() {
   if (stream === null) return; // stream already closed while reconnecting
   stream.turn.status("Stopping");
@@ -615,6 +647,7 @@ function reset() {
   closeDrawer();
   transition(() => setEmpty(true));
   input.value = "";
+  syncMenu();
   attachments = [];
   renderTray(false);
   fitInput();
@@ -695,6 +728,54 @@ function renderTray(overflow) {
   measureDock();
 }
 
+// ---------- slash completion ----------
+
+function drawMenu() {
+  menuBox.replaceChildren();
+  menu.forEach((c, i) => {
+    const li = document.createElement("li");
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", String(i === menuAt));
+    const name = document.createElement("span"); name.className = "name"; name.textContent = `/${c.name}`;
+    const desc = document.createElement("span"); desc.className = "desc"; desc.textContent = c.description;
+    li.append(name, desc);
+    li.onmousedown = (e) => e.preventDefault(); // the press would take focus, and a phone's keyboard, from the input
+    li.onclick = () => complete(c);
+    menuBox.append(li);
+  });
+  menuBox.hidden = menu.length === 0;
+  measureDock();
+}
+
+// Called after every change of the input's value. The menu is open while the input is one slash word
+// that a command completes. A word that is the only match has nothing left to complete: Enter sends it.
+function syncMenu() {
+  const value = input.value;
+  if (value !== dismissed) dismissed = null;
+  let rows = [];
+  if (dismissed === null && /^\/[A-Za-z0-9_]*$/.test(value)) {
+    const word = value.slice(1).toLowerCase();
+    rows = commands.filter((c) => c.name.startsWith(word));
+    if (rows.length === 1 && rows[0].name === word) rows = [];
+  }
+  if (rows.length !== menu.length || rows.some((c, i) => c !== menu[i])) menuAt = 0;
+  menu = rows;
+  drawMenu();
+}
+
+function complete(command) {
+  input.value = `/${command.name} `;
+  syncMenu();
+  input.focus();
+}
+
+async function loadCommands() {
+  const r = await fetch("/api/commands");
+  if (!r.ok) throw new Error(`commands: HTTP ${r.status}`);
+  commands = await r.json();
+  syncMenu();
+}
+
 // ---------- history ----------
 
 function when(ts) {
@@ -773,6 +854,7 @@ async function loadMeta() {
     pill.textContent = text;
     pill.onclick = () => {
       input.value = text;
+      syncMenu();
       fitInput();
       input.focus();
     };
@@ -790,16 +872,20 @@ form.onsubmit = (e) => {
   if (!q) return;
   if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
   input.value = "";
+  syncMenu();
   fitInput();
   const images = attachments.filter((a) => a.kind === "image").map(({ media_type, data }) => ({ media_type, data }));
   const files = attachments.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data }));
   attachments = [];
   renderTray(false);
-  if (busy && stream !== null) steer(q, images, files);
-  else ask(q, images, files);
+  // The server's own test for a slash command: pris.core.commands.COMMAND_RE and no attachments.
+  const isCommand = images.length === 0 && files.length === 0 && /^\/[A-Za-z0-9_]+(?:@\S+)?(?:\s|$)/.test(q);
+  if (!busy || stream === null) ask(q, images, files);
+  else if (isCommand) command(q);
+  else steer(q, images, files);
 };
 stopBtn.onclick = stopTurn;
-input.oninput = fitInput;
+input.oninput = () => { syncMenu(); fitInput(); };
 input.onpaste = (e) => {
   const files = [...e.clipboardData.files];
   if (files.length === 0) return;
@@ -820,7 +906,19 @@ form.ondrop = (e) => {
   attach([...e.dataTransfer.files]);
 };
 input.onkeydown = (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  const enter = e.key === "Enter" && !e.shiftKey && !e.isComposing;
+  // The open completion menu takes the keys that move in it, pick from it and close it.
+  if (menu.length > 0) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      menuAt = (menuAt + (e.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length;
+      drawMenu();
+      return;
+    }
+    if (enter || (e.key === "Tab" && !e.shiftKey && !e.isComposing)) { e.preventDefault(); complete(menu[menuAt]); return; }
+    if (e.key === "Escape") { dismissed = input.value; syncMenu(); return; }
+  }
+  if (enter) { e.preventDefault(); form.requestSubmit(); }
 };
 historyBtn.onclick = () => (body.classList.contains("drawer-open") ? closeDrawer() : openDrawer());
 document.getElementById("drawer-close").onclick = closeDrawer;
@@ -852,4 +950,5 @@ window.addEventListener("popstate", route);
 fitInput();
 input.focus();
 loadMeta();
+loadCommands();
 route();

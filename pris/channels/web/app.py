@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pris.core import db
-from pris.core.commands import execute_command, parse_command
+from pris.core.commands import KNOWN_COMMANDS, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     ensure_conv_dirs,
@@ -94,6 +94,11 @@ def meta() -> dict:
     if cfg.web is None:
         raise RuntimeError("web is not configured")
     return {"title": cfg.web.title, "examples": list(cfg.web.examples)}
+
+
+@web_app.get("/api/commands")
+def commands() -> list[dict]:
+    return [{"name": name, "description": description} for name, description in KNOWN_COMMANDS]
 
 
 @web_app.get("/api/conversations")
@@ -218,9 +223,9 @@ async def chat(body: ChatIn) -> StreamingResponse:
             ),
         )
 
-    web_state = db.get_chat_state("web")
-    # chat_state.model is NULL until /model or /mode sets it; follow config default until then.
-    model = cfg.llm.default_model if web_state is None or web_state["model"] is None else web_state["model"]
+    # No chat_state row until the first command; model and effort are NULL until /model and /effort set them.
+    # None means no override: the turn runs on the chat agent profile's value.
+    st = db.get_chat_state("web")
 
     started = await start_or_steer(
         cfg,
@@ -230,7 +235,8 @@ async def chat(body: ChatIn) -> StreamingResponse:
         prompt=prompt,
         images=[image.model_dump() for image in body.images],
         user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},
-        model=model,
+        model=None if st is None else st["model"],
+        effort=None if st is None else st["effort"],
     )
 
     async def events():

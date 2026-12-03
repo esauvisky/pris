@@ -202,7 +202,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         async with chat_locks.setdefault(ck, asyncio.Lock()):
             st = db.get_chat_state(ck)
             conv_id = None if st is None else st["active_conversation_id"]
-            model = cur_cfg.llm.default_model if st is None or st["model"] is None else st["model"]
+            # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
+            model = None if st is None else st["model"]
+            effort = None if st is None else st["effort"]
 
             if conv_id is not None and not is_running(conv_id):
                 now = time.time()
@@ -311,6 +313,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 images=images,
                 user_event={"type": "user", "text": text, "images": [], "files": [], "at": time.time()},
                 model=model,
+                effort=effort,
             )
             db.set_chat_state(ck, active_conversation_id=conversation_id)
 
