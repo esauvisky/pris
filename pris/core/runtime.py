@@ -1,12 +1,13 @@
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import db
+from pris.core import brain, db
 from pris.core.agent import Turn
-from pris.core.config import CHANNEL_AGENT, CONVERSATIONS_DIR, Config
+from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
 
 log = logging.getLogger("pris.runtime")
 
@@ -37,6 +38,7 @@ class TurnOutput:
     files: list[Path]  # out/ files absent from out_before or with a changed mtime, oldest first
     error: str | None  # failure message; None = the turn did not fail
     interrupted: bool  # the last result seen was ended by a stop or by shutdown
+    brain: list[dict]  # {"type": "brain", "commit", "files", "diff"} events from this turn
 
 
 RUNS: dict[str, Run] = {}
@@ -78,18 +80,26 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
     db.append_event(conversation_id, {"type": "error", "message": message})
 
 
-async def _drive(conversation_id: str, run: Run) -> None:
+async def _drive(conversation_id: str, run: Run, title: str) -> None:
     try:
-        async for event in run.turn.events():
-            db.append_event(conversation_id, event)
-            run.notify()
+        brain.commit_external(BRAIN_DIR)
+        async with contextlib.aclosing(run.turn.events()) as events:
+            async for event in events:
+                db.append_event(conversation_id, event)
+                if event["type"] == "result":
+                    committed = brain.commit_turn(BRAIN_DIR, run.turn.channel, run.turn.user_name, title)
+                    if committed is not None:
+                        db.append_event(conversation_id, committed.to_event())
+                run.notify()
     except asyncio.CancelledError:
         # Cancelled while the CLI closes after the last result: that turn is complete and has no failure.
         if not run.turn.finished:
             _store_failure(conversation_id, run, "interrupted by shutdown")
         raise
     except Exception as e:
-        _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")
+        # A teardown error after the last result must not write into a finished or already-undone conversation.
+        if not run.turn.finished:
+            _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")
         raise
     finally:
         # Followers run only after this task ends, so they see the entry gone either way. Notifying first
@@ -139,16 +149,21 @@ async def start_or_steer(
     conv_dir = ensure_conv_dirs(conversation_id)
     out_before = {p.name: p.stat().st_mtime_ns for p in (conv_dir / "out").iterdir() if p.is_file()}
     after = db.event_count(conversation_id)
+    # Stored only when wrapped differently from text so /retry can replay attachments, replies, or sender headers.
+    stored_user = user_event if prompt == user_event["text"] else user_event | {"prompt": prompt}
 
     if run is not None:
         # The user event is stored when the agent takes the message.
-        await run.turn.steer(prompt, images, user_event)
+        await run.turn.steer(prompt, images, stored_user)
         return Started(conversation_id, after, True, out_before)
 
-    db.append_event(conversation_id, user_event)
+    conv = db.get_conversation(conversation_id)
+    db.append_event(conversation_id, stored_user)
     turn = Turn(
         cfg=cfg,
         conversation_id=conversation_id,
+        session_id=conv["session_id"],
+        resume_at=conv["resume_at"],
         user_name=user_name,
         channel=source,
         profile=profile,
@@ -157,7 +172,7 @@ async def start_or_steer(
         conversation=conv_dir,
     )
     run = RUNS[conversation_id] = Run(turn)
-    run.task = asyncio.create_task(_drive(conversation_id, run))
+    run.task = asyncio.create_task(_drive(conversation_id, run, conv["title"]))
     run.task.add_done_callback(_log_failure)
     return Started(conversation_id, after, False, out_before)
 
@@ -189,9 +204,13 @@ async def collect_turn_output(started: Started, on_event: Callable[[dict], None]
     text = ""
     error: str | None = None
     interrupted = False
+    brain_events: list[dict] = []
     async for event in follow(started.conversation_id, started.after):
         if on_event is not None:
             on_event(event)
+        if event["type"] == "brain":
+            brain_events.append(event)
+            continue
         if event["type"] == "error":
             error = event["message"]
         if event["type"] != "result":
@@ -220,4 +239,4 @@ async def collect_turn_output(started: Started, on_event: Callable[[dict], None]
         (p for p in out_dir.iterdir() if p.is_file() and (p.name, p.stat().st_mtime_ns) not in before),
         key=lambda p: p.stat().st_mtime_ns,
     )
-    return TurnOutput(text, files, error, interrupted)
+    return TurnOutput(text, files, error, interrupted, brain_events)

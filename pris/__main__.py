@@ -2,17 +2,19 @@ import asyncio
 import contextlib
 import logging
 import signal
+import sys
+from pathlib import Path
 
-import uvicorn
-
-from pris.core.config import load_config
-from pris.core.runtime import RUNS
-
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("pris")
 
 
 async def main() -> None:
+    import uvicorn
+
+    from pris.core.config import load_config
+    from pris.core.runtime import RUNS
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     cfg = load_config()
     if cfg.cron_enabled and cfg.telegram is None:
         raise RuntimeError("cron is enabled but telegram is not configured")
@@ -43,20 +45,6 @@ async def main() -> None:
         web_server.capture_signals = contextlib.nullcontext
         servers.append(web_server)
         tasks.append(asyncio.create_task(web_server.serve(), name="web"))
-
-    late_answers: set[asyncio.Task] | None = None
-    if cfg.voice is not None:
-        from pris.channels.voice import _late_answers, voice_app
-
-        late_answers = _late_answers
-        voice_server = uvicorn.Server(
-            uvicorn.Config(
-                voice_app, host=cfg.voice.host, port=cfg.voice.port, log_level="info", timeout_graceful_shutdown=5
-            )
-        )
-        voice_server.capture_signals = contextlib.nullcontext
-        servers.append(voice_server)
-        tasks.append(asyncio.create_task(voice_server.serve(), name="voice"))
 
     bot = None
     dp = None
@@ -120,6 +108,23 @@ async def main() -> None:
 
             tasks.append(asyncio.create_task(scheduler_loop(bot, stop_event), name="scheduler"))
 
+    late_answers: set[asyncio.Task] | None = None
+    if cfg.voice is not None:
+        from pris.channels import voice
+
+        # Voice turns send brain diff notices to the admin's Telegram DM when Telegram is enabled.
+        if bot is not None:
+            voice.set_bot(bot)
+        late_answers = voice._late_answers
+        voice_server = uvicorn.Server(
+            uvicorn.Config(
+                voice.voice_app, host=cfg.voice.host, port=cfg.voice.port, log_level="info", timeout_graceful_shutdown=5
+            )
+        )
+        voice_server.capture_signals = contextlib.nullcontext
+        servers.append(voice_server)
+        tasks.append(asyncio.create_task(voice_server.serve(), name="voice"))
+
     async def _watch_stop() -> None:
         await stop_event.wait()
         log.info("Shutting down pris...")
@@ -170,4 +175,17 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    argv = sys.argv[1:]
+    if not argv:
+        asyncio.run(main())
+    elif len(argv) == 2 and argv[0] == "init":
+        from pris.init import init_root
+
+        try:
+            init_root(Path(argv[1]))
+        except FileExistsError as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print("usage: python -m pris [init <root>]", file=sys.stderr)
+        sys.exit(2)

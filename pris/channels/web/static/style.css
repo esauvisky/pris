@@ -262,6 +262,34 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .choice.picked { border-color: var(--accent); color: var(--accent); }
 .choice:disabled { opacity: .55; cursor: default; }
 
+/* brain diff */
+.notice { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--accent-tint); color: var(--failure-ink); font-size: .86rem; white-space: pre-wrap; }
+.brain { display: grid; gap: 8px; margin-top: 12px; }
+.brain-diff { border: 1px solid var(--line-soft); border-radius: 8px; background: var(--code-bg); overflow: hidden; }
+.brain-diff > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; font-size: .84rem; color: var(--ink-soft); overflow-wrap: anywhere;
+  transition: background-color .15s var(--ease-out);
+}
+.brain-diff > summary::-webkit-details-marker { display: none; }
+.brain-diff > summary::before {
+  content: ""; flex: none; width: 6px; height: 6px; margin-right: 2px;
+  border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg); transition: transform .2s var(--ease-out);
+}
+.brain-diff[open] > summary::before { transform: rotate(45deg); }
+.brain-diff[open] > summary { border-bottom: 1px solid var(--line-soft); }
+.brain-diff pre {
+  margin: 0; padding: 8px 0; max-height: 320px; overflow: auto;
+  display: grid; grid-template-columns: minmax(100%, max-content);
+  background: var(--code-bg); font: .78rem/1.55 var(--mono); color: var(--ink-soft);
+}
+.brain-diff pre span { padding: 0 12px; min-height: 1.55em; white-space: pre; }
+.diff-add { color: #8fd18f; background: rgba(116, 196, 118, .10); }
+.diff-del { color: #f08a84; background: rgba(235, 107, 100, .10); }
+.diff-hunk { color: var(--accent); background: rgba(226, 180, 85, .07); }
+.diff-meta { color: var(--muted); }
+
 .failure { margin: 8px 0 0; padding: 12px 14px; border-radius: 8px; background: var(--accent-tint); color: var(--failure-ink); font-size: .95rem; }
 .failure strong { display: block; font-weight: 600; margin-bottom: 2px; }
 .failure pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font: .82rem/1.5 var(--mono); }
@@ -318,6 +346,7 @@ body.drawer-open #drawer { transform: none; visibility: visible; transition: tra
   #commands li[aria-selected="false"]:hover { background: var(--band-deep); }
   .pill:hover { background: var(--accent); color: var(--band); }
   .choice:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--band); }
+  .brain-diff > summary:hover { background: var(--band-deep); }
   .turn > summary:hover .q { color: var(--accent); }
   .steps-toggle:hover { text-decoration: underline; }
   .step > summary:hover { background: var(--band); }
@@ -339,6 +368,7 @@ body.drawer-open #drawer { transform: none; visibility: visible; transition: tra
   .corner, #attach, #send, #stop { width: 44px; height: 44px; }
   #share-btn { right: calc(max(14px, env(safe-area-inset-right)) + 44px + 6px); }
   .pill, .choice { min-height: 44px; }
+  .brain-diff > summary { min-height: 44px; }
   #commands li { min-height: 44px; align-items: center; }
   .steps-toggle { padding: 11px 0; }
   .step > summary { min-height: 44px; align-items: center; }

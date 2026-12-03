@@ -175,10 +175,42 @@ async def chat(body: ChatIn) -> StreamingResponse:
             if not res.ok:
                 raise HTTPException(400, res.reply)
 
+            if res.retry is not None:
+                # No chat_state row until the first command; None means follow the chat agent profile.
+                st = db.get_chat_state("web")
+                retry = res.retry
+                started = await start_or_steer(
+                    cfg,
+                    retry.conversation_id,
+                    source="web",
+                    user_name=cfg.web.username,
+                    prompt=retry.prompt,
+                    images=retry.images,
+                    user_event=retry.user_event,
+                    model=None if st is None else st["model"],
+                    effort=None if st is None else st["effort"],
+                )
+
+                async def retry_events():
+                    yield {"type": "undone"}
+                    if res.reply:
+                        yield {"type": "notice", "text": res.reply}
+                    if res.brain is not None:
+                        yield res.brain
+                    yield {"type": "conversation", "id": retry.conversation_id}
+                    async for event in follow(retry.conversation_id, started.after, heartbeat=30):
+                        yield event
+
+                return _sse(retry_events())
+
             async def cmd_events():
                 if res.reset_conversation:
                     yield {"type": "conversation", "id": None}
+                if res.undone:
+                    yield {"type": "undone"}
                 yield {"type": "text", "agent": None, "text": res.reply}
+                if res.brain is not None:
+                    yield res.brain
                 if res.choices:
                     yield {
                         "type": "choices",

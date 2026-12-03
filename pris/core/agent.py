@@ -44,11 +44,11 @@ SRC_DIR = Path(__file__).resolve().parents[2]
 log = logging.getLogger("pris.agent")
 
 
-def cli_session_exists(conversation_id: str) -> bool:
+def cli_session_exists(session_id: str) -> bool:
     """Whether the CLI has a transcript for this id, which is what its --resume needs. The directory name is
     the CLI's own encoding of the working directory."""
     project = re.sub(r"[^a-zA-Z0-9]", "-", str(WORKSPACE_DIR))
-    return (CLAUDE_CONFIG_DIR / "projects" / project / f"{conversation_id}.jsonl").is_file()
+    return (CLAUDE_CONFIG_DIR / "projects" / project / f"{session_id}.jsonl").is_file()
 
 
 def _tool_result_text(content: str | list[dict] | None) -> str:
@@ -63,6 +63,8 @@ def _tool_result_text(content: str | list[dict] | None) -> str:
 def _options(
     cfg: Config,
     conversation_id: str,
+    session_id: str,
+    resume_at: str | None,
     user_name: str,
     channel: str,
     profile: AgentProfile,
@@ -181,7 +183,25 @@ def _options(
 
     allowed_tools = TOOLS + ["mcp__pris__*"] + [f"mcp__{name}__*" for name in cfg.mcp_servers]
 
-    resume = cli_session_exists(conversation_id)
+    if resume_at is not None:
+        # Rewind after /undo: fork the CLI transcript at the last message of the kept turn.
+        if not cli_session_exists(session_id):
+            raise RuntimeError(f"CLI session {session_id} not found for rewind")
+        opt_resume: str | None = session_id
+        opt_resume_at: str | None = resume_at
+        opt_fork = True
+        opt_session_id: str | None = None
+    elif cli_session_exists(session_id):
+        opt_resume = session_id
+        opt_resume_at = None
+        opt_fork = False
+        opt_session_id = None
+    else:
+        # Fresh conversation, a cleaned-up transcript, or a conversation after undoing turn 1.
+        opt_resume = None
+        opt_resume_at = None
+        opt_fork = False
+        opt_session_id = session_id
 
     return ClaudeAgentOptions(
         model=profile.model,
@@ -209,9 +229,10 @@ def _options(
             "PostToolUse": [HookMatcher(hooks=[post_tool_use])],
             "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_failure])],
         },
-        # A conversation whose CLI session was never written, or was cleaned up, starts one under the same id.
-        resume=conversation_id if resume else None,
-        session_id=None if resume else conversation_id,
+        resume=opt_resume,
+        resume_session_at=opt_resume_at,
+        fork_session=opt_fork,
+        session_id=opt_session_id,
         # The CLI writes an inline screenshot twice on one stdout line, which passes the SDK's 1 MB default.
         max_buffer_size=16 * 1024 * 1024,
     )
@@ -236,24 +257,27 @@ async def _user_message(text: str, images: list[dict]) -> AsyncIterable[dict]:
 def _browser_events(message) -> list[dict]:
     if isinstance(message, AssistantMessage):
         agent = message.parent_tool_use_id
+        # Only top-level messages have transcript UUIDs valid for resume_session_at.
+        extra = {"msg_id": message.uuid} if agent is None and message.uuid is not None else {}
         events = []
         for block in message.content:
             if isinstance(block, TextBlock):
-                events.append({"type": "text", "agent": agent, "text": block.text})
+                events.append({"type": "text", "agent": agent, "text": block.text} | extra)
             elif isinstance(block, ThinkingBlock):
-                events.append({"type": "thinking", "agent": agent, "text": block.thinking})
+                events.append({"type": "thinking", "agent": agent, "text": block.thinking} | extra)
             elif isinstance(block, ToolUseBlock):
-                events.append({"type": "tool_use", "agent": agent, "id": block.id, "name": block.name, "input": block.input})
+                events.append({"type": "tool_use", "agent": agent, "id": block.id, "name": block.name, "input": block.input} | extra)
             else:
-                events.append({"type": "other", "agent": agent, "kind": type(block).__name__})
+                events.append({"type": "other", "agent": agent, "kind": type(block).__name__} | extra)
         return events
     if isinstance(message, UserMessage):
         agent = message.parent_tool_use_id
+        extra = {"msg_id": message.uuid} if agent is None and message.uuid is not None else {}
         if isinstance(message.content, str):
             if message.content.startswith("<local-command-stdout>"):
                 # The CLI's echo of a control request (set_model), not a prompt.
                 return []
-            return [{"type": "prompt", "agent": agent, "text": message.content}]
+            return [{"type": "prompt", "agent": agent, "text": message.content} | extra]
         events = []
         for block in message.content:
             if isinstance(block, ToolResultBlock):
@@ -263,11 +287,11 @@ def _browser_events(message) -> list[dict]:
                     "tool_use_id": block.tool_use_id,
                     "is_error": bool(block.is_error),
                     "content": _tool_result_text(block.content),
-                })
+                } | extra)
             elif isinstance(block, TextBlock):
-                events.append({"type": "prompt", "agent": agent, "text": block.text})
+                events.append({"type": "prompt", "agent": agent, "text": block.text} | extra)
             else:
-                events.append({"type": "other", "agent": agent, "kind": type(block).__name__})
+                events.append({"type": "other", "agent": agent, "kind": type(block).__name__} | extra)
         return events
     if isinstance(message, ResultMessage):
         return [{
@@ -289,6 +313,8 @@ class Turn:
         self,
         cfg: Config,
         conversation_id: str,
+        session_id: str,
+        resume_at: str | None,
         user_name: str,
         channel: str,
         profile: AgentProfile,
@@ -298,6 +324,8 @@ class Turn:
     ) -> None:
         self.cfg = cfg
         self.conversation_id = conversation_id
+        self.session_id = session_id
+        self.resume_at = resume_at
         self.user_name = user_name
         self.channel = channel
         self.profile = profile
@@ -325,6 +353,8 @@ class Turn:
             options = _options(
                 self.cfg,
                 self.conversation_id,
+                self.session_id,
+                self.resume_at,
                 self.user_name,
                 self.channel,
                 self.profile,
@@ -339,6 +369,11 @@ class Turn:
                 try:
                     async for message in client.receive_messages():
                         if isinstance(message, SystemMessage) and message.subtype == "init":
+                            new_session_id = message.data["session_id"]
+                            if new_session_id != self.session_id or self.resume_at is not None:
+                                self.session_id = new_session_id
+                                self.resume_at = None
+                                db.set_conversation_session(self.conversation_id, new_session_id, resume_at=None)
                             # Init can still list a server as pending and never carries the failure reason.
                             if any(server["status"] != "connected" for server in message.data["mcp_servers"]):
                                 for server in (await client.get_mcp_status())["mcpServers"]:

@@ -6,7 +6,7 @@ import uuid
 from aiogram import Bot
 from aiogram.types import FSInputFile
 
-from pris.channels.telegram.format import send_answer
+from pris.channels.telegram.format import send_answer, send_brain_notice
 from pris.core import db
 from pris.core.config import load_config, load_prompt
 from pris.core.runtime import collect_turn_output, start_or_steer
@@ -67,6 +67,10 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             effort=None,
         )
         out = await collect_turn_output(started)
+    if out.brain:
+        admin_id = cfg.admin_telegram_id()
+        for ev in out.brain:
+            await send_brain_notice(bot, admin_id, None, ev)
     if out.error is not None:
         log.error("Cron job %s failed: %s", job["id"], out.error)
         db.mark_cron_ran(job, f"error: {out.error[:200]}")

@@ -9,6 +9,7 @@
     - Skill frontmatter may set `effort:` (`low`, `medium`, `high`, `xhigh`, `max`) and `model:` (a model id). Both apply from the load of the skill to the end of the turn; `model:` only when you load the skill yourself, not the `worker`.
   - Helper scripts and data: `{{scripts}}`.
   - Prompt overrides: `{{brain}}/prompts/*.md` override the shipped defaults on the next turn.
+  - Versioning: `{{brain}}` is a git repository committed automatically by the harness after each turn, and diffs are announced automatically. Do not run `git commit` inside `{{brain}}` yourself.
 - **Config & environment**:
   - `{{config}}` (`config.json`): reloaded on every message (only listen addresses and bot token are read once at startup).
   - `$PRIS_ROOT/.env` (optional): shell environment variables for external integrations and scripts.

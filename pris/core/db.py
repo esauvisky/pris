@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS conversations (
     title            TEXT NOT NULL,
     model            TEXT NOT NULL,
     created_at       REAL NOT NULL,
-    last_activity_at REAL NOT NULL
+    last_activity_at REAL NOT NULL,
+    session_id       TEXT,
+    resume_at        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -97,9 +99,9 @@ def create_conversation(
 ) -> None:
     now = time.time()
     _conn.execute(
-        "INSERT INTO conversations (id, source, user_id, title, model, created_at, last_activity_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (conversation_id, source, user_id, title, model, now, now),
+        "INSERT INTO conversations (id, source, user_id, title, model, created_at, last_activity_at, session_id, resume_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (conversation_id, source, user_id, title, model, now, now, conversation_id, None),
     )
 
 
@@ -113,6 +115,15 @@ def touch_conversation(conversation_id: str, model: str) -> None:
         "UPDATE conversations SET last_activity_at = ?, model = ? WHERE id = ?",
         (time.time(), model, conversation_id),
     )
+
+
+def set_conversation_session(conversation_id: str, session_id: str, resume_at: str | None) -> None:
+    cur = _conn.execute(
+        "UPDATE conversations SET session_id = ?, resume_at = ? WHERE id = ?",
+        (session_id, resume_at, conversation_id),
+    )
+    if cur.rowcount == 0:
+        raise KeyError(conversation_id)
 
 
 def list_conversations(limit: int = 200) -> list[dict]:
@@ -154,6 +165,48 @@ def conversation_events(conversation_id: str, after: int = 0) -> list[dict]:
         (conversation_id, after),
     ).fetchall()
     return [json.loads(r["event"]) for r in rows]
+
+
+def conversation_events_with_seq(conversation_id: str) -> list[tuple[int, dict]]:
+    rows = _conn.execute(
+        "SELECT seq, event FROM events WHERE conversation_id = ? ORDER BY seq",
+        (conversation_id,),
+    ).fetchall()
+    return [(r["seq"], json.loads(r["event"])) for r in rows]
+
+
+def delete_events_from(conversation_id: str, from_seq: int) -> None:
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute("SELECT created_at FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        if row is None:
+            raise KeyError(conversation_id)
+        # Each turn's indexed events inherit its user event's timestamp (created_at before any user event).
+        ts = row["created_at"]
+        _conn.execute("DELETE FROM events WHERE conversation_id = ? AND seq >= ?", (conversation_id, from_seq))
+        _conn.execute("DELETE FROM events_fts WHERE conversation_id = ?", (conversation_id,))
+        rows = _conn.execute(
+            "SELECT event FROM events WHERE conversation_id = ? ORDER BY seq",
+            (conversation_id,),
+        ).fetchall()
+        for r in rows:
+            ev = json.loads(r["event"])
+            etype = ev["type"]
+            if etype == "user":
+                ts = ev["at"]
+            if etype in ("user", "text") and ev["text"]:
+                role = "user" if etype == "user" else "assistant"
+                # sqlite cannot bind a lone surrogate (tool output cut in the middle of an emoji): the index gets "?"
+                # in its place, the event row keeps the original as a JSON escape.
+                indexed = ev["text"].encode("utf-8", "replace").decode("utf-8")
+                _conn.execute(
+                    "INSERT INTO events_fts (conversation_id, role, text, ts) VALUES (?, ?, ?, ?)",
+                    (conversation_id, role, indexed, ts),
+                )
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
 
 
 def search_sessions(query: str, limit: int = 15) -> list[dict]:

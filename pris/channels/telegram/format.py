@@ -7,13 +7,14 @@ from functools import partial
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.methods import SendMessage, TelegramMethod
-from aiogram.types import InlineKeyboardMarkup, Message
+from aiogram.methods import SendDocument, SendMessage, TelegramMethod
+from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, LinkPreviewOptions, Message
 
 log = logging.getLogger("pris.telegram.format")
 
 # Bot API: a message text is "1-4096 characters after entities parsing".
 MAX_TG_LEN = 4096
+MAX_INLINE_DIFF_CHARS = 3500
 
 # A fenced block: an opening line of three backticks with an optional language, then the lines up to a
 # line that holds only the closing fence. Groups: language (its first 40 characters, so the tag that
@@ -112,6 +113,33 @@ async def send_answer(bot: Bot, chat_id: int, topic_id: int | None, text: str) -
     rest is sent as written."""
     for message in answer_html(text):
         await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=message, parse_mode="HTML"))
+
+
+async def send_brain_notice(bot: Bot, chat_id: int, topic_id: int | None, event: dict) -> None:
+    """Sends a brain commit notice: file list + diff as a code block in a collapsed quote,
+    or as a .diff document when len(diff) > 3500 or the rendered HTML exceeds MAX_TG_LEN."""
+    short = event["commit"][:7]
+    files = ", ".join(event["files"])
+    diff = event["diff"]
+    inline = (
+        f"<b>brain</b> <code>{short}</code>: {html.escape(files, quote=False)}\n"
+        f'<blockquote expandable><pre><code class="language-diff">{html.escape(diff, quote=False)}</code></pre></blockquote>'
+    )
+    if len(diff) > MAX_INLINE_DIFF_CHARS or rendered_tg_len(inline) > MAX_TG_LEN:
+        await send_api(bot, SendDocument(
+            chat_id=chat_id,
+            message_thread_id=topic_id,
+            document=BufferedInputFile(diff.encode("utf-8"), filename=f"brain-{short}.diff"),
+            caption=clip(f"brain {short}: {files}", 1024),
+        ))
+        return
+    await send_api(bot, SendMessage(
+        chat_id=chat_id,
+        message_thread_id=topic_id,
+        text=inline,
+        parse_mode="HTML",
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    ))
 
 
 async def reply_plain(

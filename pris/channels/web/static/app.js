@@ -28,6 +28,8 @@ const MAX_IMAGES = 5;
 const MAX_FILES = 10;
 // What the browser can redraw and the model can see; any other file goes to the agent as a file.
 const RASTER = /^image\/(png|jpeg|webp|gif)$/;
+// The server's own test for a slash command: pris.core.commands.COMMAND_RE (with no attachments).
+const COMMAND_RE = /^\/[A-Za-z0-9_]+(?:@\S+)?(?:\s|$)/;
 
 function markdown(text) {
   const html = DOMPurify.sanitize(marked.parse(text));
@@ -177,6 +179,8 @@ class Turn {
   // ev is a user event: the turn's own, shown with what was attached to it.
   attachments(ev) {
     this.asked = true;
+    this.$(".q").textContent = ev.text;
+    delete this.el.dataset.command;
     const box = this.$(".shots");
     for (const name of ev.images) {
       const a = document.createElement("a");
@@ -214,6 +218,34 @@ class Turn {
       box.append(btn);
     }
     box.hidden = items.length === 0;
+  }
+
+  renderBrain(ev) {
+    const box = this.$(".brain");
+    const d = document.createElement("details");
+    d.className = "brain-diff";
+    d.open = true;
+    const s = document.createElement("summary");
+    s.textContent = `Brain · ${ev.commit.slice(0, 7)} · ${ev.files.join(", ")}`;
+    const pre = document.createElement("pre");
+    pre.className = "diff";
+    for (const line of ev.diff.replace(/\n$/, "").split("\n")) {
+      const span = document.createElement("span");
+      if (line.startsWith("diff --git") || line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+        span.className = "diff-meta";
+      } else if (line.startsWith("@@")) {
+        span.className = "diff-hunk";
+      } else if (line.startsWith("+")) {
+        span.className = "diff-add";
+      } else if (line.startsWith("-")) {
+        span.className = "diff-del";
+      }
+      span.textContent = line;
+      pre.append(span);
+    }
+    d.append(s, pre);
+    box.append(d);
+    box.hidden = false;
   }
 
   addStep(who, what, failed) {
@@ -289,6 +321,15 @@ class Turn {
         return;
       case "choices":
         this.renderChoices(ev.items);
+        return;
+      case "notice": {
+        const n = this.$(".notice");
+        n.textContent = ev.text;
+        n.hidden = false;
+        return;
+      }
+      case "brain":
+        this.renderBrain(ev);
         return;
       case "prompt":
         if (ev.agent) this.addNote("Task", ev.text);
@@ -459,6 +500,12 @@ async function follow(r, mine) {
       buffer = buffer.slice(i + 2);
       if (ev.type === "ping") continue;
       if (ev.type === "conversation") { setConversation(ev.id); stopBtn.hidden = ev.id === null; continue; }
+      if (ev.type === "undone") {
+        // Another tab may have added the undone turn after this page loaded an empty thread.
+        const turns = thread.querySelectorAll(".turn:not([data-command])");
+        if (turns.length > 0) turns[turns.length - 1].remove();
+        continue;
+      }
       if (ev.type === "user" && mine.turn.asked) {
         mine.turn.abandon();
         collapseAll();
@@ -513,6 +560,7 @@ async function ask(question, images, files) {
   if (body.classList.contains("empty")) transition(() => setEmpty(false));
   collapseAll();
   const turn = new Turn(question, Date.now());
+  if (images.length === 0 && files.length === 0 && COMMAND_RE.test(question)) turn.el.dataset.command = "1";
   turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
   const controller = new AbortController();
   let r;
@@ -575,6 +623,7 @@ async function steer(question, images, files) {
 // lose the reply.
 async function command(question) {
   const turn = new Turn(question, Date.now());
+  if (COMMAND_RE.test(question)) turn.el.dataset.command = "1";
   turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
   let r;
   try {
@@ -878,8 +927,7 @@ form.onsubmit = (e) => {
   const files = attachments.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data }));
   attachments = [];
   renderTray(false);
-  // The server's own test for a slash command: pris.core.commands.COMMAND_RE and no attachments.
-  const isCommand = images.length === 0 && files.length === 0 && /^\/[A-Za-z0-9_]+(?:@\S+)?(?:\s|$)/.test(q);
+  const isCommand = images.length === 0 && files.length === 0 && COMMAND_RE.test(q);
   if (!busy || stream === null) ask(q, images, files);
   else if (isCommand) command(q);
   else steer(q, images, files);

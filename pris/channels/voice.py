@@ -7,12 +7,14 @@ import time
 import uuid
 
 import httpx
+from aiogram import Bot
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from pris.channels.telegram.format import send_brain_notice
 from pris.core import db
 from pris.core.config import Config, VoiceAnnounceConfig, load_config, load_prompt
-from pris.core.runtime import TurnOutput, collect_turn_output, is_running, start_or_steer
+from pris.core.runtime import Started, TurnOutput, collect_turn_output, is_running, start_or_steer
 
 log = logging.getLogger("pris.voice")
 
@@ -22,6 +24,24 @@ voice_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, max_body_si
 _voice_lock = asyncio.Lock()
 # asyncio keeps only weak references to tasks: a late answer must stay referenced until it is announced.
 _late_answers: set[asyncio.Task] = set()
+_bot: Bot | None = None
+
+
+def set_bot(bot: Bot | None) -> None:
+    global _bot
+    _bot = bot
+
+
+async def _collect_and_notify(cfg: Config, started: Started) -> TurnOutput:
+    out = await collect_turn_output(started)
+    # Telegram is optional by design: voice diff notices are sent only when Telegram is configured.
+    if out.brain and cfg.telegram is not None:
+        if _bot is None:
+            raise RuntimeError("voice channel has no Telegram bot for brain diff notices")
+        admin_id = cfg.admin_telegram_id()
+        for ev in out.brain:
+            await send_brain_notice(_bot, admin_id, None, ev)
+    return out
 
 
 def _spoken(out: TurnOutput) -> str:
@@ -136,7 +156,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
         if not busy:
             db.set_chat_state("voice", active_conversation_id=conv_id)
 
-    collecting = asyncio.create_task(collect_turn_output(started))
+    collecting = asyncio.create_task(_collect_and_notify(cfg, started))
     # announce is optional by design: when omitted, wait for completion instead of returning ack early.
     if voice_cfg.announce is None:
         reply = _spoken(await collecting)

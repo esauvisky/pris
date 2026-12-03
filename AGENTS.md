@@ -9,9 +9,11 @@ src/
 ├── config.example.json
 ├── deploy/                 # systemd unit templates (run as root)
 ├── prompts/                # shipped terse English default prompts
+├── templates/              # starter persona files for `pris init`
 └── pris/
-    ├── __main__.py         # supervisor: boots only configured channels
-    ├── core/               # config, db, agent, runtime, commands, speech
+    ├── __main__.py         # supervisor and CLI: python -m pris, init <root>
+    ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
+    ├── core/               # config, db, agent, runtime, commands, speech, brain
     ├── channels/           # web/, telegram/, voice.py, cron.py
     └── tools/              # built-in MCP server & tool modules
 ```
@@ -50,6 +52,12 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Per-chat `/model` and `/effort` live in `chat_state` and override the profile.
 - A cron job's `model` overrides the cron profile.
 - Skill frontmatter: `effort:` is applied by the CLI, `model:` by the harness (PostToolUse hook of `Skill`, main agent only).
+
+## Brain Versioning
+
+- `$PRIS_ROOT/brain` is a git repository committed by the harness (`external changes` before a turn, `<channel> <user>: <title>` after a `result`).
+- Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (admin DM for voice and cron).
+- `/undo` reverts the turn's brain commits, deletes its events, and rewinds the CLI session (`resume_session_at` + `fork_session`); `/retry` undoes and resends with current model/effort.
 
 ## Terse English Defaults
 

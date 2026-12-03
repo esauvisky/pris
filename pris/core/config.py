@@ -181,6 +181,15 @@ class Config:
             raise RuntimeError("telegram is not configured")
         return self.telegram.resolve_target(target)
 
+    def admin_telegram_id(self) -> int:
+        """Telegram user id of the admin. Until piece 3 adds users, resolved from web.username."""
+        if self.telegram is None:
+            raise RuntimeError("telegram is not configured")
+        if self.web is None:
+            raise RuntimeError("web is not configured")
+        chat_id, _ = self.telegram.resolve_target(self.web.username)
+        return chat_id
+
     def child_env(self) -> dict[str, str]:
         env = load_env_file(ENV_PATH)
         env.update({
