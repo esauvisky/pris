@@ -1,14 +1,12 @@
 import asyncio
 import base64
 import html
-import json
 import logging
 import re
 import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -33,32 +31,15 @@ TZ = ZoneInfo("America/Sao_Paulo")
 MAX_TG_LEN = 4096
 # Seconds between two writes of a progress message: Telegram rate-limits edits.
 EDIT_INTERVAL = 2.0
-# Character caps per thought, tool argument, and narration line inside a cycle quote.
-THOUGHT_CHARS = 500
-TOOL_CHARS = 260
+# Character cap per thinking paragraph or narration block inside the progress quote.
+THOUGHT_CHARS = 700
 LINE_CHARS = 500
-# Room kept in a progress message for the note that counts omitted older cycles.
-DROPPED_NOTE_ROOM = 96
+# Room kept in a progress message for the summary line and omitted-paragraphs note.
+HEADER_ROOM = 160
 
-RUNNING_MARK = "⏳"
-OK_MARK = "✓"
-FAILED_MARK = "✗"
-QUOTE_OPEN = "<blockquote expandable>"
+QUOTE_EXPANDED = "<blockquote>"
+QUOTE_COLLAPSED = "<blockquote expandable>"
 QUOTE_CLOSE = "</blockquote>"
-
-# Built-in tools whose input has one argument that says what the call does.
-MAIN_ARGUMENT = {
-    "Bash": "command",
-    "Read": "file_path",
-    "Write": "file_path",
-    "Edit": "file_path",
-    "Grep": "pattern",
-    "Glob": "pattern",
-    "WebSearch": "query",
-    "WebFetch": "url",
-    "Agent": "description",
-    "Skill": "skill",
-}
 
 # A fenced block: an opening line of three backticks with an optional language, then the lines up to a
 # line that holds only the closing fence. Groups: language (its first 40 characters, so the tag that
@@ -189,7 +170,7 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _one_line(text: str, limit: int = TOOL_CHARS) -> str:
+def _one_line(text: str, limit: int = THOUGHT_CHARS) -> str:
     return _clip(" ".join(text.split()), limit)
 
 
@@ -199,7 +180,7 @@ def _rendered_tg_len(markup: str) -> int:
 
 
 def _secret_values(cfg: Config) -> tuple[str, ...]:
-    """Known token/key strings from config.json to scrub before displaying tool inputs in chat."""
+    """Known token/key strings from config.json to scrub before displaying thinking text in chat."""
     candidates = [
         cfg.telegram_bot_token,
         cfg.cpa_api_key,
@@ -226,73 +207,35 @@ def _who(ev: dict) -> str:
     return "" if ev["agent"] is None else "[subagente] "
 
 
-@dataclass
-class _ToolStep:
-    who: str
-    name: str
-    summary: str
-    mark: str = RUNNING_MARK
+def _plural(n: int, singular: str, plural: str) -> str:
+    return f"{n} {singular if n == 1 else plural}"
 
 
-@dataclass
-class _Cycle:
-    header: str  # HTML-ready header text (italic thought, narration, or steer marker); may be empty
-    tools: list[_ToolStep] = field(default_factory=list)
-
-
-def _render_tool(step: _ToolStep) -> str:
-    prefix = f"{html.escape(step.who, quote=False)}" if step.who else ""
-    name_html = f"<b>{html.escape(step.name, quote=False)}</b>"
-    if not step.summary:
-        return f"{step.mark} {prefix}{name_html}"
-    code_html = f"<code>{html.escape(step.summary, quote=False)}</code>"
-    return f"{step.mark} {prefix}{name_html}\n{code_html}"
-
-
-def _render_cycle(cycle: _Cycle) -> str:
-    body_parts: list[str] = []
-    if cycle.header:
-        body_parts.append(cycle.header)
-    if cycle.tools:
-        body_parts.append("\n".join(_render_tool(t) for t in cycle.tools))
-    body = "\n\n".join(body_parts)
-    return f"{QUOTE_OPEN}{body}{QUOTE_CLOSE}"
-
-
-def _window_cycles(cycles: list[_Cycle], budget: int) -> str:
-    """Renders the newest cycles as stacked expandable blockquotes fitting inside `budget` Telegram chars."""
-    rendered = [_render_cycle(c) for c in cycles]
-    room = budget - DROPPED_NOTE_ROOM
-    kept: list[str] = []
-    for block in reversed(rendered):
-        cost = _rendered_tg_len(block) + 1
-        if kept and room - cost < 0:
-            break
-        room -= cost
-        kept.append(block)
-    dropped = len(rendered) - len(kept)
-    if dropped:
-        kept.append(f"<i>… {dropped} ciclos anteriores omitidos</i>")
-    return "\n".join(reversed(kept))
+def _format_duration(seconds: float) -> str:
+    secs = max(1, round(seconds))
+    if secs < 60:
+        return f"{secs}s"
+    mins, rem = divmod(secs, 60)
+    return f"{mins}m {rem}s" if rem else f"{mins}m"
 
 
 class Progress:
-    """The one message that shows the steps of a turn while it runs: each thinking cycle as its own
-    expandable blockquote with its tool calls below inside <code> blocks.
-
-    add() takes every event of the turn and only updates the cycle list. A writer task renders the list
-    as HTML and edits the Telegram message at most once per EDIT_INTERVAL. finish() flushes the final
-    state. A turn that has no step never creates the message."""
+    """The one message that shows thinking paragraphs in an expanded blockquote with a summary line
+    at the top while the turn runs. On finish(), it collapses into an expandable blockquote and
+    places the reply right below it in the same message when it fits."""
 
     def __init__(self, bot: Bot, chat_id: int, topic_id: int | None, cfg: Config) -> None:
         self._bot = bot
         self._chat_id = chat_id
         self._topic_id = topic_id
         self._secrets = _secret_values(cfg)
-        self._cycles: list[_Cycle] = []
-        self._tool_step: dict[str, _ToolStep] = {}
-        # The newest text of the main agent. It becomes a narration cycle when anything follows it; the
-        # text a turn ends with is the answer, which is sent as its own message.
+        self._started = time.monotonic()
+        self._paragraphs: list[str] = []
+        self._thought_count = 0
+        self._tool_count = 0
+        self._tool_errors = 0
+        # The newest text of the main agent. It becomes a narration paragraph when anything follows it;
+        # the text a turn ends with is the answer.
         self._held: str | None = None
         self._seen_user = False
         self._message_id: int | None = None
@@ -306,41 +249,21 @@ class Progress:
         match ev["type"]:
             case "thinking":
                 self._commit_narration()
+                self._thought_count += 1
                 thought = _one_line(_scrub(ev["text"], self._secrets), THOUGHT_CHARS)
                 who = html.escape(_who(ev), quote=False)
-                header = f"<i>{who}{html.escape(thought, quote=False)}</i>" if thought else f"<i>{who}pensando…</i>"
-                self._cycles.append(_Cycle(header=header))
+                para = f"<i>{who}{html.escape(thought, quote=False)}</i>" if thought else f"<i>{who}pensando…</i>"
+                self._paragraphs.append(para)
                 self._dirty.set()
             case "tool_use":
                 self._commit_narration()
-                name, tool_input = ev["name"], ev["input"]
-                key = MAIN_ARGUMENT.get(name)
-                if key in tool_input:
-                    summary = str(tool_input[key])
-                else:
-                    # MCP tools and the other built-ins: every argument. The input is model output, so this is also
-                    # how a call that lacks its main argument is shown (the CLI rejects it and the result marks it).
-                    summary = ", ".join(
-                        f"{k}={v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}"
-                        for k, v in tool_input.items()
-                    )
-                shown = name.removeprefix("mcp__").replace("__", ".")
-                step = _ToolStep(
-                    who=_who(ev),
-                    name=shown,
-                    summary=_one_line(_scrub(summary, self._secrets), TOOL_CHARS) if summary else "",
-                )
-                if not self._cycles:
-                    self._cycles.append(_Cycle(header=""))
-                self._cycles[-1].tools.append(step)
-                self._tool_step[ev["id"]] = step
-                self._dirty.set()
-            # The call of a result can predate this message: a Telegram message steered into a turn
-            # that the web chat started is collected from the middle of that turn.
-            case "tool_result" if ev["tool_use_id"] in self._tool_step:
-                step = self._tool_step[ev["tool_use_id"]]
-                step.mark = FAILED_MARK if ev["is_error"] else OK_MARK
-                self._dirty.set()
+                self._tool_count += 1
+                if self._paragraphs:
+                    self._dirty.set()
+            case "tool_result" if ev["is_error"]:
+                self._tool_errors += 1
+                if self._paragraphs:
+                    self._dirty.set()
             case "text" if ev["text"].strip() and ev["agent"] is None:
                 self._commit_narration()
                 self._held = ev["text"]
@@ -348,13 +271,13 @@ class Progress:
                 self._commit_narration()
                 line = _one_line(_scrub(ev["text"], self._secrets), LINE_CHARS)
                 who = html.escape(_who(ev), quote=False)
-                self._cycles.append(_Cycle(header=f"{who}{html.escape(line, quote=False)}"))
+                self._paragraphs.append(f"{who}{html.escape(line, quote=False)}")
                 self._dirty.set()
             # The first user event is the message this turn answers; a later one was steered into it.
             case "user" if self._seen_user:
                 self._commit_narration()
                 line = _one_line(ev["text"], LINE_CHARS)
-                self._cycles.append(_Cycle(header=f"<b>» nova mensagem:</b> {html.escape(line, quote=False)}"))
+                self._paragraphs.append(f"<b>» nova mensagem:</b> {html.escape(line, quote=False)}")
                 self._dirty.set()
             case "user":
                 self._seen_user = True
@@ -364,9 +287,39 @@ class Progress:
             text = _scrub(self._held, self._secrets)
             lines = [_clip(line.rstrip(), LINE_CHARS) for line in text.splitlines() if line.strip()]
             if lines:
-                self._cycles.append(_Cycle(header=html.escape("\n".join(lines), quote=False)))
+                self._paragraphs.append(html.escape("\n".join(lines), quote=False))
             self._held = None
             self._dirty.set()
+
+    def _summary(self, *, finished: bool) -> str:
+        parts = ["✦ <b>pensou</b>" if finished else "⏳ <b>pensando</b>"]
+        if self._thought_count > 1:
+            parts.append(_plural(self._thought_count, "passo", "passos"))
+        if self._tool_count:
+            tool_part = _plural(self._tool_count, "ação", "ações")
+            if self._tool_errors:
+                tool_part += f" ({_plural(self._tool_errors, 'erro', 'erros')})"
+            parts.append(tool_part)
+        parts.append(_format_duration(time.monotonic() - self._started))
+        return " · ".join(parts)
+
+    def _render_quote(self, *, collapsed: bool, budget: int) -> str:
+        header = self._summary(finished=collapsed)
+        room = budget - HEADER_ROOM
+        kept: list[str] = []
+        for para in reversed(self._paragraphs):
+            cost = _rendered_tg_len(para) + 2
+            if kept and room - cost < 0:
+                break
+            room -= cost
+            kept.append(para)
+        dropped = len(self._paragraphs) - len(kept)
+        parts = [header]
+        if dropped:
+            parts.append(f"<i>… {dropped} anteriores omitidos</i>")
+        parts.extend(reversed(kept))
+        opener = QUOTE_COLLAPSED if collapsed else QUOTE_EXPANDED
+        return f"{opener}" + "\n\n".join(parts) + QUOTE_CLOSE
 
     async def _write_loop(self) -> None:
         while True:
@@ -374,9 +327,9 @@ class Progress:
             if self._ended.is_set():
                 return
             self._dirty.clear()
-            if not self._cycles:
+            if not self._paragraphs:
                 continue
-            await self._write(_window_cycles(self._cycles, MAX_TG_LEN))
+            await self._write(self._render_quote(collapsed=False, budget=MAX_TG_LEN))
             # Nothing more is written for EDIT_INTERVAL, unless the turn ends first.
             try:
                 await asyncio.wait_for(self._ended.wait(), timeout=EDIT_INTERVAL)
@@ -407,22 +360,27 @@ class Progress:
             ))
         self._shown = text
 
-    async def finish(self, answer: str) -> None:
-        """Ends the live updates and flushes the final stacked expandable quotes. `answer` is the final
-        text of the turn: the model's last text is listed only when it is not that answer."""
+    async def finish(self, answer: str, answer_msgs: list[str]) -> list[str]:
+        """Stops live updates, collapses the blockquote, and appends the reply below it in the same
+        message when it fits. Returns any remaining answer messages that still need to be sent."""
         self._ended.set()
         self._dirty.set()
         await self._writer
         if self._held is not None and self._held.strip() != answer.strip():
             self._commit_narration()
-        if not self._cycles:
-            return
-        # Any tool call that never received a result before shutdown/stop is marked done instead of ⏳.
-        for cycle in self._cycles:
-            for step in cycle.tools:
-                if step.mark == RUNNING_MARK:
-                    step.mark = OK_MARK
-        await self._write(_window_cycles(self._cycles, MAX_TG_LEN))
+        if not self._paragraphs:
+            return answer_msgs
+        if answer_msgs:
+            first_len = _rendered_tg_len(answer_msgs[0])
+            quote_budget = MAX_TG_LEN - first_len - 2
+            if quote_budget >= HEADER_ROOM + 200:
+                quote = self._render_quote(collapsed=True, budget=quote_budget)
+                combined = f"{quote}\n\n{answer_msgs[0]}"
+                if _rendered_tg_len(combined) <= MAX_TG_LEN:
+                    await self._write(combined)
+                    return answer_msgs[1:]
+        await self._write(self._render_quote(collapsed=True, budget=MAX_TG_LEN))
+        return answer_msgs
 
     def stop(self) -> None:
         """Ends the writer task when the handler leaves without finish(). After finish() it does nothing."""
@@ -481,6 +439,40 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             await msg.answer("nada rodando.")
             return
         await msg.answer("parado.")
+
+    # Short aliases for the proxy's LiteLLM model groups. A bare name ("quality-first") maps to the group id;
+    # a full id ("groups/uncensored" or a concrete model) passes through unchanged.
+    MODE_ALIASES: dict[str, str] = {
+        "quality-first": "groups/quality-first",
+        "speed-first": "groups/speed-first",
+        "heavy-thinkers": "groups/heavy-thinkers",
+        "helpers": "groups/helpers",
+        "uncensored": "groups/uncensored",
+        "quality": "groups/quality-first",
+        "speed": "groups/speed-first",
+        "heavy": "groups/heavy-thinkers",
+    }
+
+    @dp.message(Command("mode"))
+    async def cmd_mode(msg: Message, command: CommandObject) -> None:
+        cfg = load_config()
+        if _allowed(cfg, msg) is None:
+            return
+        ck = _chat_key(msg)
+        st = db.get_chat_state(ck)
+        cur = cfg.default_model if st is None or st["model"] is None else st["model"]
+        # args is None when the command came without an argument.
+        if command.args is None:
+            aliases = "\n".join(f"- {a} -> {g}" for a, g in MODE_ALIASES.items())
+            await _reply(bot, msg, f"atual: {cur}\n\nmodos:\n{aliases}\n\nuso: /mode <modo|id>")
+            return
+        arg = command.args.strip()
+        chosen = MODE_ALIASES.get(arg, arg)
+        db.set_chat_state(ck, model=chosen)
+        if chosen == arg:
+            await msg.answer(f"modo: {chosen}")
+        else:
+            await msg.answer(f"modo: {arg} -> {chosen}")
 
     @dp.message(Command("model"))
     async def cmd_model(msg: Message, command: CommandObject) -> None:
@@ -696,11 +688,13 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         progress = Progress(bot, msg.chat.id, tid, cfg)
         try:
             out = await collect_turn_output(started, on_event=progress.add)
+            answer_msgs = _answer_html(out.text)
+            remaining_answers = answer_msgs
             try:
-                await progress.finish(out.text)
+                remaining_answers = await progress.finish(out.text, answer_msgs)
             except TelegramAPIError:
                 # The progress message only mirrors the turn. When Telegram refuses a write to it (the
-                # user deleted it, for one), the answer below is still delivered.
+                # user deleted it, for one), the answer below is still delivered in full.
                 log.exception("Progress message of conversation %s failed", conversation_id)
         finally:
             progress.stop()
@@ -708,9 +702,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             typing_stop.set()
             await typing_task
 
-        # The narration is in the progress message; the answer is the turn's final result text.
-        answer_msgs = _answer_html(out.text)
-        for message in answer_msgs:
+        for message in remaining_answers:
             await _send(bot, SendMessage(chat_id=msg.chat.id, message_thread_id=tid, text=message, parse_mode="HTML"))
         if out.error is not None:
             log.error("Turn of conversation %s failed: %s", conversation_id, out.error)
@@ -745,6 +737,7 @@ async def setup_bot_commands(bot: Bot) -> None:
         BotCommand(command="new", description="Nova sessão"),
         BotCommand(command="stop", description="Parar execução atual"),
         BotCommand(command="model", description="Ver ou trocar modelo"),
+        BotCommand(command="mode", description="Trocar modo (grupo de modelos)"),
         BotCommand(command="cron", description="Listar agendamentos"),
         BotCommand(command="status", description="Status da Pris"),
     ])
