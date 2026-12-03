@@ -1,4 +1,7 @@
 import json
+import os
+import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +37,25 @@ from pris.core.config import (
 )
 
 STATIC_ADMIN = Path(__file__).parent / "static" / "admin"
+
+_MEMORY_ROOT_FILES = ("MEMORY.md", "USER.md")
+_MEMORY_FILE_RE = re.compile(r"memory/[A-Za-z0-9][A-Za-z0-9._-]*\.md")
+
+
+def _memory_path(name: str) -> Path:
+    if name not in _MEMORY_ROOT_FILES and _MEMORY_FILE_RE.fullmatch(name) is None:
+        raise HTTPException(400, f"invalid memory file name: {name!r}")
+    path = BRAIN_DIR / name
+    if path.is_symlink():
+        raise HTTPException(400, f"memory file is a symlink: {name}")
+    if not path.resolve().is_relative_to(BRAIN_DIR.resolve()):
+        raise HTTPException(400, f"memory path escapes the brain: {name}")
+    return path
+
+
+def _memory_entry(path: Path) -> dict:
+    st = path.stat()
+    return {"name": path.relative_to(BRAIN_DIR).as_posix(), "size": st.st_size, "mtime": st.st_mtime}
 
 
 class UserCreateIn(BaseModel):
@@ -185,8 +207,61 @@ def install_admin_routes(app: FastAPI) -> None:
             "mcp_servers": status.get_mcp_states(cfg),
             "running_turns": runtime.list_running_turns(),
             "pending_questions": db.list_pending_questions(),
+            "chat_overrides": db.list_chat_overrides(),
             "recent_errors": status.LOG_BUFFER.recent_errors(secrets=cfg.secret_values()),
         }
+
+    @app.get("/api/admin/usage")
+    def admin_usage(days: int = 7, admin: User = Depends(require_admin)) -> dict:
+        if days < 1 or days > 365:
+            raise HTTPException(400, "days must be between 1 and 365")
+        return db.usage_report(days)
+
+    @app.get("/api/admin/browser")
+    def admin_browser(admin: User = Depends(require_admin)) -> dict:
+        browser = load_config().browser
+        if browser is None:
+            return {"configured": False}
+        return {"configured": True, "url": browser.novnc_url, "password": browser.vnc_password}
+
+    @app.get("/api/admin/memory")
+    def admin_memory_list(admin: User = Depends(require_admin)) -> dict:
+        files = [BRAIN_DIR / n for n in _MEMORY_ROOT_FILES if (BRAIN_DIR / n).is_file()]
+        files += sorted((BRAIN_DIR / "memory").glob("*.md"), key=lambda p: p.name)
+        return {"files": [_memory_entry(p) for p in files]}
+
+    @app.get("/api/admin/memory/{name:path}")
+    def admin_memory_get(name: str, admin: User = Depends(require_admin)) -> dict:
+        path = _memory_path(name)
+        if not path.is_file():
+            raise HTTPException(404, f"memory file not found: {name}")
+        return {"name": name, "content": path.read_text(encoding="utf-8")}
+
+    @app.put("/api/admin/memory/{name:path}")
+    def admin_memory_put(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        path = _memory_path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".part")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(body.content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+        return {"name": name, "size": path.stat().st_size}
+
+    @app.delete("/api/admin/memory/{name:path}", status_code=204)
+    def admin_memory_delete(name: str, admin: User = Depends(require_admin)) -> Response:
+        path = _memory_path(name)
+        if name in _MEMORY_ROOT_FILES:
+            raise HTTPException(400, f"{name} cannot be deleted")
+        if not path.is_file():
+            raise HTTPException(404, f"memory file not found: {name}")
+        path.unlink()
+        return Response(status_code=204)
 
     @app.post("/api/admin/restart", status_code=202)
     async def admin_restart(admin: User = Depends(require_admin)) -> dict:

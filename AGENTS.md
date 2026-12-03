@@ -15,8 +15,8 @@ src/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, passwd <user>
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # set an admin password (`python -m pris passwd <user>`)
-    ├── core/               # config, db, agent, runtime, commands, speech, brain, status, restart
-    ├── channels/           # web/ (app.py, auth.py, admin.py, static/, static/admin/), telegram/, voice.py, cron.py
+    ├── core/               # config, db, agent, runtime, commands, speculation, speech, brain, status, restart
+    ├── channels/           # web/ (app.py, auth.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
     └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system)
 ```
 
@@ -59,7 +59,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Agent Profiles
 
-- `config.json["agents"]` has one profile per agent (`chat`, `voice`, `cron`, `reflect`): `model`, `effort`, `subagent.model`, `subagent.effort`.
+- `config.json["agents"]` has one profile per agent (`chat`, `voice`, `cron`, `reflect`; the `webhook` channel uses `chat`): `model`, `effort`, `subagent.model`, `subagent.effort`.
 - `pris.core.config.CHANNEL_AGENT` maps a channel to its profile. A new channel adds its entry there.
 - Per-chat `/model` and `/effort` live in `chat_state` and override the profile.
 - A cron job's `model` overrides the cron profile.
@@ -71,6 +71,21 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (admin DM for voice and cron).
 - `/undo` reverts the turn's brain commits, deletes its events, and rewinds the CLI session (`resume_session_at` + `fork_session`); `/retry` undoes and resends with current model/effort.
 
+## Model and Effort Choices
+
+- `/model` and `/effort` without args return choice pills plus a `default` pill; `/model default` and `/effort default` clear the per-chat override (`chat_state` field NULL) so the agent profile applies again.
+
+## Voice Debounce and Side-Effect Gate
+
+- A voice request merges into the previous one when that request's reply is still pending or was returned less than `voice.merge_seconds` ago (optional, default 4.0). The previous turn is stopped (`runtime.stop_turn`), the new turn runs `merge_utterances(previous, new)` in the same conversation, and the earlier HTTP request returns an empty-content reply (Home Assistant then speaks nothing; unverified). A request whose reply was the late-answer ack is not merged. Side effects the stopped turn already ran may be repeated.
+- `pris/core/speculation.py` gates voice turns: a `PreToolUse` hook in `agent.py` makes every tool outside `READ_ONLY_TOOLS` wait until `voice.confirm_seconds` (optional, default 2.0) have passed with no newer request in the conversation. Read-only tools and thinking run immediately.
+
+## Webhook Channel
+
+- Optional `config.json["webhook"]`: `host`, `port`, `hooks: {name: {token, user, full_access, prompt_template, announce_to_telegram}}`. Served on its own uvicorn port (like voice), not on the web app, which is open on the LAN.
+- `POST /hook/<name>` with `Authorization: Bearer <token>` (`hmac.compare_digest`; unknown name and wrong token both return 401). The JSON body replaces `{{body}}` in `prompt_template`; a new conversation with source `webhook` and the `chat` agent profile starts, and `{conversation_id}` returns with 202. With `announce_to_telegram` the reply goes to the admin's DM; brain notices go there whenever Telegram is configured.
+- Hooks are edited in the admin `#config` webhook card; recent webhook conversations show in `#history`; the channel state shows in `#status`.
+
 ## Users & Access
 
 - `config.json["users"]` defines users: `role` (`admin` or `user`), optional `telegram_id`, admin-only `password_hash`, and `full_access`.
@@ -80,10 +95,14 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Admin Panel
 
-- `/admin` is a hash-routed SPA (`#status`, `#users`, `#agents`, `#prompts`, `#history`, `#cron`, `#brain`, `#skills`, `#config`, `#logs`) backed by `/api/admin/*` and protected by admin session auth.
+- `/admin` is a hash-routed SPA (`#status`, `#users`, `#agents`, `#prompts`, `#history`, `#usage`, `#memory`, `#browser`, `#cron`, `#brain`, `#skills`, `#config`, `#logs`) backed by `/api/admin/*` and protected by admin session auth.
 - Every write goes through `pris.core`; `config.json` and `.env` are written atomically with mode `0o600`.
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
 - Disabled skills are stored as `$PRIS_ROOT/brain/skills/<name>/SKILL.md.disabled`. Symlinked shipped skills are read-only and cannot be edited or disabled.
+- `#usage` shows token and cost totals per day, model, and channel (`GET /api/admin/usage?days=N`) from the `usage` table, one row per turn written by `runtime._drive` from the `result` event.
+- `#memory` edits `brain/MEMORY.md`, `brain/USER.md`, and `brain/memory/*.md` (atomic writes, other paths rejected); the next turn's external-change commit records edits.
+- `#browser` embeds noVNC from `browser.novnc_url` (shown only when set); the VNC password is returned unmasked only by the admin-authenticated `GET /api/admin/browser`, never by the config view.
+- `#status` lists the per-chat `/model` and `/effort` overrides read-only.
 - Live service logs and recent errors are served from the in-memory `pris.core.status.LOG_BUFFER` ring buffer with secrets scrubbed.
 
 ## Nightly Reflection
@@ -124,6 +143,8 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 - `$PRIS_ROOT/.env` (injected into the agent shell environment and secret scrubber)
 - `$PRIS_ROOT/config.json["mcp_servers"]` (dynamically registered MCP servers)
 - `$PRIS_ROOT/config.json["voice"]["announce"]` (generic HTTP webhook for late voice replies)
+- `$PRIS_ROOT/config.json["voice"]["follow_up"]` (optional second generic webhook with the same `{url, headers, body}` shape and `{{message}}` substitution, called instead of `announce` when the late reply ends with a question mark so the satellite can reopen the mic)
+- `$PRIS_ROOT/config.json["webhook"]` (inbound hooks, see Webhook Channel) and `$PRIS_ROOT/config.json["browser"]` (`novnc_url`, `vnc_password`)
 
 ## Operational Notes
 

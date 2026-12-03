@@ -1,0 +1,110 @@
+import asyncio
+import contextlib
+import hmac
+import json
+import logging
+import time
+import uuid
+
+from aiogram import Bot
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from pris.channels.telegram.format import send_answer, send_brain_notice
+from pris.core import status
+from pris.core.config import Config, load_config
+from pris.core.runtime import Started, collect_turn_output, start_or_steer
+
+log = logging.getLogger("pris.webhook")
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    status.set_channel_state("webhook", "up")
+    try:
+        yield
+    finally:
+        status.set_channel_state("webhook", "down")
+
+
+webhook_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
+# asyncio keeps only weak references to tasks: a delivery must stay referenced until it finishes.
+_tasks: set[asyncio.Task] = set()
+_bot: Bot | None = None
+
+
+def set_bot(bot: Bot | None) -> None:
+    global _bot
+    _bot = bot
+
+
+async def _deliver(cfg: Config, started: Started, announce_to_telegram: bool) -> None:
+    out = await collect_turn_output(started)
+    # Telegram is optional by design: notices and replies go to the admin DM only when it is configured.
+    if cfg.telegram is None:
+        return
+    if _bot is None:
+        raise RuntimeError("webhook channel has no Telegram bot")
+    admin_id = cfg.admin_telegram_id()
+    for ev in out.brain:
+        await send_brain_notice(_bot, admin_id, None, ev)
+    if not announce_to_telegram:
+        return
+    # A turn ended by a stop or by shutdown has no answer to send.
+    if out.error is None and out.interrupted:
+        log.warning("Webhook turn interrupted: nothing to deliver")
+        return
+    await send_answer(_bot, admin_id, None, out.text if out.error is None else f"Error: {out.error}")
+
+
+def _log_failure(task: asyncio.Task) -> None:
+    # Cancelled is a real end state: shutdown cancels a delivery still pending.
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.error("Webhook delivery failed", exc_info=exc)
+
+
+@webhook_app.get("/healthz")
+def webhook_healthz() -> dict:
+    return {"ok": True}
+
+
+@webhook_app.post("/hook/{name}")
+async def webhook_post(name: str, request: Request, authorization: str | None = Header(default=None)):
+    cfg = load_config()
+    if cfg.webhook is None:
+        raise RuntimeError("webhook is not configured")
+    hook = cfg.webhook.hooks.get(name)
+    # An unknown name compares against an empty token and fails like a wrong token. Bytes, because
+    # compare_digest raises on a non-ASCII str.
+    expected = "" if hook is None else hook.token
+    token = "" if authorization is None else authorization.removeprefix("Bearer ").strip()
+    if not hmac.compare_digest(token.encode(), expected.encode()) or hook is None:
+        raise HTTPException(401, "invalid token")
+    try:
+        parsed = json.loads(await request.body())
+    except ValueError:
+        raise HTTPException(400, "body must be valid JSON")
+    prompt = hook.prompt_template.replace("{{body}}", json.dumps(parsed, ensure_ascii=False))
+    conv_id = str(uuid.uuid4())
+    started = await start_or_steer(
+        cfg,
+        conv_id,
+        source="webhook",
+        user_name=hook.user,
+        full_access=hook.full_access,
+        prompt=prompt,
+        images=[],
+        user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
+        # No override: a webhook has no /model or /effort, the turn runs on the chat agent profile.
+        model=None,
+        effort=None,
+        title=f"hook {name}",
+    )
+    task = asyncio.create_task(_deliver(cfg, started, hook.announce_to_telegram))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    task.add_done_callback(_log_failure)
+    return JSONResponse({"conversation_id": conv_id}, status_code=202)

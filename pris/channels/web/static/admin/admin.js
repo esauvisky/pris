@@ -261,6 +261,7 @@ async function api(path, opts) {
     }
     throw new ApiError(r.status, detail);
   }
+  if (r.status === 204) return null;
   return r.json();
 }
 
@@ -464,6 +465,35 @@ async function renderStatus(seq) {
         el("tbody", null, channelRows),
       ),
     ),
+  );
+
+  // Chat overrides (read-only)
+  const overrideRows = data.chat_overrides.map((o) =>
+    el(
+      "tr",
+      null,
+      el("td", { className: "mono", textContent: o.chat_key }),
+      el("td", { className: "mono", textContent: o.model !== null ? o.model : "default" }),
+      el("td", { className: "mono", textContent: o.effort !== null ? o.effort : "default" }),
+      el("td", null, timeEl(o.updated_at)),
+    ),
+  );
+  const overridesCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Chat overrides" })),
+    overrideRows.length === 0
+      ? el("div", { className: "card-body muted", textContent: "No per-chat /model or /effort overrides." })
+      : el(
+          "div",
+          { className: "table-wrap" },
+          el(
+            "table",
+            { className: "admin-table" },
+            el("thead", null, el("tr", null, el("th", { textContent: "Chat" }), el("th", { textContent: "Model" }), el("th", { textContent: "Effort" }), el("th", { textContent: "Updated" }))),
+            el("tbody", null, overrideRows),
+          ),
+        ),
   );
 
   // MCP servers table
@@ -734,7 +764,7 @@ async function renderStatus(seq) {
       el("div", null, el("h1", { textContent: "Status" }), pageSub),
       el("div", { className: "head-actions" }, restartBtn, refreshBtn),
     ),
-    el("div", { className: "stack" }, restartCard, turnsCard, questionsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), errorsCard),
+    el("div", { className: "stack" }, restartCard, turnsCard, questionsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), overridesCard, errorsCard),
   );
 }
 
@@ -2433,7 +2463,7 @@ async function renderSkills(seq) {
 // ============================================================
 
 async function renderConfig(seq) {
-  let [cfg, envData] = await Promise.all([api("/api/admin/config"), api("/api/admin/env")]);
+  let [cfg, envData, usersData] = await Promise.all([api("/api/admin/config"), api("/api/admin/env"), api("/api/admin/users")]);
   if (seq !== renderSeq) return;
 
   // --- General card (timezone, session_reset, llm) ---
@@ -2544,6 +2574,29 @@ async function renderConfig(seq) {
   const vWait = el("input", { type: "number", step: "any", min: "0", value: voiceOn ? String(cfg.voice.wait_seconds) : "12" });
   const vAck = el("input", { type: "text", value: voiceOn ? cfg.voice.ack : "Checking, I'll get back to you." });
 
+  const vMerge = el("input", { type: "number", step: "any", min: "0", placeholder: "4", value: voiceOn && cfg.voice.merge_seconds !== null ? String(cfg.voice.merge_seconds) : "" });
+  const vConfirm = el("input", { type: "number", step: "any", min: "0", placeholder: "2", value: voiceOn && cfg.voice.confirm_seconds !== null ? String(cfg.voice.confirm_seconds) : "" });
+
+  const fuOn = voiceOn && cfg.voice.follow_up !== null;
+  const fuEnabled = el("input", { type: "checkbox", checked: fuOn });
+  const fuUrl = el("input", { type: "url", value: fuOn ? cfg.voice.follow_up.url : "" });
+  const fuHeaders = createKvEditor(fuOn ? cfg.voice.follow_up.headers : {}, {
+    keyPlaceholder: "Header name",
+    valuePlaceholder: "Header value",
+    addLabel: "Add header",
+  });
+  const fuBody = el("textarea", {
+    className: "mono",
+    value: fuOn ? JSON.stringify(cfg.voice.follow_up.body, null, 2) : JSON.stringify({ message: "{{message}}" }, null, 2),
+  });
+  const fuFields = el(
+    "div",
+    { className: "form-grid", style: "margin-top:10px", hidden: !fuOn },
+    el("div", { className: "field full" }, el("label", { textContent: "Follow-up webhook URL" }), fuUrl),
+    el("div", { className: "field full" }, el("label", { textContent: "Follow-up headers" }), fuHeaders),
+    el("div", { className: "field full" }, el("label", { textContent: "Follow-up body (JSON)" }), fuBody),
+  );
+
   const annOn = voiceOn && cfg.voice.announce !== null;
   const annEnabled = el("input", { type: "checkbox", checked: annOn });
   const annUrl = el("input", { type: "url", value: annOn ? cfg.voice.announce.url : "" });
@@ -2575,12 +2628,20 @@ async function renderConfig(seq) {
       el("div", { className: "field" }, el("label", { textContent: "API key" }), vKey),
       el("div", { className: "field" }, el("label", { textContent: "Wait seconds" }), vWait),
       el("div", { className: "field full" }, el("label", { textContent: "Early acknowledgement text" }), vAck),
+      el("div", { className: "field" }, el("label", { textContent: "Merge seconds (blank = 4)" }), vMerge),
+      el("div", { className: "field" }, el("label", { textContent: "Confirm seconds (blank = 2)" }), vConfirm),
     ),
     el(
       "div",
       { style: "margin-top:12px" },
       el("label", { className: "check-field" }, annEnabled, el("span", { textContent: "Enable late reply announce webhook" })),
       annFields,
+    ),
+    el(
+      "div",
+      { style: "margin-top:12px" },
+      el("label", { className: "check-field" }, fuEnabled, el("span", { textContent: "Enable follow-up webhook (late reply ending with a question)" })),
+      fuFields,
     ),
   );
   function syncVoice() {
@@ -2591,7 +2652,9 @@ async function renderConfig(seq) {
     vWait.disabled = !vOn;
     annFields.hidden = !aOn;
     annUrl.disabled = !vOn || !aOn;
+    fuFields.hidden = !fuEnabled.checked;
   }
+  fuEnabled.addEventListener("change", syncVoice);
   voiceEnabled.addEventListener("change", syncVoice);
   annEnabled.addEventListener("change", syncVoice);
   syncVoice();
@@ -2621,8 +2684,21 @@ async function renderConfig(seq) {
                 body: parsedBody,
               };
             }
+            let followUpPatch = null;
+            if (fuEnabled.checked) {
+              let parsedFu;
+              try {
+                parsedFu = JSON.parse(fuBody.value);
+              } catch (parseErr) {
+                throw new Error(`Voice follow-up body must be valid JSON: ${parseErr.message}`);
+              }
+              followUpPatch = { url: fuUrl.value.trim(), headers: fuHeaders.readMap(), body: parsedFu };
+            }
             voicePatch = {
               enabled: true,
+              merge_seconds: vMerge.value === "" ? null : Number(vMerge.value),
+              confirm_seconds: vConfirm.value === "" ? null : Number(vConfirm.value),
+              follow_up: followUpPatch,
               host: vHost.value.trim(),
               port: Number(vPort.value),
               api_key: vKey.value,
@@ -2713,6 +2789,159 @@ async function renderConfig(seq) {
       ),
     ),
     el("div", { className: "card-foot" }, chSaveBtn),
+  );
+
+  // --- Webhook channel card ---
+  const whOn = cfg.webhook.enabled;
+  const whEnabled = el("input", { type: "checkbox", checked: whOn });
+  const whHost = el("input", { type: "text", value: whOn ? cfg.webhook.host : "127.0.0.1" });
+  const whPort = el("input", { type: "number", value: whOn ? String(cfg.webhook.port) : "8650" });
+  const whHooksHost = el("div", { className: "stack" });
+  const hookRows = [];
+  function addHook(name, hook) {
+    const nameInput = el("input", { type: "text", className: "mono", value: name, placeholder: "hook name" });
+    const pathHint = el("span", { className: "muted mono" });
+    const syncPath = () => { pathHint.textContent = `POST /hook/${nameInput.value.trim()}`; };
+    nameInput.addEventListener("input", syncPath);
+    syncPath();
+    const token = el("input", { type: "text", className: "mono", value: hook.token });
+    const userSel = el(
+      "select",
+      null,
+      usersData.users.map((u) => el("option", { value: u.name, textContent: u.name, selected: u.name === hook.user })),
+    );
+    const fullAccess = el("input", { type: "checkbox", checked: hook.full_access });
+    const tpl = el("textarea", { className: "mono", value: hook.prompt_template });
+    const toTg = el("input", { type: "checkbox", checked: hook.announce_to_telegram });
+    const block = el(
+      "div",
+      { className: "hook-block form-grid" },
+      el("div", { className: "field" }, el("label", { textContent: "Name" }), nameInput, pathHint),
+      el("div", { className: "field" }, el("label", { textContent: "Bearer token" }), token),
+      el("div", { className: "field" }, el("label", { textContent: "User" }), userSel),
+      el("div", { className: "field" }, el("label", { className: "check-field" }, fullAccess, el("span", { textContent: "Full access" }))),
+      el("div", { className: "field full" }, el("label", { textContent: "Prompt template ({{body}} = JSON request body)" }), tpl),
+      el("div", { className: "field" }, el("label", { className: "check-field" }, toTg, el("span", { textContent: "Announce reply to Telegram admin" }))),
+      el("div", { className: "field" }, el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: "Remove hook",
+        onClick: () => {
+          block.remove();
+          hookRows.splice(hookRows.indexOf(row), 1);
+        },
+      })),
+    );
+    const row = { block, nameInput, token, userSel, fullAccess, tpl, toTg };
+    hookRows.push(row);
+    whHooksHost.append(block);
+  }
+  if (whOn) for (const [n, h] of Object.entries(cfg.webhook.hooks)) addHook(n, h);
+  const whAddBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    textContent: "Add hook",
+    onClick: () => addHook("", { token: "", user: usersData.users[0].name, full_access: false, prompt_template: "{{body}}", announce_to_telegram: false }),
+  });
+  const whFields = el(
+    "div",
+    { style: "margin-top:10px", hidden: !whOn },
+    el(
+      "div",
+      { className: "form-grid" },
+      el("div", { className: "field" }, el("label", { textContent: "Host" }), whHost),
+      el("div", { className: "field" }, el("label", { textContent: "Port" }), whPort),
+    ),
+    whHooksHost,
+    el("div", { style: "margin-top:10px" }, whAddBtn),
+  );
+  whEnabled.addEventListener("change", () => { whFields.hidden = !whEnabled.checked; });
+  const whRecent = el("div", { className: "stack" });
+  const whRecentData = await api("/api/admin/history?source=webhook&limit=5");
+  if (seq !== renderSeq) return;
+  for (const c of whRecentData.conversations) {
+    whRecent.append(
+      el(
+        "div",
+        { className: "badge-row" },
+        badge(c.source, "accent"),
+        el("a", { href: `#history/${encodeURIComponent(c.id)}`, className: "mono", textContent: c.id.slice(0, 12) }),
+        el("span", { textContent: c.title !== null ? c.title : "" }),
+      ),
+    );
+  }
+  const whSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save webhook" });
+  const webhookCard = el(
+    "form",
+    {
+      className: "card",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(whSaveBtn, async () => {
+          let patch = { enabled: false };
+          if (whEnabled.checked) {
+            const hooks = {};
+            for (const r of hookRows) {
+              hooks[r.nameInput.value.trim()] = {
+                token: r.token.value,
+                user: r.userSel.value,
+                full_access: r.fullAccess.checked,
+                prompt_template: r.tpl.value,
+                announce_to_telegram: r.toTg.checked,
+              };
+            }
+            patch = { enabled: true, host: whHost.value.trim(), port: Number(whPort.value), hooks };
+          }
+          cfg = await api("/api/admin/config", { method: "PUT", body: { webhook: patch } });
+          showOk("Webhook settings saved.");
+          await renderConfig(seq);
+        });
+      },
+    },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Webhook channel" })),
+    el(
+      "div",
+      { className: "card-body" },
+      el("label", { className: "check-field" }, whEnabled, el("span", { textContent: "Enable webhook channel" })),
+      whFields,
+      el("h3", { className: "subsection-title", textContent: "Recent webhook conversations" }),
+      whRecentData.conversations.length === 0 ? el("div", { className: "muted", textContent: "None yet." }) : whRecent,
+    ),
+    el("div", { className: "card-foot" }, whSaveBtn),
+  );
+
+  // --- Browser card ---
+  const brOn = cfg.browser.enabled;
+  const brEnabled = el("input", { type: "checkbox", checked: brOn });
+  const brUrl = el("input", { type: "url", value: brOn ? cfg.browser.novnc_url : "" });
+  const brPass = el("input", { type: "text", className: "mono", value: brOn && cfg.browser.vnc_password !== null ? cfg.browser.vnc_password : "" });
+  const brFields = el(
+    "div",
+    { className: "form-grid", style: "margin-top:10px", hidden: !brOn },
+    el("div", { className: "field full" }, el("label", { textContent: "noVNC URL" }), brUrl),
+    el("div", { className: "field full" }, el("label", { textContent: "VNC password (blank = none)" }), brPass),
+  );
+  brEnabled.addEventListener("change", () => { brFields.hidden = !brEnabled.checked; });
+  const brSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save browser" });
+  const browserCard = el(
+    "form",
+    {
+      className: "card",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(brSaveBtn, async () => {
+          const patch = brEnabled.checked
+            ? { enabled: true, novnc_url: brUrl.value.trim(), vnc_password: trimOrNull(brPass.value) }
+            : { enabled: false };
+          cfg = await api("/api/admin/config", { method: "PUT", body: { browser: patch } });
+          showOk("Browser settings saved.");
+          await renderConfig(seq);
+        });
+      },
+    },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Browser (noVNC)" })),
+    el("div", { className: "card-body" }, el("label", { className: "check-field" }, brEnabled, el("span", { textContent: "Show noVNC browser tab" })), brFields),
+    el("div", { className: "card-foot" }, brSaveBtn),
   );
 
   // --- Speech card (groq, elevenlabs) ---
@@ -3125,6 +3354,8 @@ async function renderConfig(seq) {
       el("div", { className: "inline-notice", textContent: "Port, channel, token, and .env changes take effect on restart. Secrets remain masked as •••••••• unless replaced." }),
       generalCard,
       channelsCard,
+      webhookCard,
+      browserCard,
       speechCard,
       mcpCard,
       envCard,
@@ -3295,6 +3526,219 @@ async function renderLogs(seq) {
 }
 
 // ============================================================
+// #usage, #browser, #memory
+// ============================================================
+
+const fmtInt = (n) => n.toLocaleString("en-US");
+const fmtCost = (n) => `$${n.toFixed(4)}`;
+
+async function renderUsage(seq) {
+  let days = 7;
+  const host = el("div", { className: "stack" });
+  const daySelect = el(
+    "select",
+    { "aria-label": "Days" },
+    [1, 7, 30, 90].map((d) => el("option", { value: String(d), textContent: `Last ${d} day${d === 1 ? "" : "s"}`, selected: d === days })),
+  );
+
+  function usageTable(title, keyLabel, keyField, rows) {
+    return el(
+      "section",
+      { className: "card" },
+      el("div", { className: "card-head" }, el("h2", { textContent: title })),
+      el(
+        "div",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "admin-table" },
+          el(
+            "thead",
+            null,
+            el("tr", null, [keyLabel, "Turns", "Input", "Output", "Cache read", "Cache write", "Cost"].map((h) => el("th", { textContent: h }))),
+          ),
+          el(
+            "tbody",
+            null,
+            rows.map((r) =>
+              el(
+                "tr",
+                null,
+                el("td", { className: "mono", textContent: r[keyField] }),
+                el("td", { textContent: fmtInt(r.turns) }),
+                el("td", { textContent: fmtInt(r.input_tokens) }),
+                el("td", { textContent: fmtInt(r.output_tokens) }),
+                el("td", { textContent: fmtInt(r.cache_read_tokens) }),
+                el("td", { textContent: fmtInt(r.cache_creation_tokens) }),
+                el("td", { textContent: fmtCost(r.cost_usd) }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function load() {
+    const data = await api(`/api/admin/usage?days=${days}`);
+    if (seq !== renderSeq) return;
+    const t = data.totals;
+    const tile = (label, value) => el("div", { className: "usage-tile" }, el("div", { className: "muted", textContent: label }), el("strong", { textContent: value }));
+    host.replaceChildren(
+      el(
+        "div",
+        { className: "usage-tiles" },
+        tile("Turns", fmtInt(t.turns)),
+        tile("Input tokens", fmtInt(t.input_tokens)),
+        tile("Output tokens", fmtInt(t.output_tokens)),
+        tile("Cache read", fmtInt(t.cache_read_tokens)),
+        tile("Cache write", fmtInt(t.cache_creation_tokens)),
+        tile("Cost", fmtCost(t.cost_usd)),
+      ),
+      usageTable("By day", "Day", "day", data.by_day),
+      usageTable("By model", "Model", "model", data.by_model),
+      usageTable("By channel", "Channel", "source", data.by_channel),
+    );
+  }
+
+  daySelect.addEventListener("change", () => {
+    days = Number(daySelect.value);
+    load().catch(showError);
+  });
+  view.replaceChildren(el("div", { className: "page-head" }, el("h1", { textContent: "Usage" }), daySelect), host);
+  await load();
+}
+
+async function renderBrowser(seq) {
+  const data = await api("/api/admin/browser");
+  if (seq !== renderSeq) return;
+  if (!data.configured) throw new Error("browser.novnc_url is not configured");
+  const sep = data.url.includes("?") ? "&" : "?";
+  let src = `${data.url}${sep}autoconnect=1`;
+  if (data.password !== null) src += `&password=${encodeURIComponent(data.password)}`;
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Browser" })),
+    el("iframe", { className: "browser-frame", src, title: "noVNC browser" }),
+  );
+}
+
+async function renderMemory(seq) {
+  const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
+  const PROTECTED = ["MEMORY.md", "USER.md"];
+  const fileUrl = (name) => `/api/admin/memory/${name.split("/").map(encodeURIComponent).join("/")}`;
+  let listing = await api("/api/admin/memory");
+  if (seq !== renderSeq) return;
+  let selected = listing.files.length > 0 ? listing.files[0].name : null;
+
+  const listScroll = el("div", { className: "list-scroll" });
+  const detailHost = el("div");
+
+  function sizeLabel(n) {
+    return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
+  }
+
+  function drawList() {
+    listScroll.replaceChildren();
+    for (const f of listing.files) {
+      listScroll.append(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "list-btn",
+            "aria-current": f.name === selected ? "true" : "false",
+            onClick: () => selectFile(f.name).catch(showError),
+          },
+          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: f.name }), badge(sizeLabel(f.size), "muted")),
+        ),
+      );
+    }
+  }
+
+  async function refreshListing() {
+    listing = await api("/api/admin/memory");
+    drawList();
+  }
+
+  async function selectFile(name) {
+    selected = name;
+    drawList();
+    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading..." }));
+    const f = await api(fileUrl(name));
+    if (seq !== renderSeq) return;
+    drawEditor(name, f.content);
+  }
+
+  function drawEditor(name, content) {
+    const editor = el("textarea", { className: "code-editor", value: content });
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save" });
+    const deleteBtn = PROTECTED.includes(name)
+      ? null
+      : el("button", {
+          type: "button",
+          className: "btn btn-danger",
+          textContent: "Delete",
+          onClick: () => {
+            if (!confirm(`Delete ${name}?`)) return;
+            runAction(deleteBtn, async () => {
+              await api(fileUrl(name), { method: "DELETE" });
+              showOk(`Deleted ${name}.`);
+              await refreshListing();
+              selected = listing.files[0].name;
+              await selectFile(selected);
+            });
+          },
+        });
+    detailHost.replaceChildren(
+      el(
+        "form",
+        {
+          className: "card",
+          onSubmit: (e) => {
+            e.preventDefault();
+            runAction(saveBtn, async () => {
+              await api(fileUrl(name), { method: "PUT", body: { content: editor.value } });
+              showOk(`Saved ${name}.`);
+              await refreshListing();
+            });
+          },
+        },
+        el("div", { className: "card-head" }, el("h2", { className: "mono", textContent: name }), el("div", { className: "head-actions" }, deleteBtn, saveBtn)),
+        el("div", { className: "card-body field" }, editor),
+      ),
+    );
+  }
+
+  const newName = el("input", { type: "text", className: "mono", placeholder: "new-file.md", pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*\\.md", required: true });
+  const newForm = el(
+    "form",
+    {
+      className: "card-body",
+      onSubmit: (e) => {
+        e.preventDefault();
+        const v = newName.value.trim();
+        if (!NAME_RE.test(v)) return showError(new Error("Name must match [A-Za-z0-9][A-Za-z0-9._-]*.md"));
+        const name = `memory/${v}`;
+        if (listing.files.some((f) => f.name === name)) return showError(new Error(`${name} already exists`));
+        newName.value = "";
+        selected = name;
+        drawList();
+        drawEditor(name, "");
+      },
+    },
+    el("div", { className: "field" }, el("label", { textContent: "New file in memory/" }), newName),
+    el("button", { type: "submit", className: "btn btn-ghost btn-sm", textContent: "New file" }),
+  );
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Memory" })),
+    el("div", { className: "split" }, el("section", { className: "card list-panel" }, listScroll, newForm), detailHost),
+  );
+  drawList();
+  if (selected !== null) await selectFile(selected);
+}
+
+// ============================================================
 // Router & bootstrap
 // ============================================================
 
@@ -3333,6 +3777,9 @@ async function navigate() {
       case "users": await renderUsers(seq); break;
       case "agents": await renderAgents(seq); break;
       case "prompts": await renderPrompts(seq); break;
+      case "usage": await renderUsage(seq); break;
+      case "browser": await renderBrowser(seq); break;
+      case "memory": await renderMemory(seq); break;
       case "history": await renderHistory(seq, param); break;
       case "cron": await renderCron(seq); break;
       case "brain": await renderBrain(seq, param); break;
@@ -3356,6 +3803,8 @@ async function boot() {
     return;
   }
   adminUserEl.textContent = `Signed in as ${me.name}`;
+  const browserInfo = await api("/api/admin/browser");
+  nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
   window.addEventListener("hashchange", navigate);
   await navigate();
 }

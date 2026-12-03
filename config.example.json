@@ -67,6 +67,8 @@
     "api_key": "YOUR_VOICE_API_KEY",
     "wait_seconds": 12,
     "ack": "Checking, I'll get back to you.",
+    "merge_seconds": 4.0,
+    "confirm_seconds": 2.0,
     "announce": {
       "url": "http://127.0.0.1:8080/announce",
       "headers": {
@@ -75,7 +77,33 @@
       "body": {
         "message": "{{message}}"
       }
+    },
+    "follow_up": {
+      "url": "http://127.0.0.1:8080/follow_up",
+      "headers": {
+        "Authorization": "Bearer YOUR_FOLLOW_UP_TOKEN"
+      },
+      "body": {
+        "message": "{{message}}"
+      }
     }
+  },
+  "webhook": {
+    "host": "127.0.0.1",
+    "port": 8646,
+    "hooks": {
+      "example": {
+        "token": "YOUR_HOOK_TOKEN",
+        "user": "alice",
+        "full_access": false,
+        "prompt_template": "An event arrived:\n{{body}}",
+        "announce_to_telegram": true
+      }
+    }
+  },
+  "browser": {
+    "novnc_url": "http://127.0.0.1:6080/vnc.html",
+    "vnc_password": "YOUR_VNC_PASSWORD"
   },
   "cron": {
     "enabled": true

@@ -30,7 +30,8 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from pris.core import db, status
+from pris.core import db, speculation, status
+from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.config import (
     BRAIN_DIR,
     CLAUDE_CONFIG_DIR,
@@ -83,6 +84,19 @@ def _options(
     conversation: Path,
     switch_model: Callable[[str], Awaitable[None]],
 ) -> ClaudeAgentOptions:
+    async def pre_tool_use(hook_input, tool_use_id, context):
+        # Voice turns may be superseded by a newer request: side effects wait until it is certain none follows.
+        if hook_input["tool_name"] in READ_ONLY_TOOLS:
+            return {}
+        if await speculation.wait_confirmed(conversation_id, cfg.voice.confirm_seconds):
+            return {}
+        # A newer request superseded this turn: the tool must not run even if the turn's stop did not abort this hook.
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "superseded by a newer voice request",
+        }}
+
     # agent_id is sent only for a call made inside a subagent, duration_ms only when the CLI timed the call.
     async def post_tool_use(hook_input, tool_use_id, context):
         response = hook_input["tool_response"]
@@ -248,6 +262,12 @@ def _options(
         opt_fork = False
         opt_session_id = session_id
 
+    hooks = {
+        "PostToolUse": [HookMatcher(hooks=[post_tool_use])],
+        "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_failure])],
+    }
+    if channel == "voice":
+        hooks["PreToolUse"] = [HookMatcher(hooks=[pre_tool_use], timeout=cfg.voice.confirm_seconds + 30)]
     return ClaudeAgentOptions(
         model=profile.model,
         effort=profile.effort,
@@ -263,10 +283,7 @@ def _options(
         strict_mcp_config=True,
         env=cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")},
         agents=agents,
-        hooks={
-            "PostToolUse": [HookMatcher(hooks=[post_tool_use])],
-            "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_failure])],
-        },
+        hooks=hooks,
         resume=opt_resume,
         resume_session_at=opt_resume_at,
         fork_session=opt_fork,
@@ -340,6 +357,8 @@ def _browser_events(message) -> list[dict]:
             "result": message.result,
             "duration_ms": message.duration_ms,
             "num_turns": message.num_turns,
+            "usage": message.usage,
+            "total_cost_usd": message.total_cost_usd,
         }]
     if isinstance(message, TaskStartedMessage):
         return [{
@@ -552,6 +571,8 @@ class Turn:
                         "result": "",
                         "duration_ms": int((time.time() - self.started_at) * 1000),
                         "num_turns": 0,
+                        "usage": None,
+                        "total_cost_usd": None,
                         "interrupted": True,
                     }
                     return

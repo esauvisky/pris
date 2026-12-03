@@ -236,6 +236,36 @@ async def stop_turn(conversation_id: str) -> bool:
     return True
 
 
+# Per conversation: (client, usage totals, cost total) at its last result. A client keeps running totals across
+# its results (a warm voice client serves many turns), so a row stores the difference to the previous result of
+# the same client.
+_usage_totals: dict[str, tuple[object, dict, float | None]] = {}
+
+
+def _insert_usage_delta(conversation_id: str, run: Run, usage: dict, cost: float | None) -> None:
+    client = run.turn.client
+    prev = _usage_totals.get(conversation_id)
+    prev_usage, prev_cost = ({}, None) if prev is None or prev[0] is not client else (prev[1], prev[2])
+    _usage_totals[conversation_id] = (client, usage, cost)
+
+    def delta(key: str) -> int:
+        # The API omits the cache counters when caching is unused.
+        return (usage[key] if key in usage else 0) - (prev_usage[key] if key in prev_usage else 0)
+
+    db.insert_usage(
+        conversation_id,
+        run.turn.channel,
+        run.turn.user_name,
+        run.turn.profile.model,
+        delta("input_tokens"),
+        delta("output_tokens"),
+        delta("cache_read_input_tokens"),
+        delta("cache_creation_input_tokens"),
+        # No cost without a cost total (unverified when the SDK reports None on a non-synthetic result).
+        None if cost is None else cost - (0.0 if prev_cost is None else prev_cost),
+    )
+
+
 def _log_failure(task: asyncio.Task) -> None:
     if task.cancelled():
         return
@@ -291,6 +321,10 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                             pass
                         question_watcher = None
                 elif etype == "result":
+                    usage = event["usage"]
+                    # None on a synthetic interrupted result (stopped before the CLI answered): nothing was spent.
+                    if usage is not None:
+                        _insert_usage_delta(conversation_id, run, usage, event["total_cost_usd"])
                     if run.turn.channel == "reflect":
                         reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
                         if reverted:
@@ -321,6 +355,8 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                     "result": "",
                     "duration_ms": int((time.time() - run.turn.started_at) * 1000),
                     "num_turns": 0,
+                    "usage": None,
+                    "total_cost_usd": None,
                     "interrupted": True,
                 },
             )

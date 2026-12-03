@@ -36,6 +36,7 @@ CHANNEL_AGENT: dict[str, str] = {
     "web": "chat",
     "telegram": "chat",
     "voice": "voice",
+    "webhook": "chat",
     "cron": "cron",
     "reflect": "reflect",
 }
@@ -114,6 +115,32 @@ class VoiceConfig:
     wait_seconds: float
     ack: str
     announce: VoiceAnnounceConfig | None
+    merge_seconds: float
+    confirm_seconds: float
+    follow_up: VoiceAnnounceConfig | None
+
+
+@dataclass(frozen=True)
+class BrowserConfig:
+    novnc_url: str
+    vnc_password: str | None
+
+
+@dataclass(frozen=True)
+class WebhookHookConfig:
+    name: str
+    token: str
+    user: str
+    full_access: bool
+    prompt_template: str  # {{body}} is replaced with the request body text
+    announce_to_telegram: bool
+
+
+@dataclass(frozen=True)
+class WebhookConfig:
+    host: str
+    port: int
+    hooks: dict[str, WebhookHookConfig]
 
 
 @dataclass(frozen=True)
@@ -142,12 +169,15 @@ _KNOWN_SECTIONS = frozenset(
         "web",
         "telegram",
         "voice",
+        "webhook",
+        "browser",
         "cron",
         "reflection",
         "speech",
         "mcp_servers",
     }
 )
+_HOOK_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _REFLECTION_AT_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
 
@@ -210,6 +240,8 @@ class Config:
     web: WebConfig | None
     telegram: TelegramConfig | None
     voice: VoiceConfig | None
+    webhook: WebhookConfig | None
+    browser: BrowserConfig | None
     cron_enabled: bool
     reflection: ReflectionConfig | None
     speech: SpeechConfig | None
@@ -291,6 +323,12 @@ class Config:
             candidates.append(self.voice.api_key)
             if self.voice.announce is not None:
                 candidates.extend(_header_secrets(self.voice.announce.headers))
+            if self.voice.follow_up is not None:
+                candidates.extend(_header_secrets(self.voice.follow_up.headers))
+        if self.webhook is not None:
+            candidates.extend(hook.token for hook in self.webhook.hooks.values())
+        if self.browser is not None and self.browser.vnc_password is not None:
+            candidates.append(self.browser.vnc_password)
         if self.speech is not None:
             if self.speech.groq_api_key is not None:
                 candidates.append(self.speech.groq_api_key)
@@ -428,17 +466,31 @@ def _parse_telegram(raw_tg: dict) -> TelegramConfig:
     )
 
 
+def _parse_voice_webhook(raw_hook: dict, path: str) -> VoiceAnnounceConfig:
+    if not isinstance(raw_hook, dict) or "url" not in raw_hook or "body" not in raw_hook:
+        raise ValueError(f"{path} must have url and body")
+    return VoiceAnnounceConfig(
+        url=raw_hook["url"],
+        # headers is optional when the webhook requires none.
+        headers={str(k): str(v) for k, v in raw_hook["headers"].items()} if "headers" in raw_hook else {},
+        body=raw_hook["body"],
+    )
+
+
+def _voice_seconds(raw_voice: dict, field: str, default: float) -> float:
+    if field not in raw_voice:
+        return default
+    seconds = float(raw_voice[field])
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"voice.{field} must be a finite number >= 0")
+    return seconds
+
+
 def _parse_voice(raw_voice: dict) -> VoiceConfig:
     # announce is optional by design: when omitted, voice turns wait for completion instead of returning ack early.
     raw_ann = raw_voice["announce"] if "announce" in raw_voice else None
-    announce = None
-    if raw_ann is not None:
-        announce = VoiceAnnounceConfig(
-            url=raw_ann["url"],
-            # headers is optional when the announce webhook requires none.
-            headers={str(k): str(v) for k, v in raw_ann["headers"].items()} if "headers" in raw_ann else {},
-            body=raw_ann["body"],
-        )
+    # follow_up is optional by design: when omitted, a late answer that ends with a question is announced like any other.
+    raw_follow_up = raw_voice["follow_up"] if "follow_up" in raw_voice else None
     return VoiceConfig(
         host=raw_voice["host"],
         port=int(raw_voice["port"]),
@@ -446,7 +498,49 @@ def _parse_voice(raw_voice: dict) -> VoiceConfig:
         # wait_seconds and ack are optional when announce is omitted.
         wait_seconds=float(raw_voice["wait_seconds"]) if "wait_seconds" in raw_voice else 12.0,
         ack=raw_voice["ack"] if "ack" in raw_voice else "Checking, I'll get back to you.",
-        announce=announce,
+        announce=None if raw_ann is None else _parse_voice_webhook(raw_ann, "voice.announce"),
+        # merge_seconds and confirm_seconds are optional by design (voice debounce tuning).
+        merge_seconds=_voice_seconds(raw_voice, "merge_seconds", 4.0),
+        confirm_seconds=_voice_seconds(raw_voice, "confirm_seconds", 2.0),
+        follow_up=None if raw_follow_up is None else _parse_voice_webhook(raw_follow_up, "voice.follow_up"),
+    )
+
+
+def _parse_webhook(raw_wh: dict, users: dict[str, User], telegram: TelegramConfig | None) -> WebhookConfig:
+    if not isinstance(raw_wh["hooks"], dict) or not raw_wh["hooks"]:
+        raise ValueError("webhook.hooks must be a non-empty object")
+    hooks: dict[str, WebhookHookConfig] = {}
+    for name, raw_hook in raw_wh["hooks"].items():
+        path = f"webhook.hooks.{name}"
+        if _HOOK_NAME_RE.fullmatch(name) is None:
+            raise ValueError(f"{path}: hook name must match [A-Za-z0-9_-]+")
+        if not isinstance(raw_hook["token"], str) or not raw_hook["token"]:
+            raise ValueError(f"{path}.token must be a non-empty string")
+        if raw_hook["user"] not in users:
+            raise ValueError(f"{path}.user {raw_hook['user']!r} is not in users")
+        for flag in ("full_access", "announce_to_telegram"):
+            if not isinstance(raw_hook[flag], bool):
+                raise ValueError(f"{path}.{flag} must be a bool")
+        if not isinstance(raw_hook["prompt_template"], str) or not raw_hook["prompt_template"]:
+            raise ValueError(f"{path}.prompt_template must be a non-empty string")
+        if raw_hook["announce_to_telegram"] and telegram is None:
+            raise ValueError(f"{path}.announce_to_telegram requires telegram to be configured")
+        hooks[name] = WebhookHookConfig(
+            name=name,
+            token=raw_hook["token"],
+            user=raw_hook["user"],
+            full_access=raw_hook["full_access"],
+            prompt_template=raw_hook["prompt_template"],
+            announce_to_telegram=raw_hook["announce_to_telegram"],
+        )
+    return WebhookConfig(host=raw_wh["host"], port=int(raw_wh["port"]), hooks=hooks)
+
+
+def _parse_browser(raw_browser: dict) -> BrowserConfig:
+    # vnc_password is optional by design: a noVNC server may need none.
+    return BrowserConfig(
+        novnc_url=raw_browser["novnc_url"],
+        vnc_password=raw_browser["vnc_password"] if "vnc_password" in raw_browser else None,
     )
 
 
@@ -516,6 +610,8 @@ def _parse_config(raw: dict) -> Config:
     raw_web = raw["web"] if "web" in raw else None
     raw_tg = raw["telegram"] if "telegram" in raw else None
     raw_voice = raw["voice"] if "voice" in raw else None
+    raw_webhook = raw["webhook"] if "webhook" in raw else None
+    raw_browser = raw["browser"] if "browser" in raw else None
     raw_cron = raw["cron"] if "cron" in raw else None
     # reflection is optional by design: omitting or setting it to null disables nightly reflection.
     raw_reflection = raw["reflection"] if "reflection" in raw else None
@@ -541,6 +637,7 @@ def _parse_config(raw: dict) -> Config:
                 raise ValueError(f"mcp_servers.{name}.restricted must be a bool, found {spec['restricted']!r}")
             mcp_servers[str(name)] = dict(spec)
 
+    telegram = None if raw_tg is None else _parse_telegram(raw_tg)
     return Config(
         raw=raw,
         timezone=timezone,
@@ -549,8 +646,10 @@ def _parse_config(raw: dict) -> Config:
         session_reset=session_reset,
         users=users,
         web=web,
-        telegram=None if raw_tg is None else _parse_telegram(raw_tg),
+        telegram=telegram,
         voice=None if raw_voice is None else _parse_voice(raw_voice),
+        webhook=None if raw_webhook is None else _parse_webhook(raw_webhook, users, telegram),
+        browser=None if raw_browser is None else _parse_browser(raw_browser),
         cron_enabled=False if raw_cron is None else bool(raw_cron["enabled"]),
         reflection=None if raw_reflection is None else _parse_reflection(raw_reflection),
         speech=None if raw_speech is None else _parse_speech(raw_speech),
@@ -828,18 +927,19 @@ def masked_config_view(cfg: Config) -> dict:
             "home_channel": cfg.telegram.home_channel,
         }
     )
+    def webhook_view(hook: VoiceAnnounceConfig | None) -> dict | None:
+        if hook is None:
+            return None
+        return {
+            "url": hook.url,
+            "headers": {k: SECRET_MASK for k in hook.headers},
+            "body": copy.deepcopy(hook.body),
+        }
+
     if cfg.voice is None:
         voice_view: dict = {"enabled": False}
     else:
-        announce_view = (
-            None
-            if cfg.voice.announce is None
-            else {
-                "url": cfg.voice.announce.url,
-                "headers": {k: SECRET_MASK for k in cfg.voice.announce.headers},
-                "body": copy.deepcopy(cfg.voice.announce.body),
-            }
-        )
+        announce_view = webhook_view(cfg.voice.announce)
         voice_view = {
             "enabled": True,
             "host": cfg.voice.host,
@@ -848,7 +948,38 @@ def masked_config_view(cfg: Config) -> dict:
             "wait_seconds": cfg.voice.wait_seconds,
             "ack": cfg.voice.ack,
             "announce": announce_view,
+            "merge_seconds": cfg.voice.merge_seconds,
+            "confirm_seconds": cfg.voice.confirm_seconds,
+            "follow_up": webhook_view(cfg.voice.follow_up),
         }
+    webhook_section = (
+        {"enabled": False}
+        if cfg.webhook is None
+        else {
+            "enabled": True,
+            "host": cfg.webhook.host,
+            "port": cfg.webhook.port,
+            "hooks": {
+                name: {
+                    "token": SECRET_MASK,
+                    "user": hook.user,
+                    "full_access": hook.full_access,
+                    "prompt_template": hook.prompt_template,
+                    "announce_to_telegram": hook.announce_to_telegram,
+                }
+                for name, hook in cfg.webhook.hooks.items()
+            },
+        }
+    )
+    browser_view = (
+        {"enabled": False}
+        if cfg.browser is None
+        else {
+            "enabled": True,
+            "novnc_url": cfg.browser.novnc_url,
+            "vnc_password": None if cfg.browser.vnc_password is None else SECRET_MASK,
+        }
+    )
     speech_view = (
         {"enabled": False}
         if cfg.speech is None
@@ -882,6 +1013,8 @@ def masked_config_view(cfg: Config) -> dict:
         "web": web_view,
         "telegram": telegram_view,
         "voice": voice_view,
+        "webhook": webhook_section,
+        "browser": browser_view,
         "cron": {"enabled": cfg.cron_enabled},
         "reflection": (
             {"enabled": False, "at": None}
@@ -894,7 +1027,7 @@ def masked_config_view(cfg: Config) -> dict:
 
 
 _PATCHABLE_SECTIONS = frozenset(
-    {"timezone", "session_reset", "llm", "web", "telegram", "voice", "cron", "reflection", "speech", "mcp_servers"}
+    {"timezone", "session_reset", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection", "speech", "mcp_servers"}
 )
 
 
@@ -917,9 +1050,47 @@ def _is_disabled_section(val) -> bool:
     return val is None or (isinstance(val, dict) and "enabled" in val and not val["enabled"])
 
 
+def _optional_seconds(obj: dict, field: str, path: str, out: dict) -> None:
+    if field not in obj or obj[field] is None:
+        return
+    value = obj[field]
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"{path}.{field} must be a number")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"{path}.{field} must be a finite number >= 0")
+    out[field] = seconds
+
+
+def _resolve_voice_webhook(hook, old: VoiceAnnounceConfig | None, path: str) -> dict:
+    if not isinstance(hook, dict) or "url" not in hook or "body" not in hook:
+        raise ValueError(f"{path} must have url and body")
+    if not isinstance(hook["body"], dict):
+        raise ValueError(f"{path}.body must be an object")
+    old_headers = {} if old is None else old.headers
+    resolved_headers: dict[str, str] = {}
+    if "headers" in hook and hook["headers"] is not None:
+        if not isinstance(hook["headers"], dict):
+            raise ValueError(f"{path}.headers must be an object")
+        for hk, hv in hook["headers"].items():
+            if not isinstance(hv, str):
+                raise ValueError(f"{path}.headers.{hk} must be a string")
+            if hv == SECRET_MASK:
+                if hk not in old_headers:
+                    raise ValueError(f"{path}.headers.{hk} has no existing value to preserve")
+                resolved_headers[str(hk)] = old_headers[hk]
+            else:
+                resolved_headers[str(hk)] = hv
+    return {
+        "url": _require_nonempty_str(hook["url"], f"{path}.url"),
+        "headers": resolved_headers,
+        "body": copy.deepcopy(hook["body"]),
+    }
+
+
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
-    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'cron', 'reflection', 'speech', 'mcp_servers'}
+    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'mcp_servers'}
     to a copy of cfg.raw, preserves unknown sidecar sections and web.session_secret, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config."""
     if not isinstance(patch, dict):
@@ -1045,47 +1216,77 @@ def update_config_sections(patch: dict) -> Config:
                 "port": _require_port(voice["port"], "voice.port"),
                 "api_key": api_key,
             }
-            if "wait_seconds" in voice and voice["wait_seconds"] is not None:
-                if isinstance(voice["wait_seconds"], bool) or not isinstance(voice["wait_seconds"], (int, float, str)):
-                    raise ValueError("voice.wait_seconds must be a number")
-                wait_seconds = float(voice["wait_seconds"])
-                if not math.isfinite(wait_seconds) or wait_seconds < 0:
-                    raise ValueError("voice.wait_seconds must be a finite number >= 0")
-                new_voice["wait_seconds"] = wait_seconds
+            _optional_seconds(voice, "wait_seconds", "voice", new_voice)
+            _optional_seconds(voice, "merge_seconds", "voice", new_voice)
+            _optional_seconds(voice, "confirm_seconds", "voice", new_voice)
             if "ack" in voice and voice["ack"] is not None:
                 if not isinstance(voice["ack"], str):
                     raise ValueError("voice.ack must be a string")
                 new_voice["ack"] = voice["ack"]
+            old_announce = None if cfg.voice is None else cfg.voice.announce
+            old_follow_up = None if cfg.voice is None else cfg.voice.follow_up
             if "announce" in voice and voice["announce"] is not None:
-                ann = voice["announce"]
-                if not isinstance(ann, dict) or "url" not in ann or "body" not in ann:
-                    raise ValueError("voice.announce must have url and body")
-                if not isinstance(ann["body"], dict):
-                    raise ValueError("voice.announce.body must be an object")
-                old_headers = (
-                    cfg.voice.announce.headers
-                    if cfg.voice is not None and cfg.voice.announce is not None
-                    else {}
-                )
-                resolved_headers: dict[str, str] = {}
-                if "headers" in ann and ann["headers"] is not None:
-                    if not isinstance(ann["headers"], dict):
-                        raise ValueError("voice.announce.headers must be an object")
-                    for hk, hv in ann["headers"].items():
-                        if not isinstance(hv, str):
-                            raise ValueError(f"voice.announce.headers.{hk} must be a string")
-                        if hv == SECRET_MASK:
-                            if hk not in old_headers:
-                                raise ValueError(f"voice.announce.headers.{hk} has no existing value to preserve")
-                            resolved_headers[str(hk)] = old_headers[hk]
-                        else:
-                            resolved_headers[str(hk)] = hv
-                new_voice["announce"] = {
-                    "url": _require_nonempty_str(ann["url"], "voice.announce.url"),
-                    "headers": resolved_headers,
-                    "body": copy.deepcopy(ann["body"]),
-                }
+                new_voice["announce"] = _resolve_voice_webhook(voice["announce"], old_announce, "voice.announce")
+            if "follow_up" in voice and voice["follow_up"] is not None:
+                new_voice["follow_up"] = _resolve_voice_webhook(voice["follow_up"], old_follow_up, "voice.follow_up")
             raw["voice"] = new_voice
+
+    if "webhook" in patch:
+        wh = patch["webhook"]
+        if _is_disabled_section(wh):
+            raw.pop("webhook", None)
+        else:
+            if not isinstance(wh, dict):
+                raise ValueError("webhook must be an object")
+            for field in ("host", "port", "hooks"):
+                if field not in wh:
+                    raise ValueError(f"webhook.{field} is required")
+            if not isinstance(wh["hooks"], dict) or not wh["hooks"]:
+                raise ValueError("webhook.hooks must be a non-empty object")
+            new_hooks: dict[str, dict] = {}
+            for name, hook in wh["hooks"].items():
+                path = f"webhook.hooks.{name}"
+                if not isinstance(hook, dict):
+                    raise ValueError(f"{path} must be an object")
+                for field in ("token", "user", "full_access", "prompt_template", "announce_to_telegram"):
+                    if field not in hook:
+                        raise ValueError(f"{path}.{field} is required")
+                token = hook["token"]
+                if token == SECRET_MASK:
+                    if cfg.webhook is None or name not in cfg.webhook.hooks:
+                        raise ValueError(f"{path}.token has no existing value to preserve")
+                    token = cfg.webhook.hooks[name].token
+                new_hooks[name] = {
+                    "token": token,
+                    "user": hook["user"],
+                    "full_access": hook["full_access"],
+                    "prompt_template": hook["prompt_template"],
+                    "announce_to_telegram": hook["announce_to_telegram"],
+                }
+            raw["webhook"] = {
+                "host": _require_nonempty_str(wh["host"], "webhook.host"),
+                "port": _require_port(wh["port"], "webhook.port"),
+                "hooks": new_hooks,
+            }
+
+    if "browser" in patch:
+        br = patch["browser"]
+        if _is_disabled_section(br):
+            raw.pop("browser", None)
+        else:
+            if not isinstance(br, dict) or "novnc_url" not in br:
+                raise ValueError("browser must have novnc_url")
+            new_browser: dict = {"novnc_url": _require_nonempty_str(br["novnc_url"], "browser.novnc_url")}
+            if "vnc_password" in br and br["vnc_password"] is not None and br["vnc_password"] != "":
+                password = br["vnc_password"]
+                if password == SECRET_MASK:
+                    if cfg.browser is None or cfg.browser.vnc_password is None:
+                        raise ValueError("browser.vnc_password has no existing value to preserve")
+                    password = cfg.browser.vnc_password
+                elif not isinstance(password, str):
+                    raise ValueError("browser.vnc_password must be a string")
+                new_browser["vnc_password"] = password
+            raw["browser"] = new_browser
 
     if "cron" in patch:
         cron = patch["cron"]

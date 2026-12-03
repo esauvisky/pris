@@ -97,6 +97,21 @@ CREATE TABLE IF NOT EXISTS pending_questions (
     answered_at     REAL
 );
 CREATE INDEX IF NOT EXISTS pending_questions_conv ON pending_questions (conversation_id, status);
+
+CREATE TABLE IF NOT EXISTS usage (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id       TEXT NOT NULL REFERENCES conversations (id),
+    source                TEXT NOT NULL,
+    user_id               TEXT NOT NULL,
+    model                 TEXT NOT NULL,
+    input_tokens          INTEGER NOT NULL,
+    output_tokens         INTEGER NOT NULL,
+    cache_read_tokens     INTEGER NOT NULL,
+    cache_creation_tokens INTEGER NOT NULL,
+    cost_usd              REAL,            -- NULL when the SDK reports no total_cost_usd
+    created_at            REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_created ON usage (created_at);
 """
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -406,6 +421,85 @@ def set_chat_state(
         "UPDATE chat_state SET active_conversation_id = ?, model = ?, effort = ?, updated_at = ? WHERE chat_key = ?",
         (new_conv, new_model, new_effort, now, chat_key),
     )
+
+
+def clear_chat_override(chat_key: str, field: str) -> None:
+    if field not in ("model", "effort"):
+        raise ValueError(f"chat override field must be model or effort, got {field!r}")
+    _conn.execute(f"UPDATE chat_state SET {field} = NULL, updated_at = ? WHERE chat_key = ?", (time.time(), chat_key))
+
+
+def list_chat_overrides() -> list[dict]:
+    rows = _conn.execute(
+        "SELECT chat_key, model, effort, updated_at FROM chat_state "
+        "WHERE model IS NOT NULL OR effort IS NOT NULL ORDER BY updated_at DESC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_usage(
+    conversation_id: str,
+    source: str,
+    user_id: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int,
+    cache_creation_tokens: int,
+    cost_usd: float | None,
+) -> None:
+    _conn.execute(
+        "INSERT INTO usage (conversation_id, source, user_id, model, input_tokens, output_tokens, "
+        "cache_read_tokens, cache_creation_tokens, cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (conversation_id, source, user_id, model, input_tokens, output_tokens,
+         cache_read_tokens, cache_creation_tokens, cost_usd, time.time()),
+    )
+
+
+def usage_report(days: int) -> dict:
+    if days < 1:
+        raise ValueError(f"days must be >= 1, got {days}")
+    tz = _tz()
+    rows = _conn.execute(
+        "SELECT source, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, "
+        "cost_usd, created_at FROM usage WHERE created_at >= ?",
+        (time.time() - days * 86400,),
+    ).fetchall()
+
+    def blank() -> dict:
+        return {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
+                "cache_creation_tokens": 0, "cost_usd": 0.0}
+
+    def add(acc: dict, row: sqlite3.Row) -> None:
+        acc["turns"] += 1
+        for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"):
+            acc[k] += row[k]
+        if row["cost_usd"] is not None:
+            acc["cost_usd"] += row["cost_usd"]
+
+    totals = blank()
+    by_day: dict[str, dict] = {}
+    by_model: dict[str, dict] = {}
+    by_channel: dict[str, dict] = {}
+    for row in rows:
+        day = datetime.fromtimestamp(row["created_at"], tz=tz).strftime("%Y-%m-%d")
+        add(totals, row)
+        add(by_day.setdefault(day, blank()), row)
+        add(by_model.setdefault(row["model"], blank()), row)
+        add(by_channel.setdefault(row["source"], blank()), row)
+
+    def ranked(groups: dict[str, dict], key: str) -> list[dict]:
+        out = [{key: name} | acc for name, acc in groups.items()]
+        out.sort(key=lambda r: (r["cost_usd"], r["input_tokens"] + r["output_tokens"]), reverse=True)
+        return out
+
+    return {
+        "days": days,
+        "totals": totals,
+        "by_day": [{"day": d} | by_day[d] for d in sorted(by_day)],
+        "by_model": ranked(by_model, "model"),
+        "by_channel": ranked(by_channel, "source"),
+    }
 
 
 def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None) -> float:

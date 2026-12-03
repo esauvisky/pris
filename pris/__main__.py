@@ -144,6 +144,24 @@ async def main() -> None:
         status.set_channel_state("voice", "starting")
         tasks.append(asyncio.create_task(voice_server.serve(), name="voice"))
 
+    webhook_tasks: set[asyncio.Task] | None = None
+    if cfg.webhook is not None:
+        from pris.channels import webhook
+
+        # Webhook turns send brain diff notices and optional replies to the admin's Telegram DM.
+        if bot is not None:
+            webhook.set_bot(bot)
+        webhook_tasks = webhook._tasks
+        webhook_server = uvicorn.Server(
+            uvicorn.Config(
+                webhook.webhook_app, host=cfg.webhook.host, port=cfg.webhook.port, log_level="info", timeout_graceful_shutdown=5
+            )
+        )
+        webhook_server.capture_signals = contextlib.nullcontext
+        servers.append(webhook_server)
+        status.set_channel_state("webhook", "starting")
+        tasks.append(asyncio.create_task(webhook_server.serve(), name="webhook"))
+
     if cfg.reflection is not None and cfg.reflection.enabled:
         status.set_channel_state("reflect", "starting")
     tasks.append(asyncio.create_task(reflection_loop(bot, stop_event), name="reflection"))
@@ -404,6 +422,9 @@ async def main() -> None:
             await stop_polling_task
         if late_answers is not None:
             await asyncio.gather(*late_answers, return_exceptions=True)
+        if webhook_tasks is not None:
+            # Failures of these tasks are already logged by webhook._log_failure; this only waits for them to end.
+            await asyncio.gather(*webhook_tasks, return_exceptions=True)
 
     tasks.append(asyncio.create_task(_watch_stop(), name="shutdown"))
     try:

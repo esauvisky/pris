@@ -6,6 +6,7 @@ import logging
 import re
 import time
 import uuid
+from dataclasses import dataclass
 
 import httpx
 from aiogram import Bot
@@ -13,9 +14,9 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from pris.channels.telegram.format import send_brain_notice
-from pris.core import db, status
-from pris.core.config import Config, VoiceAnnounceConfig, load_config
-from pris.core.runtime import Started, TurnOutput, collect_turn_output, is_running, start_or_steer
+from pris.core import db, speculation, status
+from pris.core.config import Config, VoiceConfig, load_config
+from pris.core.runtime import Started, TurnOutput, collect_turn_output, is_running, start_or_steer, stop_turn
 
 log = logging.getLogger("pris.voice")
 
@@ -44,6 +45,21 @@ _late_answers: set[asyncio.Task] = set()
 _bot: Bot | None = None
 
 
+@dataclass
+class _Slot:
+    text: str  # user text of the latest request in this conversation (merged text if merged)
+    answered_at: float | None  # time.time() when its HTTP reply was produced; None while the request is open
+    superseded: bool  # a newer request merged it; its HTTP reply must be empty
+    acked: bool = False  # its HTTP reply was the late-answer ack: the turn is still researching
+
+
+# Key = conversation id. Entries are never pruned: one small object per voice conversation.
+_slots: dict[str, _Slot] = {}
+# Conversation of the latest voice request. Not chat_state.active_conversation_id: a request that arrives while a
+# late answer is working gets its own conversation and leaves that pointer alone.
+_last_conv_id: str | None = None
+
+
 def set_bot(bot: Bot | None) -> None:
     global _bot
     _bot = bot
@@ -64,6 +80,18 @@ async def _collect_and_notify(cfg: Config, started: Started) -> TurnOutput:
 def _spoken(out: TurnOutput) -> str:
     """What the speaker says for a finished turn: its final answer, or its failure, without markdown."""
     return _MD_STRIP.sub("", out.text if out.error is None else f"Error: {out.error}").strip()
+
+
+def merge_utterances(prev: str, new: str) -> str:
+    """Joins a request with its restart: ASR often resends the same words with more appended."""
+    if new.startswith(prev):
+        return new
+    prev_words = prev.split()
+    new_words = new.split()
+    for n in range(min(len(prev_words), len(new_words)), 0, -1):
+        if prev_words[-n:] == new_words[:n]:
+            return " ".join(prev_words + new_words[n:])
+    return f"{prev} {new}"
 
 
 def _substitute_message(obj, message: str):
@@ -91,18 +119,19 @@ def _check_voice_auth(authorization: str | None) -> Config:
     return cfg
 
 
-async def _announce_when_done(
-    collecting: asyncio.Task[TurnOutput],
-    announce: VoiceAnnounceConfig,
-) -> None:
+async def _announce_when_done(collecting: asyncio.Task[TurnOutput], voice_cfg: VoiceConfig) -> None:
     out = await collecting
     # A turn ended by a stop or by shutdown has no answer to speak.
     if out.error is None and out.interrupted:
         log.warning("Voice turn interrupted: nothing to announce")
         return
-    payload = _substitute_message(announce.body, _spoken(out))
+    spoken = _spoken(out)
+    # follow_up is optional by design: a reply that ends with a question is sent to it instead of announce so
+    # the satellite can reopen the mic.
+    hook = voice_cfg.follow_up if voice_cfg.follow_up is not None and spoken.endswith("?") else voice_cfg.announce
+    payload = _substitute_message(hook.body, spoken)
     async with httpx.AsyncClient(timeout=30.0) as client:
-        r = await client.post(announce.url, headers=announce.headers, json=payload)
+        r = await client.post(hook.url, headers=hook.headers, json=payload)
     r.raise_for_status()
 
 
@@ -128,6 +157,7 @@ def voice_models(authorization: str | None = Header(default=None)) -> dict:
 
 @voice_app.post("/v1/chat/completions")
 async def voice_completions(request: Request, authorization: str | None = Header(default=None)):
+    global _last_conv_id
     cfg = _check_voice_auth(authorization)
     voice_cfg = cfg.voice
     body = await request.json()
@@ -152,11 +182,38 @@ async def voice_completions(request: Request, authorization: str | None = Header
     async with _voice_lock:
         st = db.get_chat_state("voice")  # None until the first voice request
         conv_id = None if st is None else st["active_conversation_id"]
-        # A request that arrives while a late answer is still being worked on gets its own conversation and
-        # leaves the session pointer alone, so follow-ups after the announcement still have the research.
-        busy = conv_id is not None and is_running(conv_id)
-        if conv_id is None or busy or time.time() - db.get_conversation(conv_id)["last_activity_at"] > 1200:
-            conv_id = str(uuid.uuid4())
+        active_id = conv_id
+        slot = None if _last_conv_id is None else _slots[_last_conv_id]
+        # Merge: the previous request's reply is still pending or was returned less than merge_seconds ago, so
+        # the new text is the same utterance restarted or continued. A request that returned the late ack is
+        # never merged: its research keeps running and announces itself. Merging after a real reply makes the
+        # satellite speak that reply and then the merged one (the repeat is accepted).
+        mergeable = slot is not None and not slot.acked and (
+            slot.answered_at is None or time.time() - slot.answered_at < voice_cfg.merge_seconds
+        )
+        prompt = user_text
+        busy = False
+        if mergeable:
+            prompt = merge_utterances(slot.text, user_text)
+            conv_id = _last_conv_id
+        else:
+            # A request that arrives while a late answer is still being worked on gets its own conversation and
+            # leaves the session pointer alone, so follow-ups after the announcement still have the research.
+            busy = conv_id is not None and is_running(conv_id)
+            if conv_id is None or busy or time.time() - db.get_conversation(conv_id)["last_activity_at"] > 1200:
+                conv_id = str(uuid.uuid4())
+        # Before the stop, so the side-effect gate of the turn being stopped already sees the newer request.
+        speculation.note_request(conv_id)
+        if mergeable:
+            slot.superseded = True
+            # The merged turn reruns the combined text: side effects the stopped turn already ran after its
+            # confirm gate may be repeated.
+            await stop_turn(conv_id)
+            if is_running(conv_id):
+                raise RuntimeError(f"voice turn {conv_id} is still running after stop: cannot restart it merged")
+        slot = _Slot(text=prompt, answered_at=None, superseded=False)
+        _slots[conv_id] = slot
+        _last_conv_id = conv_id
 
         started = await start_or_steer(
             cfg,
@@ -165,15 +222,16 @@ async def voice_completions(request: Request, authorization: str | None = Header
             user_name="voice",
             # Voice is a system channel authenticated by API key and runs with full access.
             full_access=True,
-            prompt=user_text,
+            prompt=prompt,
             images=[],
-            user_event={"type": "user", "text": user_text, "images": [], "files": [], "at": time.time()},
+            user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
             # No override: input is speech, so there is no /model or /effort for the voice chat.
             model=None,
             effort=None,
-            title=" ".join(user_text.split())[:120],
+            title=" ".join(prompt.split())[:120],
         )
-        if not busy:
+        # A merge into a conversation that is not the session pointer's keeps the pointer.
+        if not busy and not (mergeable and conv_id != active_id):
             db.set_chat_state("voice", active_conversation_id=conv_id)
 
     collecting = asyncio.create_task(_collect_and_notify(cfg, started))
@@ -184,12 +242,20 @@ async def voice_completions(request: Request, authorization: str | None = Header
         done, _ = await asyncio.wait({collecting}, timeout=voice_cfg.wait_seconds)
         if done:
             reply = _spoken(collecting.result())
+        elif slot.superseded:
+            reply = ""
         else:
-            late = asyncio.create_task(_announce_when_done(collecting, voice_cfg.announce))
+            late = asyncio.create_task(_announce_when_done(collecting, voice_cfg))
             _late_answers.add(late)
             late.add_done_callback(_late_answers.discard)
             late.add_done_callback(_log_late_failure)
             reply = voice_cfg.ack
+            slot.acked = True
+    # A newer request took over this one: its stopped turn has nothing to say. The empty content makes the voice
+    # client speak nothing (unverified against the satellite client). The newer request answers.
+    if slot.superseded:
+        reply = ""
+    slot.answered_at = time.time()
 
     cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created = int(time.time())

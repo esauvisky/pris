@@ -8,6 +8,7 @@ from datetime import datetime
 from pris.core import brain, db, restart
 from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config, fetch_models
 from pris.core.runtime import RUNS, is_running, stop_turn
+from pris.core.speculation import READ_ONLY_TOOLS
 
 # Matches "/cmd", "/cmd@bot", "/cmd args" without matching filesystem paths like "/root/pris/config.json".
 COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]+)(?:@\S+)?(?:\s+(.*))?$", re.DOTALL)
@@ -23,21 +24,6 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("status", "Show status"),
     ("restart", "Restart the gateway"),
 )
-
-# Tools with no side effects outside brain/ (Agent's own subagent tool calls appear individually in events).
-_READ_ONLY_TOOLS = frozenset({
-    "Read",
-    "Grep",
-    "Glob",
-    "WebSearch",
-    "WebFetch",
-    "Skill",
-    "Agent",
-    "mcp__pris__session_search",
-    "mcp__pris__cron_list",
-    "mcp__pris__ask_user",
-})
-
 
 @dataclass(frozen=True)
 class Choice:
@@ -120,7 +106,7 @@ def _undo_last_turn(active_conversation_id: str | None) -> _UndoneTurn | Command
         if ev["type"] != "tool_use":
             continue
         name = ev["name"]
-        if name in _READ_ONLY_TOOLS:
+        if name in READ_ONLY_TOOLS:
             continue
         if name in ("Write", "Edit"):
             # ToolUseBlock.input comes straight from the model and can omit or mistype file_path before the CLI rejects it.
@@ -230,12 +216,16 @@ async def execute_command(
         if not args:
             st = db.get_chat_state(chat_key)
             # chat_state.model is NULL until /model sets it; such a chat follows the chat profile.
-            cur = profile.model if st is None or st["model"] is None else st["model"]
+            no_override = st is None or st["model"] is None
+            cur = profile.model if no_override else st["model"]
             choices = tuple(
-                Choice(("✓ " if m == cur else "") + m, f"/model {m}")
+                Choice(("✓ " if not no_override and m == cur else "") + m, f"/model {m}")
                 for m in models
-            )
+            ) + (Choice(("✓ " if no_override else "") + "default", "/model default"),)
             return CommandResult(reply=f"model: {cur}", choices=choices)
+        if args.lower() == "default":
+            db.clear_chat_override(chat_key, "model")
+            return CommandResult(reply=f"model: {profile.model} (default)")
         db.set_chat_state(chat_key, model=args)
         # The proxy can serve ids omitted from /v1/models, so an unlisted id is stored and the user is notified.
         if args in models:
@@ -248,13 +238,17 @@ async def execute_command(
         if not args:
             st = db.get_chat_state(chat_key)
             # chat_state.effort is NULL until /effort sets it; such a chat follows the chat profile.
-            cur = profile.effort if st is None or st["effort"] is None else st["effort"]
+            no_override = st is None or st["effort"] is None
+            cur = profile.effort if no_override else st["effort"]
             choices = tuple(
-                Choice(("✓ " if e == cur else "") + e, f"/effort {e}")
+                Choice(("✓ " if not no_override and e == cur else "") + e, f"/effort {e}")
                 for e in EFFORTS
-            )
+            ) + (Choice(("✓ " if no_override else "") + "default", "/effort default"),)
             return CommandResult(reply=f"effort: {cur}", choices=choices)
         value = args.lower()
+        if value == "default":
+            db.clear_chat_override(chat_key, "effort")
+            return CommandResult(reply=f"effort: {profile.effort} (default)")
         if value not in EFFORTS:
             return CommandResult(
                 reply=f"unknown effort: {args}\navailable: {', '.join(EFFORTS)}",
