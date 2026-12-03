@@ -1,0 +1,4 @@
+{{text}}
+
+Attached files:
+{{files}}

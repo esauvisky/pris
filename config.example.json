@@ -1,0 +1,67 @@
+{
+  "timezone": "UTC",
+  "llm": {
+    "base_url": "https://api.anthropic.com",
+    "api_key": "YOUR_API_KEY",
+    "default_model": "claude-sonnet-5-5",
+    "subagent_model": "claude-opus-5-5",
+    "effort": "high",
+    "modes": {
+      "quality": "groups/quality-first",
+      "speed": "groups/speed-first"
+    }
+  },
+  "session_reset": {
+    "at_hour": 12,
+    "idle_minutes": 360
+  },
+  "web": {
+    "host": "0.0.0.0",
+    "port": 9119,
+    "username": "user",
+    "title": "Pris",
+    "examples": []
+  },
+  "telegram": {
+    "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",
+    "allowed_users": {
+      "123456": "alice"
+    },
+    "home_channel": "123456"
+  },
+  "voice": {
+    "host": "127.0.0.1",
+    "port": 8645,
+    "api_key": "YOUR_VOICE_API_KEY",
+    "model": "claude-haiku-5-5",
+    "effort": "high",
+    "wait_seconds": 12,
+    "ack": "Checking, I'll get back to you.",
+    "announce": {
+      "url": "http://127.0.0.1:8080/announce",
+      "headers": {
+        "Authorization": "Bearer YOUR_ANNOUNCE_TOKEN"
+      },
+      "body": {
+        "message": "{{message}}"
+      }
+    }
+  },
+  "cron": {
+    "enabled": true
+  },
+  "speech": {
+    "groq_api_key": "YOUR_GROQ_API_KEY",
+    "groq_stt_model": "whisper-large-v3-turbo",
+    "stt_language": null,
+    "elevenlabs_api_key": "YOUR_ELEVENLABS_API_KEY",
+    "elevenlabs_voice_id": "YOUR_VOICE_ID",
+    "elevenlabs_model_id": "eleven_v4_turbo"
+  },
+  "mcp_servers": {
+    "example-stdio": {
+      "command": "/root/pris/.venv/bin/python",
+      "args": ["/root/pris/brain/scripts/example_mcp.py"]
+    }
+  }
+}

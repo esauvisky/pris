@@ -1,0 +1,18 @@
+[Unit]
+Description=Pris Agent Harness
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/pris/workspace
+Environment=PRIS_ROOT=/root/pris
+Environment=PATH=/root/pris/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+UMask=0077
+ExecStart=/root/pris/.venv/bin/python -m pris
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

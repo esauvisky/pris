@@ -1,0 +1,1 @@
+List all scheduled jobs with fields: `id`, `name`, `enabled`, `kind`, `schedule_expr`, `run_at`, `prompt`, `deliver_chat_id`, `model`, `next_run_at`, `last_run_at` (epoch seconds), and `last_status`. A `once` job that succeeded is deleted; one that failed stays listed, disabled, with the error in `last_status`.

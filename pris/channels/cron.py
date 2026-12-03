@@ -6,17 +6,17 @@ import uuid
 from aiogram import Bot
 from aiogram.types import FSInputFile
 
-from pris import db
-from pris.config import load_config, load_prompt
-from pris.runtime import collect_turn_output, start_or_steer
-from pris.telegram_bot import send_answer
+from pris.channels.telegram.format import send_answer
+from pris.core import db
+from pris.core.config import load_config, load_prompt
+from pris.core.runtime import collect_turn_output, start_or_steer
 
-log = logging.getLogger("pris.scheduler")
+log = logging.getLogger("pris.cron")
 
-# A cron turn whose final answer is exactly this token sends no text. brain/prompts/cron.md tells the model about it.
+# A cron turn whose final answer is exactly this token sends no text. prompts/cron.md tells the model about it.
 SILENCE_TOKEN = "[SILENT]"
 
-# One cron turn at a time: they share the browser, and after downtime every overdue job is due at once.
+# One cron turn at a time: they share external resources, and after downtime every overdue job is due at once.
 _turn_lock = asyncio.Lock()
 
 
@@ -26,13 +26,18 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
         chat_id, topic_id = cfg.resolve_telegram_target(job["deliver_chat_id"])
     except ValueError:
         # The target left telegram.allowed_users after the job was created: the job does not run and the home channel is told.
-        log.error("Cron job %s (%s) not run: delivery target %s is not allowed", job["id"], job["name"], job["deliver_chat_id"])
+        log.error(
+            "Cron job %s (%s) skipped: delivery target %s not allowed",
+            job["id"],
+            job["name"],
+            job["deliver_chat_id"],
+        )
         db.mark_cron_ran(job, "error: delivery target not allowed")
-        home_chat, home_topic = cfg.resolve_telegram_target(cfg.telegram_home_channel)
+        home_chat, home_topic = cfg.resolve_telegram_target(cfg.telegram.home_channel)
         await bot.send_message(
             chat_id=home_chat,
             message_thread_id=home_topic,
-            text=f"cron {job['name']} ({job['id']}) não rodou: o alvo de entrega {job['deliver_chat_id']} não está mais autorizado",
+            text=f"cron {job['name']} ({job['id']}) skipped: delivery target {job['deliver_chat_id']} not allowed",
         )
         return
     async with _turn_lock:
@@ -56,13 +61,17 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
                 "files": [],
                 "at": time.time(),
             },
-            model=cfg.default_model if job["model"] is None else job["model"],
+            model=cfg.llm.default_model if job["model"] is None else job["model"],
         )
         out = await collect_turn_output(started)
     if out.error is not None:
         log.error("Cron job %s failed: %s", job["id"], out.error)
         db.mark_cron_ran(job, f"error: {out.error[:200]}")
-        await bot.send_message(chat_id=chat_id, message_thread_id=topic_id, text=f"cron {job['name']} falhou: {out.error}"[:4000])
+        await bot.send_message(
+            chat_id=chat_id,
+            message_thread_id=topic_id,
+            text=f"cron {job['name']} failed: {out.error}"[:4000],
+        )
         return
     if stop_event.is_set() and out.interrupted:
         # Shutdown interrupts running turns. The job keeps its "running" mark, under which it is still due after the restart.

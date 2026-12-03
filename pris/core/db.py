@@ -8,9 +8,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
-from pris.config import DB_PATH
-
-TZ = ZoneInfo("America/Sao_Paulo")
+from pris.core.config import DB_PATH, load_config
 
 DELIVER_TARGET = re.compile(r"-?\d+(:\d+)?")
 
@@ -74,7 +72,7 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     next_run_at     REAL,
     last_run_at     REAL,
     last_status     TEXT,
-    model           TEXT                    -- NULL = cpa.default_model
+    model           TEXT                    -- NULL = llm.default_model
 );
 """
 
@@ -83,6 +81,10 @@ _conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, isolation_level=N
 _conn.row_factory = sqlite3.Row
 _conn.execute("PRAGMA foreign_keys = ON")
 _conn.executescript(SCHEMA)
+
+
+def _tz() -> ZoneInfo:
+    return load_config().timezone
 
 
 def create_conversation(
@@ -204,7 +206,12 @@ def get_chat_state(chat_key: str) -> dict | None:
     return None if row is None else dict(row)
 
 
-def set_chat_state(chat_key: str, active_conversation_id: str | None = None, model: str | None = None, clear_conversation: bool = False) -> None:
+def set_chat_state(
+    chat_key: str,
+    active_conversation_id: str | None = None,
+    model: str | None = None,
+    clear_conversation: bool = False,
+) -> None:
     now = time.time()
     cur = get_chat_state(chat_key)
     if cur is None:
@@ -213,7 +220,11 @@ def set_chat_state(chat_key: str, active_conversation_id: str | None = None, mod
             (chat_key, None if clear_conversation else active_conversation_id, model, now),
         )
         return
-    new_conv = None if clear_conversation else (active_conversation_id if active_conversation_id is not None else cur["active_conversation_id"])
+    new_conv = (
+        None
+        if clear_conversation
+        else (active_conversation_id if active_conversation_id is not None else cur["active_conversation_id"])
+    )
     new_model = model if model is not None else cur["model"]
     _conn.execute(
         "UPDATE chat_state SET active_conversation_id = ?, model = ?, updated_at = ? WHERE chat_key = ?",
@@ -222,7 +233,8 @@ def set_chat_state(chat_key: str, active_conversation_id: str | None = None, mod
 
 
 def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None) -> float:
-    now_dt = datetime.now(TZ)
+    tz = _tz()
+    now_dt = datetime.now(tz)
     if kind == "cron":
         if schedule_expr is None:
             raise ValueError("kind cron needs schedule_expr")
@@ -241,7 +253,7 @@ def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None) -
             raise ValueError("kind once needs run_at")
         dt = datetime.fromisoformat(run_at)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=TZ)
+            dt = dt.replace(tzinfo=tz)
         if dt <= now_dt:
             raise ValueError(f"run_at is in the past: {run_at}")
         return dt.timestamp()
@@ -332,7 +344,7 @@ def due_cron_jobs() -> list[dict]:
 
 
 def mark_cron_ran(job: dict, status: str) -> None:
-    """job is the row as it was when the job became due. "running" marks the start, any other status the end."""
+    """job is the row as it was when the job became due. 'running' marks the start, any other status the end."""
     now = time.time()
     if status == "running":
         # A job stays due while it runs, so a restart in the middle of the run fires it again.

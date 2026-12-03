@@ -4,9 +4,9 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from pris import db
-from pris.agent import Turn
-from pris.config import CONVERSATIONS_DIR, Config
+from pris.core import db
+from pris.core.agent import Turn
+from pris.core.config import CONVERSATIONS_DIR, Config
 
 log = logging.getLogger("pris.runtime")
 

@@ -21,8 +21,8 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from pris import db
-from pris.config import (
+from pris.core import db
+from pris.core.config import (
     BRAIN_DIR,
     CLAUDE_CONFIG_DIR,
     CONFIG_PATH,
@@ -38,21 +38,9 @@ from pris.config import (
 TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill", "Agent"]
 SUBAGENT_TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill"]
 
-log = logging.getLogger("pris.agent")
+SRC_DIR = Path(__file__).resolve().parents[2]
 
-PRIS_MCP_TOOLS = [
-    "mcp__pris__ha_list_entities",
-    "mcp__pris__ha_get_state",
-    "mcp__pris__ha_call_service",
-    "mcp__pris__ha_list_services",
-    "mcp__pris__session_search",
-    "mcp__pris__cron_list",
-    "mcp__pris__cron_add",
-    "mcp__pris__cron_update",
-    "mcp__pris__cron_delete",
-    "mcp__pris__send_telegram",
-    "mcp__pris__speak_tts",
-]
+log = logging.getLogger("pris.agent")
 
 
 def cli_session_exists(conversation_id: str) -> bool:
@@ -112,10 +100,14 @@ def _options(
         return {}
 
     out_dir = conversation / "out"
-    parts = [
-        (BRAIN_DIR / fname).read_text(encoding="utf-8").strip()
-        for fname in ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
-    ]
+    parts: list[str] = []
+    for fname in ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md"):
+        path = BRAIN_DIR / fname
+        # SOUL.md is required; the other persona files are optional so a fresh instance can boot with only SOUL.md.
+        if fname == "SOUL.md" or path.exists():
+            parts.append(path.read_text(encoding="utf-8").strip())
+
+    extra_tools = ", ".join(sorted(cfg.mcp_servers)) if cfg.mcp_servers else "none"
     parts.append(load_prompt(
         "harness",
         root=str(PRIS_ROOT),
@@ -127,15 +119,14 @@ def _options(
         scripts=str(SCRIPTS_DIR),
         config=str(CONFIG_PATH),
         workspace=str(WORKSPACE_DIR),
-        cdp_url=cfg.browser_cdp_url,
-        novnc_url=cfg.browser_novnc_url,
         channel=channel,
         user_name=user_name,
+        extra_tools=extra_tools,
     ))
     sys_prompt = "\n\n---\n\n".join(parts)
     # Everything in the mcp_servers dict and a system prompt given as a string end up on the CLI's command
     # line, which any local user can read: the prompt goes by file, and the pris server is started through
-    # "env -i" with the four variables it needs, none of them secret (it reads config.json itself).
+    # "env -i" with only the non-secret variables it needs (it reads config.json itself).
     prompt_path = conversation / "system_prompt.md"
     fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
@@ -146,33 +137,50 @@ def _options(
     finally:
         if fd != -1:
             os.close(fd)
+
+    mcp_servers: dict[str, dict] = {
+        "pris": {
+            "command": "/usr/bin/env",
+            "args": [
+                "-i",
+                f"PRIS_ROOT={PRIS_ROOT}",
+                f"PRIS_OUT_DIR={out_dir}",
+                f"PYTHONPATH={SRC_DIR}",
+                f"TZ={cfg.timezone.key}",
+                sys.executable,
+                "-m",
+                "pris.tools.server",
+            ],
+        },
+    }
+    subagent_mcp_tools: list[str] = ["mcp__pris__*"]
+    for name, spec in cfg.mcp_servers.items():
+        if name == "pris":
+            raise ValueError("mcp_servers cannot override the built-in 'pris' server")
+        # "subagent" is an optional Pris-only bool (default True) controlling worker access to this server.
+        include_in_subagent = spec["subagent"] if "subagent" in spec else True
+        mcp_servers[name] = {k: v for k, v in spec.items() if k != "subagent"}
+        if include_in_subagent:
+            subagent_mcp_tools.append(f"mcp__{name}__*")
+
+    allowed_tools = TOOLS + ["mcp__pris__*"] + [f"mcp__{name}__*" for name in cfg.mcp_servers]
+
+    if channel == "voice":
+        if cfg.voice is None:
+            raise RuntimeError("voice channel turn requested but voice is not configured")
+        effort = cfg.voice.effort
+    else:
+        effort = cfg.llm.effort
+
     resume = cli_session_exists(conversation_id)
 
     return ClaudeAgentOptions(
         model=model,
-        effort=cfg.voice_effort if channel == "voice" else cfg.effort,
+        effort=effort,
         system_prompt={"type": "file", "path": str(prompt_path)},
         tools=TOOLS,
-        allowed_tools=TOOLS + PRIS_MCP_TOOLS + ["mcp__chrome-devtools__*"],
-        mcp_servers={
-            "pris": {
-                "command": "/usr/bin/env",
-                "args": [
-                    "-i",
-                    f"PRIS_ROOT={PRIS_ROOT}",
-                    f"PRIS_OUT_DIR={out_dir}",
-                    f"PYTHONPATH={PRIS_ROOT / 'src'}",
-                    "TZ=America/Sao_Paulo",
-                    sys.executable,
-                    "-m",
-                    "pris.mcp_server",
-                ],
-            },
-            "chrome-devtools": {
-                "command": "chrome-devtools-mcp",
-                "args": ["--browserUrl", cfg.browser_cdp_url],
-            },
-        },
+        allowed_tools=allowed_tools,
+        mcp_servers=mcp_servers,
         permission_mode="dontAsk",
         cwd=str(WORKSPACE_DIR),
         setting_sources=["project"],
@@ -183,8 +191,8 @@ def _options(
             "worker": AgentDefinition(
                 description=load_prompt("worker-description"),
                 prompt=sys_prompt + "\n\n" + load_prompt("worker"),
-                tools=SUBAGENT_TOOLS + PRIS_MCP_TOOLS,
-                model=cfg.subagent_model,
+                tools=SUBAGENT_TOOLS + subagent_mcp_tools,
+                model=cfg.llm.subagent_model,
             )
         },
         hooks={

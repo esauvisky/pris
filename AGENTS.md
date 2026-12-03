@@ -1,20 +1,70 @@
-# Pris Harness — Agent Instructions
+# Pris Harness - Agent Instructions
+
+## Package Layout
+
+```text
+src/
+├── AGENTS.md
+├── pyproject.toml
+├── config.example.json
+├── deploy/                 # systemd unit templates (run as root)
+├── prompts/                # shipped terse English default prompts
+└── pris/
+    ├── __main__.py         # supervisor: boots only configured channels
+    ├── core/               # config, db, agent, runtime, commands, speech
+    ├── channels/           # web/, telegram/, voice.py, cron.py
+    └── tools/              # built-in MCP server & tool modules
+```
+
+### Import Boundaries
+- `pris.core` never imports `pris.channels` or `pris.tools`.
+- Only `pris.core.runtime` imports `pris.core.agent`.
+- Channels and tools depend on `pris.core`, never the reverse.
 
 ## Cross-Integration Parity
 
-Every feature, command, or behaviour change must consider **all integrations** in this harness and be implemented across every applicable surface, not just the one mentioned:
+Implement every feature, command, or behavior change across all applicable surfaces, not just the one requested:
 
-- **Telegram bot** (`pris/telegram_bot.py`)
-- **Web chatbot** (`pris/app.py` + `pris/static/index.html`, port 9119)
-- **Nabu Voice API** (`pris/app.py` `voice_app`, port 8645)
-- **Cron scheduler** (`pris/scheduler.py`)
-- **Local MCP server** (`pris/mcp_server.py`)
+- **Web** (`pris/channels/web/app.py` + `pris/channels/web/static/`)
+- **Telegram** (`pris/channels/telegram/`)
+- **Voice** (`pris/channels/voice.py`)
+- **Cron** (`pris/channels/cron.py`)
+- **Built-in MCP server** (`pris/tools/`)
 
-Put shared logic (turn lifecycle, slash commands, formatting, persistence) in shared modules (`pris/runtime.py`, `pris/commands.py`, `pris/db.py`) so all integrations stay in sync by construction. If a feature genuinely does not apply to a surface (e.g. spoken voice has no slash commands), state why explicitly.
+Keep shared logic (turn lifecycle, slash commands, persistence, config, speech) in `pris/core/`. If a feature genuinely does not apply to a surface (e.g. spoken voice has no slash commands), state why explicitly.
 
-## Repo Conventions
+## Interactive Visual Selectors
 
-- **Prompts live in `/root/pris/brain/prompts/*.md`**: never hardcode model-facing prompts, system instructions, tool descriptions, or message wrappers in Python. Load them via `pris.config.load_prompt()` so edits take effect without restarts.
-- **Single config file**: all configuration and secrets live in `$PRIS_ROOT/config.json` (no `.env`). `PRIS_ROOT` is required with no fallback.
-- **Web auth**: the web app has no authentication of its own; Nginx Proxy Manager handles Basic Auth for external traffic while the LAN is trusted.
-- **Service management**: `pris.service`, `pris-browser.service`, and `nspanel_charts.service` run as user `pris`. Before restarting `pris.service`, check that no `claude` CLI turn is running (`pgrep -u pris -fc _bundled/claude`).
+Always prefer native button/pill selectors whenever presenting selectable lists or asking the user to choose among discrete options (commands like `/model` and `/mode`, or agent-driven option pickers):
+
+- Return structured choices via `CommandResult.choices` (`Choice(label, command)`).
+- **Telegram** renders choices as an `InlineKeyboardMarkup` grid handled by `CallbackQuery`.
+- **Web UI** renders `{type: "choices", items: [{label, command}]}` events as clickable choice pills inside the turn.
+
+Do not force users to retype IDs or aliases when a visual selector can be offered.
+
+## Terse English Defaults
+
+All code strings, command replies, progress indicators, Web UI copy, and shipped `prompts/*.md` files must be terse, clear English. No verbose prose, no i18n framework, and no hardcoded non-English strings in this repo.
+
+## Prompt Layering
+
+Never hardcode model-facing prompts, system instructions, message wrappers, or MCP tool descriptions in Python.
+
+- Shipped English defaults live in `src/prompts/<name>.md`.
+- User overrides live in `$PRIS_ROOT/brain/prompts/<name>.md` and take precedence per file.
+- Always load prompts through `pris.core.config.load_prompt(name, **values)`. Missing prompts or markers must raise loudly.
+
+## Generic External Integrations
+
+Keep `pris/` completely free of domain-specific or personal services (no Home Assistant, Tralha, hostnames, IPs, or personal data). External integrations plug in at runtime via:
+
+- `$PRIS_ROOT/.env` (injected into the agent shell environment and secret scrubber)
+- `$PRIS_ROOT/config.json["mcp_servers"]` (dynamically registered MCP servers)
+- `$PRIS_ROOT/config.json["voice"]["announce"]` (generic HTTP webhook for late voice replies)
+
+## Operational Notes
+
+- **Root ownership**: `pris.service` and `pris-browser.service` run as `root` with `PRIS_ROOT=/root/pris` and `UMask=0077`.
+- **Safe restarts**: before restarting `pris.service`, confirm no `claude` CLI turn is active: `ps -eo args | grep -c "[_]bundled/claude"` must print 0 (`pgrep -f` also counts the shell that runs it).
+- **Web auth**: the web app has no built-in authentication; a reverse proxy handles external auth while the LAN is trusted.

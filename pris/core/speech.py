@@ -1,16 +1,23 @@
 from pathlib import Path
+
 import httpx
 
-from pris.config import Config
+from pris.core.config import Config
 
 
 async def transcribe_groq(cfg: Config, audio_path: Path) -> str:
+    if cfg.speech is None or cfg.speech.groq_api_key is None or cfg.speech.groq_stt_model is None:
+        raise RuntimeError("Groq STT is not configured")
+    data: dict[str, str] = {"model": cfg.speech.groq_stt_model}
+    # stt_language is optional by design: None lets Whisper auto-detect the spoken language.
+    if cfg.speech.stt_language is not None:
+        data["language"] = cfg.speech.stt_language
     async with httpx.AsyncClient(timeout=60.0) as client:
         with audio_path.open("rb") as f:
             r = await client.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {cfg.groq_api_key}"},
-                data={"model": cfg.groq_stt_model, "language": "pt"},
+                headers={"Authorization": f"Bearer {cfg.speech.groq_api_key}"},
+                data=data,
                 files={"file": (audio_path.name, f, "application/octet-stream")},
             )
     r.raise_for_status()
@@ -23,17 +30,24 @@ async def synthesize_elevenlabs(
     out_path: Path,
     voice_id: str | None = None,
 ) -> None:
+    if (
+        cfg.speech is None
+        or cfg.speech.elevenlabs_api_key is None
+        or cfg.speech.elevenlabs_voice_id is None
+        or cfg.speech.elevenlabs_model_id is None
+    ):
+        raise RuntimeError("ElevenLabs TTS is not configured")
     # voice_id is optional by design: None selects the configured default voice.
-    vid = cfg.elevenlabs_voice_id if voice_id is None else voice_id
+    vid = cfg.speech.elevenlabs_voice_id if voice_id is None else voice_id
     async with httpx.AsyncClient(timeout=60.0) as client:
         r = await client.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{vid}",
             headers={
-                "xi-api-key": cfg.elevenlabs_api_key,
+                "xi-api-key": cfg.speech.elevenlabs_api_key,
                 "Accept": "audio/mpeg",
                 "Content-Type": "application/json",
             },
-            json={"text": text, "model_id": cfg.elevenlabs_model_id},
+            json={"text": text, "model_id": cfg.speech.elevenlabs_model_id},
         )
     r.raise_for_status()
     out_path.write_bytes(r.content)

@@ -1,0 +1,855 @@
+const body = document.body;
+const thread = document.getElementById("thread");
+const dock = document.getElementById("dock");
+const form = document.getElementById("composer");
+const input = document.getElementById("input");
+const tray = document.getElementById("tray");
+const attachBtn = document.getElementById("attach");
+const stopBtn = document.getElementById("stop");
+const filesInput = document.getElementById("files");
+const historyList = document.getElementById("history");
+const historyBtn = document.getElementById("history-btn");
+const drawer = document.getElementById("drawer");
+const tpl = document.getElementById("turn-tpl");
+const shareBtn = document.getElementById("share-btn");
+const behindDrawer = [document.querySelector("main"), historyBtn, shareBtn, document.getElementById("new-btn")];
+
+let current = null;   // conversation id
+let busy = false;
+let stream = null;    // {controller, turn} of the response feeding the running turn
+let attachments = []; // waiting in the composer: {kind: "image", media_type, data (base64), url} or {kind: "file", name, data}
+
+const MAX_IMAGES = 5;
+const MAX_FILES = 10;
+// What the browser can redraw and the model can see; any other file goes to the agent as a file.
+const RASTER = /^image\/(png|jpeg|webp|gif)$/;
+
+function markdown(text) {
+  const html = DOMPurify.sanitize(marked.parse(text));
+  const holder = document.createElement("div");
+  holder.innerHTML = html;
+  for (const table of holder.querySelectorAll("table")) {
+    const wrap = document.createElement("div");
+    wrap.className = "table-scroll";
+    table.replaceWith(wrap);
+    wrap.append(table);
+  }
+  // The agent names the PNGs it wrote for this conversation; they are served per conversation.
+  for (const img of holder.querySelectorAll("img")) {
+    const src = img.getAttribute("src");
+    if (/^([a-z][a-z0-9+.-]*:|\/)/i.test(src) && !src.startsWith("/api/files/")) {
+      const link = document.createElement("a");
+      link.href = src; link.rel = "noopener noreferrer"; link.target = "_blank";
+      link.textContent = img.alt ? `Image: ${img.alt}` : "External image";
+      img.replaceWith(link);
+      continue;
+    }
+    if (!src.startsWith("/api/files/")) img.src = fileUrl("out", src);
+    img.loading = "lazy";
+    const a = document.createElement("a");
+    a.href = img.src; a.target = "_blank"; a.rel = "noopener";
+    img.replaceWith(a);
+    a.append(img);
+  }
+  // Relative links name files the agent wrote for this conversation; HTML ones (interactive charts)
+  // are also shown inline, in a frame with scripts but no access to this page's origin.
+  for (const a of holder.querySelectorAll("a[href]")) {
+    const href = a.getAttribute("href");
+    if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) continue;
+    a.href = fileUrl("out", href); a.target = "_blank"; a.rel = "noopener";
+    if (!/\.html?$/i.test(href)) continue;
+    const frame = document.createElement("iframe");
+    frame.className = "embed";
+    frame.src = a.href;
+    frame.title = a.textContent;
+    frame.loading = "lazy";
+    frame.setAttribute("sandbox", "allow-scripts allow-popups");
+    // An <a> may sit directly under a block element rather than inside <p> or <li>.
+    const host = a.closest("p, li");
+    (host !== null ? host : a).after(frame);
+  }
+  return holder.innerHTML;
+}
+
+// kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
+function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
+
+// Markdown markup out, identifiers (snake_case, *.png) intact.
+function plain(text) {
+  return text
+    .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
+    .replace(/(^|\W)\*(\S(?:.*?\S)?)\*(?=\W|$)/g, "$1$2")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s*(#+|>)\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function clock(ms) {
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// Plain-words label for one step. Bash's description is optional in the tool's schema.
+function label(ev) {
+  const i = ev.input;
+  const base = (path) => path.split("/").pop();
+  if (ev.name.startsWith("mcp__")) {
+    const rest = ev.name.slice(5);
+    const sep = rest.indexOf("__");
+    if (sep > 0) {
+      const server = rest.slice(0, sep);
+      const tool = rest.slice(sep + 2).replaceAll("_", " ");
+      return `${server}: ${tool}`;
+    }
+  }
+  switch (ev.name) {
+    case "Bash": return i.description ? i.description : i.command.split("\n")[0];
+    case "Agent": return `Subagent: ${i.description}`;
+    case "Skill": return `Skill: ${i.skill}`;
+    case "Read": return `Read ${base(i.file_path)}`;
+    case "Write": return `Write ${base(i.file_path)}`;
+    case "Edit": return `Edit ${base(i.file_path)}`;
+    case "Grep": return `Search "${i.pattern}"`;
+    case "Glob": return `List ${i.pattern}`;
+    case "WebSearch": return `Web search: ${i.query}`;
+    case "WebFetch": return `Fetch ${new URL(i.url).hostname}`;
+    default: return ev.name;
+  }
+}
+
+async function errorDetail(r) {
+  const text = await r.text();
+  const ct = r.headers.get("content-type");
+  if (ct !== null && ct.includes("application/json")) {
+    const data = JSON.parse(text);
+    if (typeof data.detail === "string") return data.detail;
+  }
+  return text;
+}
+
+// One question and its answer. Events stream in; only the latest step is visible until the result.
+// started is when the question was asked (ms since epoch) for a running turn, null for a finished one.
+class Turn {
+  constructor(question, started) {
+    this.el = tpl.content.firstElementChild.cloneNode(true);
+    this.$ = (s) => this.el.querySelector(s);
+    this.$(".q").textContent = question;
+    this.live = started !== null;
+    this.steps = new Map();        // tool_use_id -> step <details>
+    this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
+    this.started = started;
+    this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
+    this.done = false;
+    this.$(".steps-toggle").onclick = () => this.toggleSteps();
+    const thought = this.$(".thought");
+    const expand = () => thought.setAttribute("aria-expanded", String(thought.classList.toggle("full")));
+    thought.onclick = expand;
+    thought.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); expand(); } };
+    if (this.live) this.timer = setInterval(() => { this.$(".elapsed").textContent = clock(Date.now() - this.started); }, 1000);
+    else this.$(".live").hidden = true;
+    thread.append(this.el);
+  }
+
+  status(text) {
+    const l = this.$(".live-label");
+    l.textContent = plain(text);
+    l.classList.remove("swap");
+    void l.offsetWidth;
+    l.classList.add("swap");
+  }
+
+  // The live thinking line only exists while this turn runs; the steps list keeps the thoughts.
+  muse(text) {
+    const t = this.$(".thought");
+    t.textContent = text;
+    t.hidden = false;
+    t.classList.remove("swap");
+    void t.offsetWidth;
+    t.classList.add("swap");
+  }
+
+  // ev is a user event: the turn's own, shown with what was attached to it.
+  attachments(ev) {
+    this.asked = true;
+    const box = this.$(".shots");
+    for (const name of ev.images) {
+      const a = document.createElement("a");
+      a.href = fileUrl("uploads", name); a.target = "_blank"; a.rel = "noopener";
+      const img = document.createElement("img");
+      img.src = a.href; img.alt = "Attached image";
+      a.append(img);
+      box.append(a);
+    }
+    for (const file of ev.files) {
+      const a = document.createElement("a");
+      a.className = "file-chip";
+      a.href = fileUrl("uploads", file.stored); a.target = "_blank"; a.rel = "noopener";
+      a.textContent = file.name;
+      box.append(a);
+    }
+    box.hidden = box.children.length === 0;
+  }
+
+  renderChoices(items) {
+    const box = this.$(".choices");
+    box.replaceChildren();
+    for (const item of items) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "choice";
+      if (item.label.startsWith("✓ ")) btn.classList.add("active");
+      btn.textContent = item.label;
+      btn.onclick = () => {
+        if (busy) return;
+        for (const b of box.querySelectorAll("button")) b.disabled = true;
+        btn.classList.add("picked");
+        ask(item.command, [], []);
+      };
+      box.append(btn);
+    }
+    box.hidden = items.length === 0;
+  }
+
+  addStep(who, what, failed) {
+    const li = document.createElement("li");
+    const d = document.createElement("details");
+    d.className = "step" + (failed ? " failed" : "");
+    const s = document.createElement("summary");
+    if (who !== null) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; s.append(w); }
+    const t = document.createElement("span"); t.className = "what"; t.textContent = what;
+    s.append(t);
+    d.append(s);
+    li.append(d);
+    this.$(".steps").append(li);
+    return d;
+  }
+
+  addNote(who, text) {
+    const li = document.createElement("li");
+    li.className = "step note";
+    if (who !== null) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; li.append(w); }
+    const t = document.createElement("span"); t.className = "what"; t.textContent = text;
+    li.append(t);
+    this.$(".steps").append(li);
+  }
+
+  flushText() {
+    if (this.pendingText === null) return;
+    this.addNote(null, this.pendingText);
+    this.pendingText = null;
+  }
+
+  // One event that cannot be drawn becomes a note in its turn; the rest of the conversation still renders.
+  render(ev) {
+    try {
+      this.event(ev);
+    } catch (err) {
+      console.error(err, ev);
+      this.addNote("Render error", `${ev.type}: ${err.message}`);
+      this.$(".steps").lastElementChild.classList.add("failed");
+    }
+  }
+
+  event(ev) {
+    const who = ev.agent ? "Subagent" : null;
+    switch (ev.type) {
+      case "user":
+        this.attachments(ev);
+        return;
+      case "thinking": {
+        // Summaries can be empty (the model thought but left nothing to summarise).
+        const text = plain(ev.text);
+        if (!text) return;
+        if (this.live) this.muse(text);
+        const title = who === null ? "Thinking" : `${who} · thinking`;
+        const first = text.split(/(?<=[.!?])\s/)[0];
+        if (first === text) {
+          this.addNote(title, text);
+          this.$(".steps").lastElementChild.classList.add("reasoning");
+          return;
+        }
+        const d = this.addStep(title, `${first} …`, false);
+        d.classList.add("reasoning");
+        const p = document.createElement("p");
+        p.textContent = text;
+        d.append(p);
+        return;
+      }
+      case "text":
+        if (ev.agent) { this.addNote(who, ev.text); this.status(`Subagent: ${ev.text.split("\n")[0]}`); return; }
+        this.flushText();
+        this.pendingText = ev.text;
+        this.status(ev.text.split("\n")[0]);
+        return;
+      case "choices":
+        this.renderChoices(ev.items);
+        return;
+      case "prompt":
+        if (ev.agent) this.addNote("Task", ev.text);
+        return;
+      case "tool_use": {
+        if (!ev.agent) this.flushText();
+        // Listed under the tool's name first: a label that cannot be built still leaves the call, its input, and later its result in the list.
+        const d = this.addStep(who, ev.name, false);
+        this.steps.set(ev.id, d);
+        this.status(ev.agent ? `Subagent: ${ev.name}` : ev.name);
+        const pre = document.createElement("pre");
+        // Bash shows the raw command string when present; malformed or non-Bash inputs fall back to JSON.
+        pre.textContent = ev.name === "Bash" && ev.input !== null && typeof ev.input === "object" && typeof ev.input.command === "string"
+          ? ev.input.command
+          : JSON.stringify(ev.input, null, 2);
+        d.append(pre);
+        const what = label(ev);
+        d.querySelector(".what").textContent = what;
+        this.status(ev.agent ? `Subagent: ${what}` : what);
+        return;
+      }
+      case "tool_result": {
+        const d = this.steps.get(ev.tool_use_id);
+        if (d === undefined) throw new Error(`result for unknown step ${ev.tool_use_id}`);
+        if (ev.is_error) d.classList.add("failed");
+        const pre = document.createElement("pre");
+        pre.className = "out";
+        pre.textContent = ev.content;
+        d.append(pre);
+        return;
+      }
+      case "result":
+        this.finish(ev.duration_ms);
+        if (ev.interrupted) this.fail("Stopped", "");
+        // ResultMessage.errors is optional (null when the error detail is in ev.result instead).
+        else if (ev.is_error) this.fail(`Error (${ev.subtype})`, ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result);
+        return;
+      case "error":
+        this.finish(this.elapsed());
+        this.fail("Error", ev.message);
+        return;
+      case "other":
+        this.addNote(who, `(${ev.kind})`);
+        return;
+      default:
+        throw new Error(`unknown event type ${ev.type}`);
+    }
+  }
+
+  // For a turn that ended without a result event: a live one is timed by the page, a replayed one has no known duration.
+  elapsed() {
+    return this.live ? Date.now() - this.started : 0;
+  }
+
+  // The next message, or the end of the conversation, came before this turn had a result.
+  abandon() {
+    if (this.done) return;
+    this.finish(this.elapsed());
+    this.fail("Response incomplete", "");
+  }
+
+  finish(ms) {
+    if (this.done) return;
+    this.done = true;
+    clearInterval(this.timer);
+    this.$(".live").hidden = true;
+    this.$(".thought").hidden = true;
+    if (this.pendingText !== null) {
+      const a = this.$(".answer");
+      a.innerHTML = markdown(this.pendingText);
+      a.hidden = false;
+      this.pendingText = null;
+    }
+    const n = this.$(".steps").children.length;
+    this.$(".steps-toggle").textContent = `Show steps (${n})`;
+    this.$(".stats").textContent = clock(ms);
+    this.$(".when").textContent = clock(ms);
+    this.$(".turn-foot").hidden = n === 0;
+  }
+
+  fail(title, detail) {
+    const f = this.$(".failure");
+    f.replaceChildren();
+    const s = document.createElement("strong"); s.textContent = title;
+    f.append(s);
+    if (detail) { const p = document.createElement("pre"); p.textContent = detail; f.append(p); }
+    f.hidden = false;
+  }
+
+  toggleSteps() {
+    const list = this.$(".steps");
+    const b = this.$(".steps-toggle");
+    list.hidden = !list.hidden;
+    b.setAttribute("aria-expanded", String(!list.hidden));
+    b.textContent = `${list.hidden ? "Show" : "Hide"} steps (${list.children.length})`;
+  }
+}
+
+// ---------- state changes ----------
+
+// The composer travels between the centre and the dock. View transitions are an optional browser
+// feature; without them the layout simply switches.
+function transition(change) {
+  if (document.startViewTransition) document.startViewTransition(change);
+  else change();
+}
+
+function setEmpty(empty) {
+  body.classList.toggle("empty", empty);
+  measureDock();
+}
+
+function measureDock() {
+  document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+}
+
+function fitInput() {
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+  measureDock();
+}
+
+// While a turn runs, a new message steers it and the stop button cuts it short; both wait for the
+// conversation to exist (the stop button shows once it does).
+function setBusy(b) {
+  busy = b;
+  if (!b) stopBtn.hidden = true;
+}
+
+function collapseAll() {
+  for (const t of thread.querySelectorAll(".turn")) t.open = false;
+}
+
+function setConversation(id) {
+  current = id;
+  shareBtn.hidden = id === null;
+  const path = id === null ? "/" : `/c/${id}`;
+  if (location.pathname !== path) history.pushState(null, "", path);
+}
+
+// Stops feeding the running turn from its response; the turn itself keeps running on the server.
+function detach() {
+  if (stream === null) return;
+  stream.controller.abort();
+  stream = null;
+}
+
+// Feeds an SSE response into the running turn until the response ends or its connection drops. A user
+// event after the turn's own is a message that steered it: it opens the next turn. A ping only keeps
+// the connection open.
+async function follow(r, mine) {
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch (err) {
+      // AbortError is an expected detach(); any other error is a dropped stream that watch() will recover by reloading.
+      if (err.name !== "AbortError") console.warn("SSE stream read failed:", err);
+      return;
+    }
+    if (chunk.done) return;
+    buffer += chunk.value;
+    let i;
+    while ((i = buffer.indexOf("\n\n")) >= 0) {
+      const ev = JSON.parse(buffer.slice(0, i).replace(/^data: /, ""));
+      buffer = buffer.slice(i + 2);
+      if (ev.type === "ping") continue;
+      if (ev.type === "conversation") { setConversation(ev.id); stopBtn.hidden = ev.id === null; continue; }
+      if (ev.type === "user" && mine.turn.asked) {
+        mine.turn.abandon();
+        collapseAll();
+        mine.turn = new Turn(ev.text, ev.at * 1000);
+        mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+      mine.turn.render(ev);
+    }
+  }
+}
+
+function visible() {
+  if (document.visibilityState === "visible") return Promise.resolve();
+  return new Promise((resolve) => document.addEventListener("visibilitychange", function wait() {
+    if (document.visibilityState !== "visible") return;
+    document.removeEventListener("visibilitychange", wait);
+    resolve();
+  }));
+}
+
+// The turn runs on the server whether or not this page is connected: when the stream ends early,
+// reload the conversation once the page is visible again and pick the turn up where it is.
+async function watch(r, turn, controller) {
+  const mine = { controller, turn };
+  stream = mine;
+  await follow(r, mine);
+  if (stream !== mine) return; // detached: another conversation, or a reload, took over the page
+  stream = null;
+  turn = mine.turn;
+  if (turn.done) { setBusy(false); input.focus(); return; }
+  if (current === null) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail("Connection lost", "Try again.");
+    setBusy(false);
+    return;
+  }
+  turn.status("Reconnecting");
+  stopBtn.hidden = true;
+  await visible();
+  try {
+    await openConversation(current);
+  } catch (err) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail("Reconnect failed", `${err}\nOpen this conversation from History.`);
+    setBusy(false);
+    throw err;
+  }
+}
+
+async function ask(question, images, files) {
+  setBusy(true);
+  if (body.classList.contains("empty")) transition(() => setEmpty(false));
+  collapseAll();
+  const turn = new Turn(question, Date.now());
+  turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+  const controller = new AbortController();
+  let r;
+  try {
+    r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: current, message: question, images, files }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail("Request failed", String(err));
+    setBusy(false);
+    throw err;
+  }
+  if (!r.ok) {
+    turn.finish(Date.now() - turn.started);
+    turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
+    setBusy(false);
+    return;
+  }
+  await watch(r, turn, controller);
+}
+
+// The running turn's stream shows the message as its own turn once the agent takes it. The answer to a
+// steer is the conversation frame alone. Anything after that frame means the turn had already ended when
+// the message arrived and the server started a new one: it is loaded like any running conversation.
+async function steer(question, images, files) {
+  const turn = stream.turn;
+  turn.status("Steering");
+  const controller = new AbortController();
+  const r = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_id: current, message: question, images, files }),
+    signal: controller.signal,
+  });
+  if (!r.ok) {
+    turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
+    return;
+  }
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let received = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) return;
+    received += chunk.value;
+    const end = received.indexOf("\n\n");
+    if (end >= 0 && end + 2 < received.length) break;
+  }
+  controller.abort();
+  // Detach the finished stream before reloading so its watch() does not also trigger openConversation.
+  detach();
+  await openConversation(current);
+}
+
+async function stopTurn() {
+  if (stream === null) return; // stream already closed while reconnecting
+  stream.turn.status("Stopping");
+  const r = await fetch(`/api/conversations/${current}/stop`, { method: "POST" });
+  if (r.status === 409) return; // the turn ended by itself before the stop arrived, and its stream has said so
+  if (!r.ok) throw new Error(`stop: HTTP ${r.status} ${await r.text()}`);
+}
+
+async function openConversation(id) {
+  const r = await fetch(`/api/conversations/${id}`);
+  if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
+  const { events, running } = await r.json();
+  detach();
+  setConversation(id);
+  thread.replaceChildren();
+  const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
+  let turn = null;
+  events.forEach((ev, n) => {
+    if (ev.type === "user") {
+      if (turn) turn.abandon();
+      turn = new Turn(ev.text, running && n === lastQuestion ? ev.at * 1000 : null);
+    }
+    turn.render(ev);
+  });
+  for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
+  closeDrawer();
+  transition(() => setEmpty(false));
+  // A conversation row may exist with zero stored events (for instance if a process died before writing the first event).
+  if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
+  if (!running || turn === null) {
+    if (turn !== null) turn.abandon();
+    setBusy(false);
+    return;
+  }
+  setBusy(true);
+  stopBtn.hidden = false;
+  const controller = new AbortController();
+  const tail = await fetch(`/api/conversations/${id}/events?after=${events.length}`, { signal: controller.signal });
+  if (!tail.ok) throw new Error(`conversation ${id} events: HTTP ${tail.status}`);
+  await watch(tail, turn, controller);
+}
+
+function reset() {
+  detach();
+  setConversation(null);
+  setBusy(false);
+  thread.replaceChildren();
+  closeDrawer();
+  transition(() => setEmpty(true));
+  input.value = "";
+  attachments = [];
+  renderTray(false);
+  fitInput();
+  input.focus();
+}
+
+// ---------- attachments ----------
+
+// Long edge at most 1568px (beyond that the model downscales anyway) and well under the API's 5 MB per image.
+async function prepare(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1568 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext("2d");
+  const result = (url, type) => ({ media_type: type, data: url.slice(url.indexOf(",") + 1), url });
+  if (file.type === "image/png") {
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const png = canvas.toDataURL("image/png");
+    if (png.length * 0.75 < 3.5e6) return result(png, "image/png");
+  }
+  ctx.fillStyle = "#fff"; // JPEG has no alpha: transparent pixels would turn black
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return result(canvas.toDataURL("image/jpeg", 0.9), "image/jpeg");
+}
+
+async function readFile(file) {
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return { kind: "file", name: file.name, data: url.slice(url.indexOf(",") + 1) };
+}
+
+async function attach(files) {
+  const images = await Promise.all(files.filter((f) => RASTER.test(f.type)).map(prepare));
+  const others = await Promise.all(files.filter((f) => !RASTER.test(f.type)).map(readFile));
+  const imageRoom = MAX_IMAGES - attachments.filter((a) => a.kind === "image").length;
+  const fileRoom = MAX_FILES - attachments.filter((a) => a.kind === "file").length;
+  attachments.push(...images.slice(0, imageRoom).map((a) => ({ kind: "image", ...a })), ...others.slice(0, fileRoom));
+  renderTray(images.length > imageRoom || others.length > fileRoom);
+}
+
+function renderTray(overflow) {
+  tray.replaceChildren();
+  attachments.forEach((a, i) => {
+    const box = document.createElement("div");
+    box.className = "attached";
+    let shown;
+    if (a.kind === "image") {
+      shown = document.createElement("img");
+      shown.src = a.url; shown.alt = `Image ${i + 1}`;
+    } else {
+      shown = document.createElement("span");
+      shown.className = "file-chip";
+      shown.textContent = a.name;
+    }
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.setAttribute("aria-label", `Remove ${a.kind === "image" ? `image ${i + 1}` : a.name}`);
+    rm.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
+    rm.onclick = () => { attachments.splice(i, 1); renderTray(false); input.focus(); };
+    box.append(shown, rm);
+    tray.append(box);
+  });
+  if (overflow) {
+    const note = document.createElement("span");
+    note.className = "tray-note";
+    note.textContent = `Up to ${MAX_IMAGES} images and ${MAX_FILES} files per message`;
+    tray.append(note);
+  }
+  tray.hidden = tray.children.length === 0;
+  attachBtn.disabled = attachments.length === MAX_IMAGES + MAX_FILES;
+  measureDock();
+}
+
+// ---------- history ----------
+
+function when(ts) {
+  const d = new Date(ts * 1000);
+  const days = Math.floor((Date.now() - d) / 86400000);
+  if (days < 1) return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (days < 7) return d.toLocaleDateString("en-US", { weekday: "short" });
+  return d.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
+}
+
+async function loadHistory() {
+  const r = await fetch("/api/conversations");
+  if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
+  const items = await r.json();
+  historyList.replaceChildren();
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "history-empty";
+    li.textContent = "No conversations yet.";
+    historyList.append(li);
+    return;
+  }
+  for (const c of items) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("aria-current", String(c.id === current));
+    const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
+    const d = document.createElement("span"); d.className = "d"; d.textContent = when(c.created_at);
+    b.append(t, d);
+    b.onclick = () => openConversation(c.id);
+    li.append(b);
+    historyList.append(li);
+  }
+}
+
+async function openDrawer() {
+  body.classList.add("drawer-open");
+  for (const el of behindDrawer) el.inert = true;
+  drawer.inert = false;
+  historyBtn.setAttribute("aria-expanded", "true");
+  await loadHistory();
+  // An empty history list renders no conversation buttons, so focus moves to the close button.
+  const firstItem = historyList.querySelector("button");
+  (firstItem !== null ? firstItem : document.getElementById("drawer-close")).focus();
+}
+
+function closeDrawer() {
+  if (!body.classList.contains("drawer-open")) return;
+  body.classList.remove("drawer-open");
+  drawer.inert = true;
+  for (const el of behindDrawer) el.inert = false;
+  historyBtn.setAttribute("aria-expanded", "false");
+  historyBtn.focus();
+}
+
+// ---------- meta ----------
+
+async function loadMeta() {
+  const r = await fetch("/api/meta");
+  if (!r.ok) throw new Error(`meta: HTTP ${r.status}`);
+  const meta = await r.json();
+  document.title = `${meta.title} ✦`;
+  document.getElementById("sr-title").textContent = meta.title;
+  document.getElementById("intro-title").textContent = meta.title;
+  const examples = document.getElementById("examples");
+  examples.replaceChildren();
+  if (meta.examples.length === 0) {
+    examples.hidden = true;
+    return;
+  }
+  for (const text of meta.examples) {
+    const pill = document.createElement("button");
+    pill.className = "pill";
+    pill.type = "button";
+    pill.textContent = text;
+    pill.onclick = () => {
+      input.value = text;
+      fitInput();
+      input.focus();
+    };
+    examples.append(pill);
+  }
+  examples.hidden = false;
+  measureDock();
+}
+
+// ---------- wiring ----------
+
+form.onsubmit = (e) => {
+  e.preventDefault();
+  const q = input.value.trim();
+  if (!q) return;
+  if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
+  input.value = "";
+  fitInput();
+  const images = attachments.filter((a) => a.kind === "image").map(({ media_type, data }) => ({ media_type, data }));
+  const files = attachments.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data }));
+  attachments = [];
+  renderTray(false);
+  if (busy && stream !== null) steer(q, images, files);
+  else ask(q, images, files);
+};
+stopBtn.onclick = stopTurn;
+input.oninput = fitInput;
+input.onpaste = (e) => {
+  const files = [...e.clipboardData.files];
+  if (files.length === 0) return;
+  e.preventDefault();
+  attach(files);
+};
+attachBtn.onclick = () => filesInput.click();
+filesInput.onchange = () => { attach([...filesInput.files]); filesInput.value = ""; };
+form.ondragover = (e) => {
+  if (!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  form.classList.add("dropping");
+};
+form.ondragleave = (e) => { if (!form.contains(e.relatedTarget)) form.classList.remove("dropping"); };
+form.ondrop = (e) => {
+  e.preventDefault();
+  form.classList.remove("dropping");
+  attach([...e.dataTransfer.files]);
+};
+input.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+};
+historyBtn.onclick = () => (body.classList.contains("drawer-open") ? closeDrawer() : openDrawer());
+document.getElementById("drawer-close").onclick = closeDrawer;
+document.getElementById("scrim").onclick = closeDrawer;
+document.getElementById("new-btn").onclick = reset;
+shareBtn.onclick = async () => {
+  await navigator.clipboard.writeText(`${location.origin}/c/${current}`);
+  shareBtn.classList.add("copied");
+  shareBtn.setAttribute("aria-label", "Link copied");
+  setTimeout(() => { shareBtn.classList.remove("copied"); shareBtn.setAttribute("aria-label", "Copy conversation link"); }, 1600);
+};
+const mark = document.getElementById("mark");
+mark.onanimationend = () => mark.classList.remove("spin");
+mark.onclick = () => mark.classList.add("spin");
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+window.addEventListener("resize", measureDock);
+// A phone that comes back to the page may hold a stream that silently stopped: reload the running turn.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && stream !== null && current !== null) openConversation(current);
+});
+
+function route() {
+  const m = location.pathname.match(/^\/c\/([0-9a-f-]+)$/);
+  if (m) openConversation(m[1]);
+  else if (current !== null) reset();
+}
+window.addEventListener("popstate", route);
+
+fitInput();
+input.focus();
+loadMeta();
+route();
