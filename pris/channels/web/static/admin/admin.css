@@ -632,6 +632,59 @@
   gap: 10px;
   align-items: center;
 }
+.tx-question {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  display: grid;
+  gap: 8px;
+}
+.tx-question-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.tx-question-text {
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tx-question-answer {
+  color: var(--accent);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- status active tasks & pending questions ---------- */
+.task-list {
+  display: grid;
+  gap: 4px;
+  max-width: 360px;
+}
+.task-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: .8rem;
+}
+.task-desc {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.q-text {
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.q-options {
+  margin-top: 6px;
+}
 
 /* ---------- error list (status) ---------- */
 .err-list {

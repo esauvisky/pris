@@ -1,13 +1,17 @@
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import re
 import sys
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from claude_agent_sdk import (
+    TERMINAL_TASK_STATUSES,
     AgentDefinition,
     AssistantMessage,
     ClaudeAgentOptions,
@@ -15,6 +19,10 @@ from claude_agent_sdk import (
     HookMatcher,
     ResultMessage,
     SystemMessage,
+    TaskNotificationMessage,
+    TaskProgressMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
@@ -27,6 +35,7 @@ from pris.core.config import (
     BRAIN_DIR,
     CLAUDE_CONFIG_DIR,
     CONFIG_PATH,
+    INTERACTIVE_CHANNELS,
     MEMORY_DIR,
     PRIS_ROOT,
     SCRIPTS_DIR,
@@ -136,6 +145,7 @@ def _options(
                 f"PRIS_USER={user_name}",
                 f"PRIS_FULL_ACCESS={'1' if full_access else '0'}",
                 f"PRIS_CONVERSATION_ID={conversation_id}",
+                f"PRIS_CHANNEL={channel}",
                 sys.executable,
                 "-m",
                 "pris.tools.server",
@@ -181,6 +191,8 @@ def _options(
         user_name=user_name,
         extra_tools=extra_tools,
     ))
+    if channel == "voice":
+        parts.append(load_prompt("voice"))
     sys_prompt = "\n\n---\n\n".join(parts)
     prompt_path = conversation / "system_prompt.md"
     fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -209,7 +221,10 @@ def _options(
         }
     else:
         tools = RESTRICTED_TOOLS
-        allowed_tools = RESTRICTED_TOOLS + ["mcp__pris__session_search"] + external_mcp_tools
+        restricted_mcp = ["mcp__pris__session_search"]
+        if channel in INTERACTIVE_CHANNELS:
+            restricted_mcp.append("mcp__pris__ask_user")
+        allowed_tools = RESTRICTED_TOOLS + restricted_mcp + external_mcp_tools
         disallowed_tools = [t for t in TOOLS if t not in RESTRICTED_TOOLS]
         agents = None
 
@@ -326,9 +341,120 @@ def _browser_events(message) -> list[dict]:
             "duration_ms": message.duration_ms,
             "num_turns": message.num_turns,
         }]
+    if isinstance(message, TaskStartedMessage):
+        return [{
+            "type": "task",
+            "phase": "started",
+            "task_id": message.task_id,
+            "task_type": message.task_type,
+            "tool_use_id": message.tool_use_id,
+            "description": message.description,
+            "status": "running",
+            "last_tool": None,
+            "summary": None,
+        }]
+    if isinstance(message, TaskProgressMessage):
+        return [{
+            "type": "task",
+            "phase": "progress",
+            "task_id": message.task_id,
+            "task_type": None,
+            "tool_use_id": message.tool_use_id,
+            "description": message.description,
+            "status": "running",
+            "last_tool": message.last_tool_name,
+            "summary": None,
+        }]
+    if isinstance(message, TaskUpdatedMessage):
+        # TaskUpdatedMessage.patch is a delta dict containing only fields changed in this update.
+        patch = message.patch
+        phase = "done" if message.status in TERMINAL_TASK_STATUSES else "updated"
+        task_type = patch["task_type"] if "task_type" in patch and isinstance(patch["task_type"], str) else None
+        tool_use_id = patch["tool_use_id"] if "tool_use_id" in patch and isinstance(patch["tool_use_id"], str) else None
+        description = patch["description"] if "description" in patch and isinstance(patch["description"], str) else None
+        last_tool = patch["last_tool_name"] if "last_tool_name" in patch and isinstance(patch["last_tool_name"], str) else None
+        summary = patch["summary"] if "summary" in patch and isinstance(patch["summary"], str) else None
+        if summary is None and "error" in patch and isinstance(patch["error"], str):
+            summary = patch["error"]
+        return [{
+            "type": "task",
+            "phase": phase,
+            "task_id": message.task_id,
+            "task_type": task_type,
+            "tool_use_id": tool_use_id,
+            "description": description,
+            "status": message.status,
+            "last_tool": last_tool,
+            "summary": summary,
+        }]
+    if isinstance(message, TaskNotificationMessage):
+        return [{
+            "type": "task",
+            "phase": "done",
+            "task_id": message.task_id,
+            "task_type": None,
+            "tool_use_id": message.tool_use_id,
+            "description": None,
+            "status": message.status,
+            "last_tool": None,
+            "summary": message.summary,
+        }]
     if isinstance(message, SystemMessage):
         return []
     return [{"type": "other", "agent": None, "kind": type(message).__name__}]
+
+
+VOICE_WARM_IDLE_SECONDS = 1200.0
+
+
+@dataclass
+class _WarmVoice:
+    client: ClaudeSDKClient
+    key: tuple
+    active_turn: list["Turn"]
+    idle_task: asyncio.Task
+
+
+_warm_voice: _WarmVoice | None = None
+
+
+def _warm_key(
+    conversation_id: str,
+    session_id: str,
+    profile: AgentProfile,
+    options: ClaudeAgentOptions,
+    prompt_path: Path,
+) -> tuple:
+    prompt_sha = hashlib.sha256(prompt_path.read_bytes()).hexdigest()
+    mcp_json = json.dumps(options.mcp_servers, sort_keys=True)
+    env_json = json.dumps(options.env, sort_keys=True)
+    return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json)
+
+
+async def _evict_warm_voice() -> None:
+    global _warm_voice
+    slot = _warm_voice
+    if slot is None:
+        return
+    _warm_voice = None
+    cur = asyncio.current_task()
+    if slot.idle_task is not cur and not slot.idle_task.done():
+        slot.idle_task.cancel()
+    try:
+        await slot.client.disconnect()
+    except Exception:
+        log.exception("Failed to disconnect warm voice client")
+
+
+async def close_warm_clients() -> None:
+    """Closes any idle warm CLI client (called on service shutdown)."""
+    await _evict_warm_voice()
+
+
+async def _warm_idle_expire(slot: _WarmVoice) -> None:
+    await asyncio.sleep(VOICE_WARM_IDLE_SECONDS)
+    if _warm_voice is slot:
+        await _evict_warm_voice()
 
 
 class Turn:
@@ -363,6 +489,7 @@ class Turn:
         self.pending: list[tuple[str, list[dict], dict]] = []
         self.in_flight = False
         self.interrupting = False
+        self.stopping = False
         self.switched = False  # a skill's model: replaced the profile's model in the running CLI
         self.finished = False
         self.failed: BaseException | None = None
@@ -374,8 +501,14 @@ class Turn:
         await self.client.set_model(model)
 
     async def events(self) -> AsyncIterator[dict]:
+        global _warm_voice
         try:
             CLAUDE_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            active_turn: list[Turn] = [self]
+
+            async def _dispatch_switch(model: str) -> None:
+                await active_turn[0]._switch_model(model)
+
             options = _options(
                 self.cfg,
                 self.conversation_id,
@@ -386,13 +519,47 @@ class Turn:
                 self.channel,
                 self.profile,
                 self.conversation,
-                self._switch_model,
+                _dispatch_switch,
             )
-            async with ClaudeSDKClient(options) as client:
-                self.client = client
+            prompt_path = self.conversation / "system_prompt.md"
+            keep_warm = self.channel == "voice" and self.resume_at is None
+            key = _warm_key(self.conversation_id, self.session_id, self.profile, options, prompt_path) if keep_warm else None
+
+            if keep_warm and _warm_voice is not None and _warm_voice.key == key:
+                slot = _warm_voice
+                _warm_voice = None
+                if not slot.idle_task.done():
+                    slot.idle_task.cancel()
+                slot.active_turn[0] = self
+                active_turn = slot.active_turn
+                client = slot.client
+            else:
+                if keep_warm and _warm_voice is not None:
+                    await _evict_warm_voice()
+                client = ClaudeSDKClient(options)
+                await client.connect()
+
+            self.client = client
+            parked = False
+            try:
+                if self.stopping:
+                    self.finished = True
+                    yield {
+                        "type": "result",
+                        "subtype": "interrupted",
+                        "is_error": False,
+                        "errors": None,
+                        "result": "",
+                        "duration_ms": int((time.time() - self.started_at) * 1000),
+                        "num_turns": 0,
+                        "interrupted": True,
+                    }
+                    return
                 await client.query(_user_message(self.prompt, self.images))
                 self.in_flight = True
                 self.ready.set()
+                if self.stopping:
+                    await client.interrupt()
                 try:
                     async for message in client.receive_messages():
                         if isinstance(message, SystemMessage) and message.subtype == "init":
@@ -419,16 +586,34 @@ class Turn:
                                 yield event
                             continue
                         self.in_flight = False
-                        yield events[0] | {"interrupted": self.interrupting}
+                        yield events[0] | {"interrupted": self.interrupting or self.stopping}
                         self.interrupting = False
+                        if self.stopping:
+                            self.pending = []
+                            self.finished = True
+                            return
                         if self.pending and self.switched:
                             # A skill's model lasts to the end of its turn: the steered message runs on the
                             # profile's again. Done before pending is taken, so a stop during the wait still
                             # drops the message and a steer during it joins the batch.
                             await client.set_model(self.profile.model)
                             self.switched = False
-                        if not self.pending:
+                        if self.stopping or not self.pending:
+                            self.pending = []
                             self.finished = True
+                            if keep_warm and not self.switched and not message.is_error:
+                                final_key = _warm_key(
+                                    self.conversation_id, self.session_id, self.profile, options, prompt_path
+                                )
+                                slot = _WarmVoice(
+                                    client=client,
+                                    key=final_key,
+                                    active_turn=active_turn,
+                                    idle_task=None,  # type: ignore[arg-type]
+                                )
+                                slot.idle_task = asyncio.create_task(_warm_idle_expire(slot))
+                                _warm_voice = slot
+                                parked = True
                             return
                         steered, self.pending = self.pending, []
                         for _, _, user_event in steered:
@@ -441,14 +626,16 @@ class Turn:
                         ))
                     raise RuntimeError("CLI stream ended without a result")
                 except BaseException as e:
-                    # Recorded before ClaudeSDKClient.__aexit__ disconnects so nothing steers into the dying
-                    # turn during teardown.
+                    # Recorded before disconnect so nothing steers into the dying turn during teardown.
                     self.failed = e
                     raise
                 finally:
                     # Once the stream is over there is no query left to interrupt: a stop does nothing and a
                     # steered message stays in pending, which the caller of events() stores with the failure.
                     self.in_flight = False
+            finally:
+                if not parked:
+                    await client.disconnect()
         except BaseException as e:
             self.failed = e
             raise
@@ -465,7 +652,27 @@ class Turn:
 
     async def stop(self) -> None:
         self.pending = []
+        self.stopping = True
+        if not self.ready.is_set():
+            self.interrupting = True
+            return
         await self._interrupt()
+
+    def terminate(self) -> None:
+        """Sends SIGTERM to the CLI subprocess so disconnect() does not wait 5s for stdin EOF."""
+        # client, _transport, and _process are None before connect() spawns the CLI or after disconnect().
+        client = self.client
+        if client is None:
+            return
+        transport = client._transport
+        if transport is None:
+            return
+        proc = transport._process
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
 
     async def steer(self, prompt: str, images: list[dict], user_event: dict) -> None:
         await self.ready.wait()

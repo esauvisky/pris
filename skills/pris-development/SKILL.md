@@ -24,10 +24,10 @@ Python package `pris/`:
 - `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
 - `pris/passwd.py`: admin password setter (`python -m pris passwd <user>`).
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
-- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, search and window queries.
-- `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution (imported only by `pris.core.runtime`).
-- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop, steer, `collect_turn_output`), brain commit/revert hooks, `active_turns`, restart notifications.
-- `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/undo`, `/retry`, `/model`, `/effort`, `/cron`, `/status`) and `CommandResult` / `Choice`.
+- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, search and window queries.
+- `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
+- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain commit/revert hooks, `active_turns`, restart notifications.
+- `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/undo`, `/retry`, `/model`, `/effort`, `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
 - `pris/core/brain.py`: brain git versioning, disallowed-edit revert, shipped-skill symlink sync, skill CRUD/enable-disable, prompt override helpers.
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
 - `pris/core/speech.py`: STT and TTS HTTP clients.
@@ -42,7 +42,8 @@ Python package `pris/`:
 - `pris/channels/telegram/progress.py`: live collapsed progress quotes during turns.
 - `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`) and late-reply webhook announcer.
 - `pris/channels/cron.py`: cron job scheduler loop, transcript formatter, `run_reflection`, `start_reflection_now`, `reflection_loop`.
-- `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_FULL_ACCESS`.
+- `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_FULL_ACCESS` and `PRIS_CHANNEL`.
+- `pris/tools/interaction.py`: `ask_user` tool (`mcp__pris__ask_user`, interactive channels `web` and `telegram` only).
 - `pris/tools/sessions.py`: `session_search` tool (scoped to caller on restricted turns).
 - `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools.
 - `pris/tools/telegram.py`: `send_telegram` tool.
@@ -135,6 +136,9 @@ PY
 Inspect `git diff` to ensure no swallowed exceptions, no fallback defaults (`x or default`, `.get(k, default)`) on guaranteed values, no try-A-else-B, and no backwards-compatibility or migration shims.
 
 ## Change Procedure
+
+### 0. Clarify before exploring
+Whenever the user requests a new feature or behavior change with any unstated design choice (scope, permissions, UX, or affected surfaces), call `mcp__pris__ask_user` immediately in one concise batch BEFORE reading the codebase or starting a long exploration loop.
 
 ### 1. Check clean tree in `$PRIS_ROOT/src`
 ```bash

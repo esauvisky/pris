@@ -105,6 +105,42 @@ function timeEl(ts) {
   return el("span", { title: fmtTime(ts), textContent: fmtRelative(ts) });
 }
 
+function taskKind(raw) {
+  if (raw === null) return "task";
+  const s = raw.toLowerCase();
+  if (s === "agent" || s.includes("agent") || s.includes("teammate")) return "subagent";
+  if (s === "bash" || s.includes("bash") || s.includes("shell")) return "shell";
+  if (s === "monitor" || s.includes("monitor")) return "monitor";
+  return "task";
+}
+
+function taskKindLabel(kind) {
+  switch (kind) {
+    case "subagent": return "Subagent";
+    case "shell": return "Shell";
+    case "monitor": return "Monitor";
+    default: return "Task";
+  }
+}
+
+function taskKindVariant(kind) {
+  switch (kind) {
+    case "subagent": return "accent";
+    case "shell": return "warn";
+    case "monitor": return "ok";
+    default: return "muted";
+  }
+}
+
+function taskStepLine(ev) {
+  const parts = [ev.phase];
+  if (ev.status !== null) parts.push(`(${ev.status})`);
+  if (ev.last_tool !== null) parts.push(`[${ev.last_tool}]`);
+  const detail = ev.phase === "done" ? ev.summary : (ev.description || ev.summary);
+  if (detail) parts.push(detail);
+  return parts.join(" ");
+}
+
 function renderDiffPre(diffText) {
   const pre = el("pre", { className: "diff-pre" });
   const lines = diffText.replace(/\n$/, "").split("\n");
@@ -484,14 +520,36 @@ async function renderStatus(seq) {
     const rows = data.running_turns.map((turn) => {
       const elapsedCell = el("td", { className: "mono", textContent: fmtElapsed(Date.now() - turn.started_at * 1000) });
       elapsedCells.push({ cell: elapsedCell, startedAt: turn.started_at });
+      let tasksCellContent;
+      if (turn.active_tasks.length === 0) {
+        tasksCellContent = el("span", { className: "muted", textContent: "—" });
+      } else {
+        tasksCellContent = el(
+          "div",
+          { className: "task-list" },
+          turn.active_tasks.map((t) => {
+            const tElapsed = el("span", { className: "mono muted", textContent: fmtElapsed(Date.now() - t.started_at * 1000) });
+            elapsedCells.push({ cell: tElapsed, startedAt: t.started_at });
+            return el(
+              "div",
+              { className: "task-item" },
+              badge(taskKindLabel(t.kind), taskKindVariant(t.kind)),
+              el("span", { className: "task-desc", title: t.description, textContent: t.description }),
+              t.last_tool !== null ? badge(t.last_tool, "muted") : null,
+              tElapsed,
+            );
+          }),
+        );
+      }
       const stopBtn = el("button", {
         type: "button",
         className: "btn btn-danger btn-sm",
-        disabled: turn.interrupting,
-        textContent: turn.interrupting ? "Stopping..." : "Stop",
+        textContent: turn.interrupting ? "Force stop" : "Stop",
         onClick: () => runAction(stopBtn, async () => {
           await api(`/api/admin/turns/${encodeURIComponent(turn.conversation_id)}/stop`, { method: "POST" });
-          showOk(`Stop requested for ${turn.conversation_id.slice(0, 8)}.`);
+          showOk(turn.interrupting
+            ? `Force stop requested for ${turn.conversation_id.slice(0, 8)}.`
+            : `Stop requested for ${turn.conversation_id.slice(0, 8)}.`);
           await renderStatus(seq);
         }),
       });
@@ -503,6 +561,7 @@ async function renderStatus(seq) {
         el("td", { textContent: turn.user_id }),
         el("td", { className: "mono", textContent: `${turn.model} · ${turn.effort}` }),
         el("td", null, turn.full_access ? badge("full", "ok") : badge("restricted", "warn")),
+        el("td", null, tasksCellContent),
         elapsedCell,
         el("td", { className: "actions" }, stopBtn),
       );
@@ -524,6 +583,7 @@ async function renderStatus(seq) {
             el("th", { textContent: "User" }),
             el("th", { textContent: "Model / Effort" }),
             el("th", { textContent: "Access" }),
+            el("th", { textContent: "Active tasks" }),
             el("th", { textContent: "Elapsed" }),
             el("th", { className: "actions", textContent: "Action" }),
           ),
@@ -531,12 +591,6 @@ async function renderStatus(seq) {
         el("tbody", null, rows),
       ),
     );
-    const timer = setInterval(() => {
-      for (const item of elapsedCells) {
-        item.cell.textContent = fmtElapsed(Date.now() - item.startedAt * 1000);
-      }
-    }, 1000);
-    registerTeardown(() => clearInterval(timer));
   }
 
   const turnsCard = el(
@@ -549,6 +603,83 @@ async function renderStatus(seq) {
     ),
     turnsContent,
   );
+
+  // Pending questions
+  let questionsContent;
+  if (data.pending_questions.length === 0) {
+    questionsContent = el("div", { className: "empty-state", textContent: "No pending questions." });
+  } else {
+    const qRows = data.pending_questions.map((q) => {
+      const waitCell = el("td", { className: "mono", textContent: fmtElapsed(Date.now() - q.created_at * 1000) });
+      elapsedCells.push({ cell: waitCell, startedAt: q.created_at });
+      const cancelBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        textContent: "Cancel",
+        onClick: () => runAction(cancelBtn, async () => {
+          await api(`/api/admin/questions/${encodeURIComponent(q.id)}/cancel`, { method: "POST" });
+          showOk(`Cancelled question ${q.id}.`);
+          await renderStatus(seq);
+        }),
+      });
+      return el(
+        "tr",
+        null,
+        el("td", null, el("a", { href: `#history/${encodeURIComponent(q.conversation_id)}`, className: "mono", textContent: q.conversation_id.slice(0, 12) })),
+        el(
+          "td",
+          null,
+          el("div", { className: "q-text", textContent: q.question }),
+          q.options !== null && q.options.length > 0
+            ? el("div", { className: "badge-row q-options" }, q.options.map((opt) => badge(opt, "muted")))
+            : null,
+        ),
+        waitCell,
+        el("td", { className: "actions" }, cancelBtn),
+      );
+    });
+    questionsContent = el(
+      "div",
+      { className: "table-wrap" },
+      el(
+        "table",
+        { className: "admin-table" },
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", { textContent: "Conversation" }),
+            el("th", { textContent: "Question" }),
+            el("th", { textContent: "Waiting" }),
+            el("th", { className: "actions", textContent: "Action" }),
+          ),
+        ),
+        el("tbody", null, qRows),
+      ),
+    );
+  }
+
+  const questionsCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: `Pending questions (${data.pending_questions.length})` }),
+    ),
+    questionsContent,
+  );
+
+  if (elapsedCells.length > 0) {
+    const timer = setInterval(() => {
+      for (const item of elapsedCells) {
+        item.cell.textContent = fmtElapsed(Date.now() - item.startedAt * 1000);
+      }
+    }, 1000);
+    registerTeardown(() => clearInterval(timer));
+  }
 
   // Recent errors
   let errContent;
@@ -603,7 +734,7 @@ async function renderStatus(seq) {
       el("div", null, el("h1", { textContent: "Status" }), pageSub),
       el("div", { className: "head-actions" }, restartBtn, refreshBtn),
     ),
-    el("div", { className: "stack" }, restartCard, turnsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), errorsCard),
+    el("div", { className: "stack" }, restartCard, turnsCard, questionsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), errorsCard),
   );
 }
 
@@ -1156,6 +1287,7 @@ function toolStepLabel(ev) {
   switch (ev.name) {
     case "Bash": return i.description ? i.description : i.command.split("\n")[0];
     case "Agent": return `Subagent: ${i.description}`;
+    case "Monitor": return i.description ? i.description : (i.command ? i.command.split("\n")[0] : "Monitor");
     case "Skill": return `Skill: ${i.skill}`;
     case "Read": return `Read ${base(i.file_path)}`;
     case "Write": return `Write ${base(i.file_path)}`;
@@ -1177,9 +1309,12 @@ function buildTranscript(convId, events) {
 
   let turnBody = null;
   let stepsMap = new Map();
+  let taskStepsMap = new Map();
+  const questionsMap = new Map();
 
   function ensureTurn(headerText, ts) {
     stepsMap = new Map();
+    taskStepsMap = new Map();
     turnBody = el("div", { className: "tx-body" });
     const head = el(
       "div",
@@ -1301,6 +1436,114 @@ function buildTranscript(convId, events) {
             ev.items.map((item) => el("span", { className: item.label.startsWith("✓ ") ? "choice active" : "choice", textContent: item.label })),
           );
           turnBody.append(box);
+          break;
+        }
+        case "question": {
+          const statusEl = badge("pending", "warn");
+          const optionsWrap = ev.options !== null && ev.options.length > 0
+            ? el("div", { className: "choices" }, ev.options.map((opt) => el("span", { className: "choice", textContent: opt })))
+            : null;
+          const answerEl = el("div", { className: "tx-question-answer", hidden: true });
+          const card = el(
+            "div",
+            { className: "tx-question" },
+            el("div", { className: "tx-question-head" }, badge("Question", "accent"), statusEl),
+            el("div", { className: "tx-question-text", textContent: ev.question }),
+            optionsWrap,
+            answerEl,
+          );
+          questionsMap.set(ev.id, { card, statusEl, optionsWrap, answerEl });
+          turnBody.append(card);
+          break;
+        }
+        case "question_answered": {
+          const rec = questionsMap.get(ev.id);
+          if (rec === undefined) throw new Error(`answer for unknown question ${ev.id}`);
+          let variant;
+          let statusLabel;
+          if (ev.status === "answered") {
+            variant = "ok";
+            statusLabel = "answered";
+          } else if (ev.status === "cancelled") {
+            variant = "warn";
+            statusLabel = "cancelled";
+          } else if (ev.status === "timeout") {
+            variant = "err";
+            statusLabel = "timed out";
+          } else {
+            throw new Error(`unexpected question_answered status: ${ev.status}`);
+          }
+          const nextBadge = badge(statusLabel, variant);
+          rec.statusEl.replaceWith(nextBadge);
+          rec.statusEl = nextBadge;
+          if (ev.status === "answered" && ev.answer !== null) {
+            if (rec.optionsWrap !== null) {
+              for (const chip of rec.optionsWrap.children) {
+                chip.classList.toggle("active", chip.textContent === ev.answer);
+              }
+            }
+            rec.answerEl.textContent = `→ ${ev.answer}`;
+            rec.answerEl.hidden = false;
+          }
+          break;
+        }
+        case "task": {
+          let rec = taskStepsMap.get(ev.task_id);
+          if (rec === undefined) {
+            const kind = taskKind(ev.task_type);
+            const desc = ev.description ? ev.description : ev.task_id;
+            const whoEl = el("span", { className: "who", textContent: taskKindLabel(kind) });
+            const whatEl = el("span", { className: "what", textContent: desc });
+            const d = el("details", { className: "step" }, el("summary", null, whoEl, whatEl));
+            rec = {
+              details: d,
+              whoEl,
+              whatEl,
+              preEl: null,
+              outEl: null,
+              lastSummary: null,
+              kind,
+              description: desc,
+              status: ev.status,
+              lastTool: ev.last_tool,
+              lines: [],
+            };
+            taskStepsMap.set(ev.task_id, rec);
+            turnBody.append(d);
+          } else {
+            if (ev.task_type !== null) {
+              rec.kind = taskKind(ev.task_type);
+              rec.whoEl.textContent = taskKindLabel(rec.kind);
+            }
+            if (ev.description) rec.description = ev.description;
+            if (ev.last_tool !== null) rec.lastTool = ev.last_tool;
+            if (ev.status !== null) rec.status = ev.status;
+          }
+          if (ev.phase === "done") {
+            rec.whatEl.textContent = rec.status !== null ? `${rec.description} · ${rec.status}` : rec.description;
+          } else {
+            rec.whatEl.textContent = rec.lastTool !== null ? `${rec.description} (${rec.lastTool})` : rec.description;
+          }
+          if (rec.status === "failed" || rec.status === "killed") rec.details.classList.add("failed");
+          const line = taskStepLine(ev);
+          if (rec.lines.length === 0 || rec.lines[rec.lines.length - 1] !== line) {
+            rec.lines.push(line);
+            if (rec.preEl === null) {
+              rec.preEl = el("pre");
+              rec.details.append(rec.preEl);
+            }
+            rec.preEl.textContent = rec.lines.join("\n");
+          }
+          if (ev.phase === "done" && ev.summary) {
+            if (rec.outEl === null) {
+              rec.outEl = el("pre", { className: "out", textContent: ev.summary });
+              rec.lastSummary = ev.summary;
+              rec.details.append(rec.outEl);
+            } else if (ev.summary !== rec.lastSummary) {
+              rec.outEl.textContent = ev.summary;
+              rec.lastSummary = ev.summary;
+            }
+          }
           break;
         }
         case "notice":

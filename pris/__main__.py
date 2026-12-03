@@ -16,7 +16,7 @@ async def main() -> None:
     from pris.channels.cron import reflection_loop
     from pris.core import brain, db, restart, status
     from pris.core.config import CHANNEL_AGENT, load_config
-    from pris.core.runtime import RUNS, collect_turn_output, start_or_steer
+    from pris.core.runtime import RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     status.install_log_buffer()
@@ -350,14 +350,51 @@ async def main() -> None:
 
         # Interrupt running turns and keep interrupting any new turn started by an in-flight handler or request
         # until polling has drained and no turns remain.
+        stop_deadlines: dict[Run, float] = {}
         while True:
             if RUNS:
-                runs = list(RUNS.values())
-                await asyncio.gather(*(run.turn.stop() for run in runs))
-                wait_tasks = [run.task for run in runs]
+                now = time.monotonic()
+                runs_items = list(RUNS.items())
+                to_soft_stop: list[tuple[str, Run]] = []
+                for conv_id, run in runs_items:
+                    if db.cancel_pending_questions_for_conversation(conv_id):
+                        run.notify()
+                    if run not in stop_deadlines:
+                        stop_deadlines[run] = now + STOP_SOFT_TIMEOUT
+                        to_soft_stop.append((conv_id, run))
+                    elif now >= stop_deadlines[run] and not run.cancel_sent:
+                        log.warning(
+                            "Turn %s did not finish within %.1fs during shutdown; cancelling task",
+                            conv_id,
+                            STOP_SOFT_TIMEOUT,
+                        )
+                        run.cancel()
+                if to_soft_stop:
+                    results = await asyncio.gather(
+                        *(asyncio.wait_for(run.turn.stop(), timeout=1.0) for _, run in to_soft_stop),
+                        return_exceptions=True,
+                    )
+                    for (conv_id, run), res in zip(to_soft_stop, results):
+                        if isinstance(res, Exception):
+                            log.warning(
+                                "Turn %s soft stop failed during shutdown (%s: %s); cancelling task",
+                                conv_id,
+                                type(res).__name__,
+                                res,
+                            )
+                            run.cancel()
+                        elif isinstance(res, BaseException):
+                            raise res
+                wait_tasks = [run.task for _, run in runs_items]
                 if stop_polling_task is not None and not stop_polling_task.done():
                     wait_tasks.append(stop_polling_task)
-                await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
+                remaining = [
+                    max(0.0, stop_deadlines[run] - time.monotonic())
+                    for _, run in runs_items
+                    if not run.cancel_sent
+                ]
+                wait_timeout = min(remaining) if remaining else 2.0
+                await asyncio.wait(wait_tasks, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED)
             elif stop_polling_task is not None and not stop_polling_task.done():
                 # No turns right now, but an in-flight handler may still be downloading media before starting one.
                 await asyncio.wait({stop_polling_task}, timeout=0.1)
@@ -375,6 +412,7 @@ async def main() -> None:
         # A component that died shuts the others down in order instead of having their turns cancelled.
         stop_event.set()
         await asyncio.wait(tasks)
+        await close_warm_clients()
         if bot is not None:
             await bot.session.close()
 

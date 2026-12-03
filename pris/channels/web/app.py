@@ -22,6 +22,7 @@ from pris.core.runtime import (
     ensure_conv_dirs,
     follow,
     is_running,
+    notify_conversation,
     start_or_steer,
     stop_turn,
 )
@@ -46,6 +47,10 @@ class ChatIn(BaseModel):
     message: str
     images: list[ImageIn] = Field(default=[], max_length=5)
     files: list[FileIn] = Field(default=[], max_length=10)
+
+
+class AnswerIn(BaseModel):
+    answer: str
 
 
 def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
@@ -174,6 +179,21 @@ async def stop(conversation_id: str) -> None:
         raise HTTPException(409, "nothing is running in this conversation")
 
 
+@web_app.post("/api/questions/{question_id}/answer")
+async def answer_question(question_id: str, body: AnswerIn) -> dict:
+    answer = body.answer.strip()
+    if not answer:
+        raise HTTPException(400, "answer must not be empty")
+    try:
+        row = db.answer_pending_question(question_id, answer)
+    except KeyError as e:
+        raise HTTPException(404, "question not found") from e
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    notify_conversation(row["conversation_id"])
+    return {"ok": True, "id": question_id, "answer": answer}
+
+
 @web_app.post("/api/chat")
 async def chat(body: ChatIn) -> StreamingResponse:
     cfg = load_config()
@@ -193,6 +213,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
                 args,
                 chat_key="web",
                 active_conversation_id=body.conversation_id,
+                user_name=user.name,
             )
             if not res.ok:
                 raise HTTPException(400, res.reply)
@@ -251,6 +272,30 @@ async def chat(body: ChatIn) -> StreamingResponse:
                 }
 
             return _sse(cmd_events())
+
+        if body.conversation_id is not None and is_running(body.conversation_id):
+            pending_q = db.active_pending_question(body.conversation_id)
+            if pending_q is not None:
+                answer = body.message.strip()
+                if not answer:
+                    raise HTTPException(400, "answer must not be empty")
+                try:
+                    db.answer_pending_question(pending_q["id"], answer)
+                except ValueError:
+                    # Resolved concurrently on another surface; fall through to steer the running turn.
+                    pass
+                else:
+                    notify_conversation(body.conversation_id)
+
+                    async def answered_events():
+                        yield {
+                            "type": "question_answered",
+                            "id": pending_q["id"],
+                            "answer": answer,
+                            "status": "answered",
+                        }
+
+                    return _sse(answered_events())
 
     conversation_id = str(uuid.uuid4()) if body.conversation_id is None else body.conversation_id
 

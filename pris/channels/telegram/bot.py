@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import html
 import logging
 import re
 import time
@@ -44,7 +45,14 @@ from pris.core.commands import (
     parse_command,
 )
 from pris.core.config import Config, User, load_config, load_prompt
-from pris.core.runtime import Started, collect_turn_output, ensure_conv_dirs, is_running, start_or_steer
+from pris.core.runtime import (
+    Started,
+    collect_turn_output,
+    ensure_conv_dirs,
+    is_running,
+    notify_conversation,
+    start_or_steer,
+)
 from pris.core.speech import transcribe_groq
 
 log = logging.getLogger("pris.telegram")
@@ -56,6 +64,89 @@ MAX_CALLBACK_TOKENS = 512
 # Handlers and post-restart continuations that are collecting each conversation's output. A message steered
 # into a turn that one of them already follows needs no second collector.
 _collecting: Counter[str] = Counter()
+
+# Live ask_user Telegram messages: qid -> (chat_id, message_id, question_text), plus in-flight send tasks
+# so edits always wait for the send to finish and never race.
+_question_msgs: dict[str, tuple[int, int, str]] = {}
+_question_send_tasks: dict[str, asyncio.Task] = {}
+
+
+async def _send_question_msg(
+    bot: Bot,
+    chat_id: int,
+    topic_id: int | None,
+    qid: str,
+    question: str,
+    options: list[str] | None,
+) -> None:
+    markup: InlineKeyboardMarkup | None = None
+    if options:
+        buttons = [
+            InlineKeyboardButton(text=opt, callback_data=f"ans:{qid}:{idx}")
+            for idx, opt in enumerate(options)
+        ]
+        rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+        markup = InlineKeyboardMarkup(inline_keyboard=rows)
+        footer = "<i>Pick an option or reply with your own answer.</i>"
+    else:
+        footer = "<i>Reply with your answer.</i>"
+    text = f"<b>Question</b>\n{html.escape(clip(question, MAX_TG_LEN - 300), quote=False)}\n\n{footer}"
+    try:
+        sent = await send_api(
+            bot,
+            SendMessage(
+                chat_id=chat_id,
+                message_thread_id=topic_id,
+                text=text,
+                parse_mode="HTML",
+                reply_markup=markup,
+            ),
+        )
+        _question_msgs[qid] = (chat_id, sent.message_id, question)
+    except TelegramAPIError:
+        # Cancel the pending question so mcp__pris__ask_user unblocks instead of hanging until timeout.
+        log.exception("Failed to send question %s; cancelling pending question", qid)
+        try:
+            row = db.cancel_pending_question(qid)
+        except ValueError:
+            # Already answered or cancelled concurrently on another surface.
+            return
+        notify_conversation(row["conversation_id"])
+    finally:
+        _question_send_tasks.pop(qid, None)
+
+
+async def _edit_question_msg(bot: Bot, qid: str, status: str, answer: str | None) -> None:
+    send_task = _question_send_tasks.get(qid)
+    if send_task is not None and not send_task.done():
+        await send_task
+    _question_send_tasks.pop(qid, None)
+    info = _question_msgs.pop(qid, None)
+    if info is None:
+        return
+    chat_id, message_id, question = info
+    q_text = html.escape(clip(question, MAX_TG_LEN - 600), quote=False)
+    if status == "answered":
+        ans_text = html.escape(clip(answer, 500), quote=False)
+        text = f"<b>Question</b>\n{q_text}\n\n→ {ans_text}"
+    else:
+        label = "(timed out)" if status == "timeout" else "(cancelled)"
+        text = f"<b>Question</b>\n{q_text}\n\n<i>{label}</i>"
+    try:
+        await send_api(
+            bot,
+            EditMessageText(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                parse_mode="HTML",
+                reply_markup=None,
+            ),
+        )
+    except TelegramAPIError:
+        # The answer is already recorded in SQLite; editing can fail if the user deleted the prompt message
+        # or Telegram rejects a redundant edit after a concurrent surface update.
+        log.exception("Failed to edit question %s", qid)
 
 
 def _topic_id(msg: Message) -> int | None:
@@ -104,17 +195,44 @@ async def deliver_turn_to_chat(
 
     typing_task = asyncio.create_task(_typing_loop())
     progress = Progress(bot, chat_id, topic_id, cfg)
+    question_tasks: list[asyncio.Task] = []
+    turn_qids: set[str] = set()
+
+    def _on_event(ev: dict) -> None:
+        progress.add(ev)
+        if ev["type"] == "question":
+            qid = ev["id"]
+            turn_qids.add(qid)
+            task = asyncio.create_task(
+                _send_question_msg(bot, chat_id, topic_id, qid, ev["question"], ev["options"])
+            )
+            _question_send_tasks[qid] = task
+            question_tasks.append(task)
+        elif ev["type"] == "question_answered":
+            task = asyncio.create_task(
+                _edit_question_msg(bot, ev["id"], ev["status"], ev["answer"])
+            )
+            question_tasks.append(task)
+
     try:
-        out = await collect_turn_output(started, on_event=progress.add)
+        out = await collect_turn_output(started, on_event=_on_event)
+        if question_tasks:
+            await asyncio.gather(*question_tasks)
         answer_msgs = answer_html(out.text)
         remaining_answers = answer_msgs
         try:
-            remaining_answers = await progress.finish(out.text, answer_msgs)
+            remaining_answers = await progress.finish(out.text, answer_msgs, interrupted=out.interrupted)
         except TelegramAPIError:
             # The progress message only mirrors the turn. When Telegram refuses a write to it (the
             # user deleted it, for one), the answer below is still delivered in full.
             log.exception("Progress message of conversation %s failed", conversation_id)
     finally:
+        for task in question_tasks:
+            if not task.done():
+                task.cancel()
+        for qid in turn_qids:
+            _question_send_tasks.pop(qid, None)
+            _question_msgs.pop(qid, None)
         progress.stop()
         typing_stop.set()
         await typing_task
@@ -230,10 +348,12 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
-    async def _exec_command(cur_cfg: Config, ck: str, cmd: str, args: str) -> CommandResult:
+    async def _exec_command(cur_cfg: Config, ck: str, cmd: str, args: str, user_name: str) -> CommandResult:
         st = db.get_chat_state(ck)
         conv_id = None if st is None else st["active_conversation_id"]
-        return await execute_command(cur_cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id)
+        return await execute_command(
+            cur_cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id, user_name=user_name
+        )
 
     async def _deliver_turn(cur_cfg: Config, msg: Message, tid: int | None, started: Started) -> None:
         try:
@@ -268,7 +388,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         if cmd in ("new", "undo", "retry"):
             started: Started | None = None
             async with chat_locks.setdefault(ck, asyncio.Lock()):
-                res = await _exec_command(cur_cfg, ck, cmd, args)
+                res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
                 if res.retry is not None:
                     if res.reply:
                         await reply_plain(bot, msg, res.reply)
@@ -295,15 +415,50 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 await _deliver_turn(cur_cfg, msg, tid, started)
                 return
         else:
-            res = await _exec_command(cur_cfg, ck, cmd, args)
+            res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
         await reply_plain(bot, msg, res.reply, reply_markup=_choices_markup(res.choices))
         if res.brain is not None:
             await send_brain_notice(bot, msg.chat.id, tid, res.brain)
 
+    @dp.callback_query(F.data.startswith("ans:"))
+    async def handle_question_callback(callback: CallbackQuery) -> None:
+        cur_cfg = load_config()
+        if _allowed_user(cur_cfg, callback.from_user) is None:
+            await callback.answer()
+            return
+        parts = callback.data.split(":")
+        if len(parts) != 3 or not parts[2].isdigit():
+            await callback.answer("invalid option.", show_alert=True)
+            return
+        _, qid, idx_str = parts
+        idx = int(idx_str)
+        q = db.get_pending_question(qid)
+        if q is None:
+            await callback.answer("question not found.", show_alert=True)
+            return
+        if q["status"] != "pending":
+            await _edit_question_msg(bot, qid, q["status"], q["answer"])
+            await callback.answer(f"question already {q['status']}.", show_alert=True)
+            return
+        options = q["options"]
+        if options is None or not (0 <= idx < len(options)):
+            await callback.answer("invalid option.", show_alert=True)
+            return
+        chosen = options[idx]
+        try:
+            db.answer_pending_question(qid, chosen)
+        except ValueError:
+            await callback.answer("question no longer pending.", show_alert=True)
+            return
+        notify_conversation(q["conversation_id"])
+        await _edit_question_msg(bot, qid, "answered", chosen)
+        await callback.answer()
+
     @dp.callback_query(F.data.startswith("cmd:"))
     async def handle_callback(callback: CallbackQuery) -> None:
         cur_cfg = load_config()
-        if _allowed_user(cur_cfg, callback.from_user) is None:
+        user = _allowed_user(cur_cfg, callback.from_user)
+        if user is None:
             await callback.answer()
             return
         # Bot API may deliver an InaccessibleMessage or None if the original message is too old or deleted.
@@ -322,9 +477,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         ck = _chat_key(msg)
         if cmd in ("new", "undo", "retry"):
             async with chat_locks.setdefault(ck, asyncio.Lock()):
-                res = await _exec_command(cur_cfg, ck, cmd, args)
+                res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
         else:
-            res = await _exec_command(cur_cfg, ck, cmd, args)
+            res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
         markup = _choices_markup(res.choices)
         if tg_len(res.reply) <= MAX_TG_LEN:
             if res.reply != msg.text or markup != msg.reply_markup:
@@ -449,6 +604,19 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 log.warning("Empty transcript: chat %s, message %s", msg.chat.id, msg.message_id)
                 await send_api(bot, msg.answer("empty audio transcript."))
                 return
+
+            if not images and not attached_files and conv_id is not None and is_running(conv_id):
+                pending_q = db.active_pending_question(conv_id)
+                if pending_q is not None:
+                    try:
+                        db.answer_pending_question(pending_q["id"], text)
+                    except ValueError:
+                        # Resolved concurrently on another surface; continue and steer the running turn.
+                        pass
+                    else:
+                        notify_conversation(conv_id)
+                        await _edit_question_msg(bot, pending_q["id"], "answered", text)
+                        return
 
             prompt = text
             if attached_files:

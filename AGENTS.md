@@ -17,7 +17,7 @@ src/
     ├── passwd.py           # set an admin password (`python -m pris passwd <user>`)
     ├── core/               # config, db, agent, runtime, commands, speech, brain, status, restart
     ├── channels/           # web/ (app.py, auth.py, admin.py, static/, static/admin/), telegram/, voice.py, cron.py
-    └── tools/              # built-in MCP server & tool modules (sessions, cron, telegram, speech, system)
+    └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system)
 ```
 
 ### Import Boundaries
@@ -42,13 +42,20 @@ Keep shared logic (turn lifecycle, slash commands, persistence, config, speech) 
 
 ## Interactive Visual Selectors
 
-Always prefer native button/pill selectors whenever presenting selectable lists or asking the user to choose among discrete options (commands like `/model` and `/effort`, or agent-driven option pickers):
+Always prefer native button/pill selectors whenever presenting selectable lists or asking the user to choose among discrete options (commands like `/model` and `/effort`, or agent-driven clarifying questions via `mcp__pris__ask_user`):
 
-- Return structured choices via `CommandResult.choices` (`Choice(label, command)`).
-- **Telegram** renders choices as an `InlineKeyboardMarkup` grid handled by `CallbackQuery`.
-- **Web UI** renders `{type: "choices", items: [{label, command}]}` events as clickable choice pills inside the turn.
+- Return structured command choices via `CommandResult.choices` (`Choice(label, command)`).
+- For agent-driven clarifying questions on interactive channels (`web`, `telegram`), `mcp__pris__ask_user` persists a `pending_questions` row and streams `{type: "question", id, question, options}` / `{type: "question_answered", id, answer, status}` events; typing a plain reply while a question is pending answers it directly instead of steering.
+- **Telegram** renders command choices and `ask_user` options as `InlineKeyboardMarkup` grids handled by `CallbackQuery` (`ans:<qid>:<idx>` for questions).
+- **Web UI** renders `{type: "choices", items: [{label, command}]}` as choice pills and `{type: "question", ...}` as an interactive question card (clickable option pills plus custom reply input).
+- **Admin panel** lists pending questions in `#status` with a Cancel button (`POST /api/admin/questions/{id}/cancel`) and renders question/answer events in `#history`.
 
 Do not force users to retype IDs or aliases when a visual selector can be offered.
+
+## Live Task Feedback
+
+- SDK task lifecycle messages (`TaskStartedMessage`, `TaskProgressMessage`, `TaskUpdatedMessage`, `TaskNotificationMessage`) are translated in `pris/core/agent.py` into `{type: "task", phase, task_id, task_type, tool_use_id, description, status, last_tool, summary}` events.
+- Active subagents, shells, and monitors (deduplicated with foreground `Agent`, `Bash`, and `Monitor` tool calls) are surfaced live on Web UI (`.activities` strip), Telegram (live expanded progress quote), and Admin `#status` (`running_turns[].active_tasks`), and folded per task in `#history`.
 
 ## Agent Profiles
 
@@ -69,7 +76,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `config.json["users"]` defines users: `role` (`admin` or `user`), optional `telegram_id`, admin-only `password_hash`, and `full_access`.
 - `web.username` must name a configured user; the open LAN chat speaks as that user.
 - `/admin` and `/api/admin/*` require a signed HttpOnly cookie (`web.session_secret`) obtained via `/admin/login`; set the first password with `python -m pris passwd <user>`. Failed logins are throttled per IP.
-- `full_access: false` restricts a turn to `WebSearch`, `WebFetch`, `Skill`, external `mcp_servers` marked `"restricted": true`, and `session_search` scoped to that user's conversations.
+- `full_access: false` restricts a turn to `WebSearch`, `WebFetch`, `Skill`, external `mcp_servers` marked `"restricted": true`, `session_search` scoped to that user's conversations, and `ask_user` on interactive channels (`web`, `telegram`).
 
 ## Admin Panel
 
@@ -87,7 +94,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Safe Restart with Rollback
 
-- Full-access turns can call `restart_when_idle(continue_prompt)` (and admins can use `#status` in `/admin`) to record `$PRIS_ROOT/data/restart.json`.
+- Full-access turns can call `restart_when_idle(continue_prompt)`, and admins can run `/restart` (Telegram or Web) or trigger a restart from `#status` in `/admin`, to record `$PRIS_ROOT/data/restart.json`.
 - Once no turns are running, the supervisor launches `deploy/pris-restart` outside the service cgroup via `systemd-run`.
 - `deploy/pris-restart` restarts the unit (`PRIS_SERVICE_UNIT`, default `pris.service`), checks `/healthz` (or 5 s stable `MainPID` when no HTTP channel is configured) for up to 60 s, and on failure checks out the previous git commit, restarts again, and alerts the admin directly via the Telegram Bot API.
 - After a healthy restart, the supervisor consumes `restart.json` and runs `continue_prompt` in the originating conversation.

@@ -115,6 +115,7 @@ function label(ev) {
   switch (ev.name) {
     case "Bash": return i.description ? i.description : i.command.split("\n")[0];
     case "Agent": return `Subagent: ${i.description}`;
+    case "Monitor": return i.description ? i.description : (i.command ? i.command.split("\n")[0] : "Monitor");
     case "Skill": return `Skill: ${i.skill}`;
     case "Read": return `Read ${base(i.file_path)}`;
     case "Write": return `Write ${base(i.file_path)}`;
@@ -125,6 +126,44 @@ function label(ev) {
     case "WebFetch": return `Fetch ${new URL(i.url).hostname}`;
     default: return ev.name;
   }
+}
+
+function taskKind(raw) {
+  if (raw === null) return "task";
+  const s = raw.toLowerCase();
+  if (s === "agent" || s.includes("agent") || s.includes("teammate")) return "subagent";
+  if (s === "bash" || s.includes("bash") || s.includes("shell")) return "shell";
+  if (s === "monitor" || s.includes("monitor")) return "monitor";
+  return "task";
+}
+
+function taskKindLabel(kind) {
+  switch (kind) {
+    case "subagent": return "Subagent";
+    case "shell": return "Shell";
+    case "monitor": return "Monitor";
+    default: return "Task";
+  }
+}
+
+// Bash/Agent/Monitor inputs have optional description/command/prompt depending on tool schema.
+function toolActivityDesc(ev) {
+  const i = ev.input;
+  if (i !== null && typeof i === "object") {
+    if (typeof i.description === "string" && i.description.trim()) return i.description.trim();
+    if (typeof i.command === "string" && i.command.trim()) return i.command.trim().split("\n")[0];
+    if (typeof i.prompt === "string" && i.prompt.trim()) return i.prompt.trim().split("\n")[0];
+  }
+  return ev.name;
+}
+
+function taskStepLine(ev) {
+  const parts = [ev.phase];
+  if (ev.status !== null) parts.push(`(${ev.status})`);
+  if (ev.last_tool !== null) parts.push(`[${ev.last_tool}]`);
+  const detail = ev.phase === "done" ? ev.summary : (ev.description || ev.summary);
+  if (detail) parts.push(detail);
+  return parts.join(" ");
 }
 
 async function errorDetail(r) {
@@ -146,6 +185,11 @@ class Turn {
     this.$(".q").textContent = question;
     this.live = started !== null;
     this.steps = new Map();        // tool_use_id -> step <details>
+    this.taskSteps = new Map();    // task_id -> folded task step record
+    this.activeTasks = new Map();  // task_id | tool_use_id -> live activity entry
+    this.questions = new Map();    // question_id -> rendered question card record
+    this.pendingQuestionId = null; // active unanswered question id while live
+    this.stopping = false;
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
     this.started = started;
     this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
@@ -155,8 +199,17 @@ class Turn {
     const expand = () => thought.setAttribute("aria-expanded", String(thought.classList.toggle("full")));
     thought.onclick = expand;
     thought.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); expand(); } };
-    if (this.live) this.timer = setInterval(() => { this.$(".elapsed").textContent = clock(Date.now() - this.started); }, 1000);
-    else this.$(".live").hidden = true;
+    if (this.live) {
+      this.timer = setInterval(() => {
+        const now = Date.now();
+        this.$(".elapsed").textContent = clock(now - this.started);
+        for (const row of this.$(".activities").children) {
+          row.querySelector(".activity-elapsed").textContent = clock(now - row._startedAt);
+        }
+      }, 1000);
+    } else {
+      this.$(".live").hidden = true;
+    }
     thread.append(this.el);
   }
 
@@ -250,6 +303,306 @@ class Turn {
     box.hidden = false;
   }
 
+  renderActivities() {
+    const list = this.$(".activities");
+    if (!this.live || this.done || this.activeTasks.size === 0) {
+      list.replaceChildren();
+      list.hidden = true;
+      return;
+    }
+    const now = Date.now();
+    list.replaceChildren();
+    for (const item of this.activeTasks.values()) {
+      const li = document.createElement("li");
+      li.className = "activity";
+      li.dataset.kind = item.kind;
+      li._startedAt = item.startedAt;
+      const badgeEl = document.createElement("span");
+      badgeEl.className = "activity-kind";
+      badgeEl.textContent = taskKindLabel(item.kind);
+      const descEl = document.createElement("span");
+      descEl.className = "activity-desc";
+      descEl.textContent = item.description;
+      descEl.title = item.description;
+      li.append(badgeEl, descEl);
+      if (item.lastTool !== null) {
+        const toolEl = document.createElement("span");
+        toolEl.className = "activity-tool";
+        toolEl.textContent = item.lastTool;
+        li.append(toolEl);
+      }
+      const elapsedEl = document.createElement("span");
+      elapsedEl.className = "activity-elapsed";
+      elapsedEl.textContent = clock(now - item.startedAt);
+      li.append(elapsedEl);
+      list.append(li);
+    }
+    list.hidden = false;
+  }
+
+  trackToolActivity(ev) {
+    if (!this.live || this.done) return;
+    if (!ev.agent && (ev.name === "Agent" || ev.name === "Bash" || ev.name === "Monitor")) {
+      this.activeTasks.set(ev.id, {
+        id: ev.id,
+        toolUseId: ev.id,
+        kind: taskKind(ev.name),
+        description: toolActivityDesc(ev),
+        lastTool: null,
+        status: "running",
+        startedAt: Date.now(),
+      });
+      this.renderActivities();
+      return;
+    }
+    if (ev.agent) {
+      for (const entry of this.activeTasks.values()) {
+        if (entry.toolUseId === ev.agent) {
+          entry.lastTool = ev.name;
+          this.renderActivities();
+          return;
+        }
+      }
+    }
+  }
+
+  finishToolActivity(toolUseId) {
+    if (!this.live || this.done) return;
+    if (this.activeTasks.delete(toolUseId)) this.renderActivities();
+  }
+
+  handleTask(ev) {
+    const tid = ev.task_id;
+    const tuid = ev.tool_use_id;
+    if (this.live && !this.done) {
+      if (ev.phase === "done") {
+        this.activeTasks.delete(tid);
+        if (tuid !== null) this.activeTasks.delete(tuid);
+        this.renderActivities();
+        if (ev.summary) this.status(ev.summary.split("\n")[0]);
+      } else {
+        let prev = this.activeTasks.get(tid);
+        if (tuid !== null && this.activeTasks.has(tuid)) {
+          const migrated = this.activeTasks.get(tuid);
+          this.activeTasks.delete(tuid);
+          if (prev === undefined) prev = migrated;
+        }
+        const entry = {
+          id: tid,
+          toolUseId: tuid !== null ? tuid : (prev !== undefined ? prev.toolUseId : null),
+          kind: ev.task_type !== null ? taskKind(ev.task_type) : (prev !== undefined ? prev.kind : "task"),
+          description: ev.description ? ev.description : (prev !== undefined ? prev.description : tid),
+          lastTool: ev.last_tool !== null ? ev.last_tool : (prev !== undefined ? prev.lastTool : null),
+          status: ev.status !== null ? ev.status : (prev !== undefined ? prev.status : "running"),
+          startedAt: prev !== undefined ? prev.startedAt : Date.now(),
+        };
+        this.activeTasks.set(tid, entry);
+        this.renderActivities();
+        const suffix = entry.lastTool !== null ? ` (${entry.lastTool})` : "";
+        this.status(`${taskKindLabel(entry.kind)}: ${entry.description}${suffix}`);
+      }
+    }
+
+    let rec = this.taskSteps.get(tid);
+    if (rec === undefined) {
+      const kind = taskKind(ev.task_type);
+      const desc = ev.description ? ev.description : tid;
+      const d = this.addStep(taskKindLabel(kind), desc, false);
+      rec = {
+        details: d,
+        whoEl: d.querySelector(".who"),
+        whatEl: d.querySelector(".what"),
+        preEl: null,
+        outEl: null,
+        lastSummary: null,
+        kind,
+        description: desc,
+        status: ev.status,
+        lastTool: ev.last_tool,
+        lines: [],
+      };
+      this.taskSteps.set(tid, rec);
+    } else {
+      if (ev.task_type !== null) {
+        rec.kind = taskKind(ev.task_type);
+        rec.whoEl.textContent = taskKindLabel(rec.kind);
+      }
+      if (ev.description) rec.description = ev.description;
+      if (ev.last_tool !== null) rec.lastTool = ev.last_tool;
+      if (ev.status !== null) rec.status = ev.status;
+    }
+
+    if (ev.phase === "done") {
+      rec.whatEl.textContent = rec.status !== null ? `${rec.description} · ${rec.status}` : rec.description;
+    } else {
+      rec.whatEl.textContent = rec.lastTool !== null ? `${rec.description} (${rec.lastTool})` : rec.description;
+    }
+    if (rec.status === "failed" || rec.status === "killed") rec.details.classList.add("failed");
+
+    const line = taskStepLine(ev);
+    if (rec.lines.length === 0 || rec.lines[rec.lines.length - 1] !== line) {
+      rec.lines.push(line);
+      if (rec.preEl === null) {
+        rec.preEl = document.createElement("pre");
+        rec.details.append(rec.preEl);
+      }
+      rec.preEl.textContent = rec.lines.join("\n");
+    }
+    if (ev.phase === "done" && ev.summary) {
+      if (rec.outEl === null) {
+        rec.outEl = document.createElement("pre");
+        rec.outEl.className = "out";
+        rec.outEl.textContent = ev.summary;
+        rec.lastSummary = ev.summary;
+        rec.details.append(rec.outEl);
+      } else if (ev.summary !== rec.lastSummary) {
+        rec.outEl.textContent = ev.summary;
+        rec.lastSummary = ev.summary;
+      }
+    }
+  }
+
+  renderQuestion(ev) {
+    const box = this.$(".questions");
+    const card = document.createElement("div");
+    card.className = "question-card";
+    card.dataset.qid = ev.id;
+    card.dataset.state = "pending";
+
+    const head = document.createElement("div");
+    head.className = "question-head";
+    const badgeEl = document.createElement("span");
+    badgeEl.className = "question-badge";
+    badgeEl.textContent = "Question";
+    const statusEl = document.createElement("span");
+    statusEl.className = "question-status";
+    head.append(badgeEl, statusEl);
+
+    const textEl = document.createElement("p");
+    textEl.className = "question-text";
+    textEl.textContent = ev.question;
+    card.append(head, textEl);
+
+    const interactive = this.live && !this.done;
+    let optionsWrap = null;
+    if (ev.options !== null && ev.options.length > 0) {
+      optionsWrap = document.createElement("div");
+      optionsWrap.className = "question-options";
+      for (const opt of ev.options) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "choice";
+        btn.textContent = opt;
+        btn.disabled = !interactive;
+        btn.onclick = () => submitQuestionAnswer(ev.id, opt, this);
+        optionsWrap.append(btn);
+      }
+      card.append(optionsWrap);
+    }
+
+    const customForm = document.createElement("form");
+    customForm.className = "question-custom";
+    customForm.hidden = !interactive;
+    const inputEl = document.createElement("input");
+    inputEl.type = "text";
+    inputEl.className = "question-input";
+    inputEl.placeholder = optionsWrap !== null ? "Or type a custom answer..." : "Type your answer...";
+    inputEl.setAttribute("aria-label", "Answer");
+    const sendBtn = document.createElement("button");
+    sendBtn.type = "submit";
+    sendBtn.className = "question-send";
+    sendBtn.textContent = "Reply";
+    customForm.append(inputEl, sendBtn);
+    customForm.onsubmit = (e) => {
+      e.preventDefault();
+      submitQuestionAnswer(ev.id, inputEl.value, this);
+    };
+
+    const answerEl = document.createElement("div");
+    answerEl.className = "question-answer";
+    answerEl.hidden = true;
+
+    const errEl = document.createElement("p");
+    errEl.className = "question-err";
+    errEl.hidden = true;
+
+    card.append(customForm, answerEl, errEl);
+    box.append(card);
+    box.hidden = false;
+
+    this.questions.set(ev.id, {
+      card,
+      statusEl,
+      optionsWrap,
+      customForm,
+      inputEl,
+      sendBtn,
+      answerEl,
+      errEl,
+      status: "pending",
+    });
+
+    if (interactive) {
+      this.pendingQuestionId = ev.id;
+      this.status("Waiting for your answer");
+      syncComposer();
+    }
+  }
+
+  setQuestionControlsDisabled(qid, disabled) {
+    const rec = this.questions.get(qid);
+    if (rec === undefined) throw new Error(`unknown question ${qid}`);
+    if (rec.optionsWrap !== null) {
+      for (const b of rec.optionsWrap.querySelectorAll("button")) b.disabled = disabled;
+    }
+    rec.inputEl.disabled = disabled;
+    rec.sendBtn.disabled = disabled;
+  }
+
+  setQuestionError(qid, message) {
+    const rec = this.questions.get(qid);
+    if (rec === undefined) throw new Error(`unknown question ${qid}`);
+    rec.errEl.textContent = message;
+    rec.errEl.hidden = message === "";
+  }
+
+  resolveQuestion(qid, answer, status) {
+    const rec = this.questions.get(qid);
+    if (rec === undefined) throw new Error(`answer for unknown question ${qid}`);
+    rec.status = status;
+    rec.card.dataset.state = status;
+    this.setQuestionControlsDisabled(qid, true);
+    rec.customForm.hidden = true;
+    rec.errEl.hidden = true;
+    rec.errEl.textContent = "";
+    if (status === "answered") {
+      rec.statusEl.textContent = "Answered";
+      if (rec.optionsWrap !== null) {
+        for (const b of rec.optionsWrap.querySelectorAll("button")) {
+          b.classList.toggle("picked", b.textContent === answer);
+        }
+      }
+      if (answer !== null) {
+        rec.answerEl.textContent = `→ ${answer}`;
+        rec.answerEl.hidden = false;
+      }
+    } else if (status === "cancelled") {
+      rec.statusEl.textContent = "Cancelled";
+    } else if (status === "timeout") {
+      rec.statusEl.textContent = "Timed out";
+    } else {
+      rec.statusEl.textContent = status;
+    }
+
+    let nextPending = null;
+    for (const [id, item] of this.questions.entries()) {
+      if (item.status === "pending") nextPending = id;
+    }
+    this.pendingQuestionId = nextPending;
+    if (this.live && !this.done && this.pendingQuestionId === null) this.status("Thinking");
+    syncComposer();
+  }
+
   addStep(who, what, failed) {
     const li = document.createElement("li");
     const d = document.createElement("details");
@@ -324,6 +677,16 @@ class Turn {
       case "choices":
         this.renderChoices(ev.items);
         return;
+      case "question":
+        this.flushText();
+        this.renderQuestion(ev);
+        return;
+      case "question_answered":
+        this.resolveQuestion(ev.id, ev.answer, ev.status);
+        return;
+      case "task":
+        this.handleTask(ev);
+        return;
       case "notice": {
         const n = this.$(".notice");
         n.textContent = ev.text;
@@ -351,6 +714,7 @@ class Turn {
         const what = label(ev);
         d.querySelector(".what").textContent = what;
         this.status(ev.agent ? `Subagent: ${what}` : what);
+        this.trackToolActivity(ev);
         return;
       }
       case "tool_result": {
@@ -361,6 +725,7 @@ class Turn {
         pre.className = "out";
         pre.textContent = ev.content;
         d.append(pre);
+        this.finishToolActivity(ev.tool_use_id);
         return;
       }
       case "result":
@@ -397,6 +762,16 @@ class Turn {
     if (this.done) return;
     this.done = true;
     clearInterval(this.timer);
+    this.activeTasks.clear();
+    this.renderActivities();
+    for (const [qid, rec] of this.questions.entries()) {
+      if (rec.status === "pending") {
+        this.setQuestionControlsDisabled(qid, true);
+        rec.customForm.hidden = true;
+      }
+    }
+    this.pendingQuestionId = null;
+    syncComposer();
     this.$(".live").hidden = true;
     this.$(".thought").hidden = true;
     if (this.pendingText !== null) {
@@ -456,9 +831,25 @@ function fitInput() {
 
 // While a turn runs, a new message steers it and the stop button cuts it short; both wait for the
 // conversation to exist (the stop button shows once it does).
+function setStopEscalated(escalated) {
+  stopBtn.classList.toggle("escalate", escalated);
+  const text = escalated ? "Force stop" : "Stop";
+  stopBtn.title = text;
+  stopBtn.setAttribute("aria-label", text);
+}
+
+function syncComposer() {
+  const waiting = stream !== null && stream.turn.pendingQuestionId !== null;
+  input.placeholder = waiting ? "Reply to the question..." : "Message...";
+}
+
 function setBusy(b) {
   busy = b;
-  if (!b) stopBtn.hidden = true;
+  if (!b) {
+    stopBtn.hidden = true;
+    setStopEscalated(false);
+  }
+  syncComposer();
 }
 
 function collapseAll() {
@@ -477,6 +868,7 @@ function detach() {
   if (stream === null) return;
   stream.controller.abort();
   stream = null;
+  syncComposer();
 }
 
 // Feeds an SSE response into the running turn until the response ends or its connection drops. A user
@@ -512,6 +904,8 @@ async function follow(r, mine) {
         mine.turn.abandon();
         collapseAll();
         mine.turn = new Turn(ev.text, ev.at * 1000);
+        setStopEscalated(false);
+        syncComposer();
         mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
       }
       mine.turn.render(ev);
@@ -533,9 +927,12 @@ function visible() {
 async function watch(r, turn, controller) {
   const mine = { controller, turn };
   stream = mine;
+  setStopEscalated(turn.stopping);
+  syncComposer();
   await follow(r, mine);
   if (stream !== mine) return; // detached: another conversation, or a reload, took over the page
   stream = null;
+  syncComposer();
   turn = mine.turn;
   if (turn.done) { setBusy(false); input.focus(); return; }
   if (current === null) {
@@ -648,9 +1045,38 @@ async function command(question) {
   turn.abandon(); // does nothing after a result: only a reply cut short is marked
 }
 
+async function submitQuestionAnswer(qid, rawAnswer, turn) {
+  const answer = rawAnswer.trim();
+  if (!answer) return;
+  turn.setQuestionControlsDisabled(qid, true);
+  turn.setQuestionError(qid, "");
+  let r;
+  try {
+    r = await fetch(`/api/questions/${encodeURIComponent(qid)}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answer }),
+    });
+  } catch (err) {
+    turn.setQuestionControlsDisabled(qid, false);
+    turn.setQuestionError(qid, String(err));
+    throw err;
+  }
+  if (!r.ok) {
+    const detail = await errorDetail(r);
+    if (r.status !== 409) turn.setQuestionControlsDisabled(qid, false);
+    turn.setQuestionError(qid, detail || `HTTP ${r.status}`);
+    return;
+  }
+  turn.resolveQuestion(qid, answer, "answered");
+}
+
 async function stopTurn() {
   if (stream === null) return; // stream already closed while reconnecting
-  stream.turn.status("Stopping");
+  const force = stream.turn.stopping;
+  stream.turn.stopping = true;
+  stream.turn.status(force ? "Force stopping" : "Stopping");
+  setStopEscalated(true);
   const r = await fetch(`/api/conversations/${current}/stop`, { method: "POST" });
   if (r.status === 409) return; // the turn ended by itself before the stop arrived, and its stream has said so
   if (!r.ok) throw new Error(`stop: HTTP ${r.status} ${await r.text()}`);
@@ -933,8 +1359,10 @@ form.onsubmit = (e) => {
   attachments = [];
   renderTray(false);
   const isCommand = images.length === 0 && files.length === 0 && COMMAND_RE.test(q);
+  const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
   if (!busy || stream === null) ask(q, images, files);
   else if (isCommand) command(q);
+  else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn);
   else steer(q, images, files);
 };
 stopBtn.onclick = stopTurn;

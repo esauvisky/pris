@@ -264,6 +264,24 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
                     if ev["is_error"]:
                         body = clip(ev["content"].strip(), 500)
                         lines.append(f"- Tool error: {body if body else '(empty)'}")
+                elif etype == "question":
+                    q_text = ev["question"].strip()
+                    if ev["options"] is not None and ev["options"]:
+                        opts = ", ".join(ev["options"])
+                        lines.append(f"- Question asked: {q_text} (options: {opts})")
+                    else:
+                        lines.append(f"- Question asked: {q_text}")
+                elif etype == "question_answered":
+                    q_status = ev["status"]
+                    if q_status == "answered":
+                        ans = "" if ev["answer"] is None else ev["answer"].strip()
+                        lines.append(f"- User answer: {ans}")
+                    elif q_status == "cancelled":
+                        lines.append("- Question cancelled")
+                    elif q_status == "timeout":
+                        lines.append("- Question timed out")
+                    else:
+                        raise ValueError(f"unexpected question_answered status: {q_status!r}")
                 elif etype == "brain":
                     lines.append(f"- Brain commit `{ev['commit'][:7]}`: {', '.join(ev['files'])}")
                 elif etype == "error":

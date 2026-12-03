@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from pris.channels.telegram.format import send_brain_notice
 from pris.core import db, status
-from pris.core.config import Config, VoiceAnnounceConfig, load_config, load_prompt
+from pris.core.config import Config, VoiceAnnounceConfig, load_config
 from pris.core.runtime import Started, TurnOutput, collect_turn_output, is_running, start_or_steer
 
 log = logging.getLogger("pris.voice")
@@ -165,7 +165,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
             user_name="voice",
             # Voice is a system channel authenticated by API key and runs with full access.
             full_access=True,
-            prompt=f"{load_prompt('voice')} {user_text}",
+            prompt=user_text,
             images=[],
             user_event={"type": "user", "text": user_text, "images": [], "files": [], "at": time.time()},
             # No override: input is speech, so there is no /model or /effort for the voice chat.

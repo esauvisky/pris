@@ -85,6 +85,18 @@ CREATE TABLE IF NOT EXISTS active_turns (
     pid             INTEGER NOT NULL,
     started_at      REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pending_questions (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations (id),
+    question        TEXT NOT NULL,
+    options         TEXT,           -- JSON list[str] or NULL
+    answer          TEXT,
+    status          TEXT NOT NULL,  -- 'pending' | 'answered' | 'cancelled' | 'timeout'
+    created_at      REAL NOT NULL,
+    answered_at     REAL
+);
+CREATE INDEX IF NOT EXISTS pending_questions_conv ON pending_questions (conversation_id, status);
 """
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -567,9 +579,190 @@ def mark_turn_done(conversation_id: str) -> None:
     _conn.execute("DELETE FROM active_turns WHERE conversation_id = ?", (conversation_id,))
 
 
+def is_turn_active(conversation_id: str) -> bool:
+    """Returns True iff a row exists in active_turns for conversation_id."""
+    row = _conn.execute("SELECT 1 FROM active_turns WHERE conversation_id = ?", (conversation_id,)).fetchone()
+    return row is not None
+
+
 def clear_active_turns() -> None:
-    """DELETE FROM active_turns. Called once at supervisor startup to clear rows from any prior process."""
-    _conn.execute("DELETE FROM active_turns")
+    """Clears active_turns and cancels orphaned pending_questions from any prior process."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        _conn.execute("DELETE FROM active_turns")
+        rows = _conn.execute(
+            "SELECT id, conversation_id FROM pending_questions WHERE status = 'pending' ORDER BY created_at ASC"
+        ).fetchall()
+        if rows:
+            now = time.time()
+            _conn.execute("UPDATE pending_questions SET status = 'cancelled', answered_at = ? WHERE status = 'pending'", (now,))
+            for r in rows:
+                append_event(
+                    r["conversation_id"],
+                    {"type": "question_answered", "id": r["id"], "answer": None, "status": "cancelled"},
+                )
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def _decode_question(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "question": row["question"],
+        "options": None if row["options"] is None else json.loads(row["options"]),
+        "answer": row["answer"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "answered_at": row["answered_at"],
+    }
+
+
+def create_pending_question(conversation_id: str, question: str, options: list[str] | None) -> dict:
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        qid = uuid.uuid4().hex[:12]
+        now = time.time()
+        options_json = None if options is None else json.dumps(options)
+        _conn.execute(
+            "INSERT INTO pending_questions (id, conversation_id, question, options, answer, status, created_at, answered_at) "
+            "VALUES (?, ?, ?, ?, NULL, 'pending', ?, NULL)",
+            (qid, conversation_id, question, options_json, now),
+        )
+        append_event(
+            conversation_id,
+            {"type": "question", "id": qid, "question": question, "options": options},
+        )
+        row = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (qid,)).fetchone()
+        _conn.execute("COMMIT")
+        return _decode_question(row)
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def get_pending_question(question_id: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (question_id,)).fetchone()
+    return None if row is None else _decode_question(row)
+
+
+def active_pending_question(conversation_id: str) -> dict | None:
+    row = _conn.execute(
+        "SELECT * FROM pending_questions WHERE conversation_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else _decode_question(row)
+
+
+def list_pending_questions() -> list[dict]:
+    rows = _conn.execute(
+        "SELECT * FROM pending_questions WHERE status = 'pending' ORDER BY created_at ASC"
+    ).fetchall()
+    return [_decode_question(r) for r in rows]
+
+
+def answer_pending_question(question_id: str, answer: str) -> dict:
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (question_id,)).fetchone()
+        if row is None:
+            raise KeyError(question_id)
+        if row["status"] != "pending":
+            raise ValueError(f"question {question_id} is {row['status']}")
+        now = time.time()
+        _conn.execute(
+            "UPDATE pending_questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?",
+            (answer, now, question_id),
+        )
+        append_event(
+            row["conversation_id"],
+            {"type": "question_answered", "id": question_id, "answer": answer, "status": "answered"},
+        )
+        updated = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (question_id,)).fetchone()
+        _conn.execute("COMMIT")
+        return _decode_question(updated)
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def cancel_pending_question(question_id: str) -> dict:
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (question_id,)).fetchone()
+        if row is None:
+            raise KeyError(question_id)
+        if row["status"] != "pending":
+            raise ValueError(f"question {question_id} is {row['status']}")
+        now = time.time()
+        _conn.execute(
+            "UPDATE pending_questions SET status = 'cancelled', answered_at = ? WHERE id = ?",
+            (now, question_id),
+        )
+        append_event(
+            row["conversation_id"],
+            {"type": "question_answered", "id": question_id, "answer": None, "status": "cancelled"},
+        )
+        updated = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (question_id,)).fetchone()
+        _conn.execute("COMMIT")
+        return _decode_question(updated)
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def cancel_pending_questions_for_conversation(conversation_id: str) -> list[str]:
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = _conn.execute(
+            "SELECT id FROM pending_questions WHERE conversation_id = ? AND status = 'pending' ORDER BY created_at ASC",
+            (conversation_id,),
+        ).fetchall()
+        ids = [r["id"] for r in rows]
+        if ids:
+            now = time.time()
+            _conn.execute(
+                "UPDATE pending_questions SET status = 'cancelled', answered_at = ? WHERE conversation_id = ? AND status = 'pending'",
+                (now, conversation_id),
+            )
+            for qid in ids:
+                append_event(
+                    conversation_id,
+                    {"type": "question_answered", "id": qid, "answer": None, "status": "cancelled"},
+                )
+        _conn.execute("COMMIT")
+        return ids
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def timeout_pending_question(question_id: str) -> bool:
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute(
+            "SELECT conversation_id, status FROM pending_questions WHERE id = ?",
+            (question_id,),
+        ).fetchone()
+        if row is None or row["status"] != "pending":
+            _conn.execute("COMMIT")
+            return False
+        now = time.time()
+        _conn.execute(
+            "UPDATE pending_questions SET status = 'timeout', answered_at = ? WHERE id = ?",
+            (now, question_id),
+        )
+        append_event(
+            row["conversation_id"],
+            {"type": "question_answered", "id": question_id, "answer": None, "status": "timeout"},
+        )
+        _conn.execute("COMMIT")
+        return True
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
 
 
 def list_active_turn_ids() -> list[str]:

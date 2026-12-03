@@ -1,15 +1,20 @@
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pris.core import brain, db, restart
-from pris.core.agent import Turn
+from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
 
 log = logging.getLogger("pris.runtime")
+
+STOP_SOFT_TIMEOUT = 2.0
+_QUESTION_WATCH_INTERVAL = 0.05
+_TRACKED_FOREGROUND_TOOLS = frozenset({"Agent", "Bash", "Monitor"})
 
 
 class Run:
@@ -18,10 +23,20 @@ class Run:
     def __init__(self, turn: Turn) -> None:
         self.changed = asyncio.Event()
         self.turn = turn
+        self.stop_requested: bool = False
+        self.cancel_sent: bool = False
+        self.active_tasks: dict[str, dict] = {}
 
     def notify(self) -> None:
         self.changed.set()
         self.changed = asyncio.Event()
+
+    def cancel(self) -> None:
+        """Terminates the CLI subprocess and cancels the turn task at most once so teardown finishes immediately."""
+        if not self.cancel_sent:
+            self.cancel_sent = True
+            self.turn.terminate()
+            self.task.cancel()
 
 
 @dataclass(frozen=True)
@@ -58,6 +73,110 @@ def is_running(conversation_id: str) -> bool:
     return run is not None and not run.turn.finished and run.turn.failed is None
 
 
+def notify_conversation(conversation_id: str) -> None:
+    """Wakes any followers waiting on events for conversation_id."""
+    run = RUNS.get(conversation_id)
+    if run is not None:
+        run.notify()
+
+
+def _task_kind(value: str | None) -> str:
+    if value is None:
+        return "task"
+    low = value.lower()
+    if value == "Agent" or "agent" in low or "teammate" in low:
+        return "subagent"
+    if value == "Bash" or "bash" in low or "shell" in low:
+        return "shell"
+    if value == "Monitor" or "monitor" in low:
+        return "monitor"
+    return "task"
+
+
+def _tool_description(name: str, tool_input: dict) -> str:
+    # ToolUseBlock.input comes from the model and varies by tool (description, command, prompt).
+    for key in ("description", "command", "prompt"):
+        val = tool_input.get(key)
+        if isinstance(val, str):
+            stripped = val.strip()
+            if stripped:
+                return stripped.splitlines()[0].strip()[:120]
+    return name
+
+
+def _update_active_tasks(active: dict[str, dict], ev: dict) -> None:
+    etype = ev["type"]
+    if etype == "tool_use":
+        agent = ev["agent"]
+        if agent is None:
+            name = ev["name"]
+            if name in _TRACKED_FOREGROUND_TOOLS:
+                tid = ev["id"]
+                active[tid] = {
+                    "id": tid,
+                    "tool_use_id": tid,
+                    "kind": _task_kind(name),
+                    "description": _tool_description(name, ev["input"]),
+                    "last_tool": None,
+                    "status": "running",
+                    "started_at": time.time(),
+                }
+        else:
+            for item in active.values():
+                if item["tool_use_id"] == agent:
+                    item["last_tool"] = ev["name"]
+        return
+
+    if etype == "tool_result":
+        active.pop(ev["tool_use_id"], None)
+        return
+
+    if etype != "task":
+        return
+
+    phase = ev["phase"]
+    task_id = ev["task_id"]
+    tool_use_id = ev["tool_use_id"]
+    if phase == "done":
+        active.pop(task_id, None)
+        if tool_use_id is not None:
+            active.pop(tool_use_id, None)
+        return
+
+    if tool_use_id is not None and tool_use_id in active and tool_use_id != task_id:
+        migrated = active.pop(tool_use_id)
+        if task_id not in active:
+            migrated["id"] = task_id
+            active[task_id] = migrated
+
+    if task_id not in active:
+        # TaskUpdatedMessage delta patches may omit description or status.
+        description = ev["description"]
+        status = ev["status"]
+        active[task_id] = {
+            "id": task_id,
+            "tool_use_id": tool_use_id,
+            "kind": _task_kind(ev["task_type"]),
+            "description": description if description is not None and description != "" else task_id,
+            "last_tool": ev["last_tool"],
+            "status": status if status is not None and status != "" else "running",
+            "started_at": time.time(),
+        }
+        return
+
+    item = active[task_id]
+    if tool_use_id is not None:
+        item["tool_use_id"] = tool_use_id
+    if ev["task_type"] is not None:
+        item["kind"] = _task_kind(ev["task_type"])
+    if ev["description"] is not None and ev["description"] != "":
+        item["description"] = ev["description"]
+    if ev["last_tool"] is not None:
+        item["last_tool"] = ev["last_tool"]
+    if ev["status"] is not None and ev["status"] != "":
+        item["status"] = ev["status"]
+
+
 def list_running_turns() -> list[dict]:
     """Returns active turns in RUNS where not finished and not failed."""
     out: list[dict] = []
@@ -73,16 +192,47 @@ def list_running_turns() -> list[dict]:
             "effort": turn.profile.effort,
             "full_access": turn.full_access,
             "started_at": turn.started_at,
-            "interrupting": turn.interrupting,
+            "interrupting": turn.interrupting or run.stop_requested,
+            "active_tasks": [
+                {
+                    "id": item["id"],
+                    "kind": item["kind"],
+                    "description": item["description"],
+                    "last_tool": item["last_tool"],
+                    "status": item["status"],
+                    "started_at": item["started_at"],
+                }
+                for item in run.active_tasks.values()
+            ],
         })
     return out
 
 
 async def stop_turn(conversation_id: str) -> bool:
-    """Interrupts the running turn. False when there is none."""
+    """Interrupts the running turn, escalating to task cancellation if needed. False when there is none."""
     if not is_running(conversation_id):
         return False
-    await RUNS[conversation_id].turn.stop()
+    run = RUNS[conversation_id]
+    if db.cancel_pending_questions_for_conversation(conversation_id):
+        run.notify()
+    already_stopping = run.stop_requested
+    run.stop_requested = True
+    if already_stopping:
+        run.cancel()
+        await asyncio.wait({run.task}, timeout=2.0)
+        return True
+    try:
+        await asyncio.wait_for(run.turn.stop(), timeout=1.0)
+    except Exception as e:
+        log.warning("Turn %s soft stop failed (%s: %s); cancelling task", conversation_id, type(e).__name__, e)
+        run.cancel()
+        await asyncio.wait({run.task}, timeout=2.0)
+        return True
+    await asyncio.wait({run.task}, timeout=STOP_SOFT_TIMEOUT)
+    if not run.turn.finished and not run.task.done() and not run.cancel_sent:
+        log.warning("Turn %s did not finish within %.1fs after interrupt; cancelling task", conversation_id, STOP_SOFT_TIMEOUT)
+        run.cancel()
+        await asyncio.wait({run.task}, timeout=2.0)
     return True
 
 
@@ -102,12 +252,45 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
 
 
 async def _drive(conversation_id: str, run: Run, title: str) -> None:
+    active_ask_user: set[str] = set()
+    question_watcher: asyncio.Task | None = None
+
+    async def _watch_questions(start_seq: int) -> None:
+        last_seq = start_seq
+        while active_ask_user and not run.turn.finished and not run.stop_requested:
+            new_events = db.conversation_events(conversation_id, last_seq)
+            if new_events:
+                last_seq += len(new_events)
+                if any(ev["type"] in ("question", "question_answered") for ev in new_events):
+                    run.notify()
+            await asyncio.sleep(_QUESTION_WATCH_INTERVAL)
+
     try:
         brain.commit_external(BRAIN_DIR)
         async with contextlib.aclosing(run.turn.events()) as events:
             async for event in events:
+                _update_active_tasks(run.active_tasks, event)
                 db.append_event(conversation_id, event)
-                if event["type"] == "result":
+                etype = event["type"]
+                if etype == "tool_use" and event["name"] == "mcp__pris__ask_user":
+                    active_ask_user.add(event["id"])
+                    if question_watcher is None or question_watcher.done():
+                        if question_watcher is not None and not question_watcher.cancelled():
+                            exc = question_watcher.exception()
+                            if exc is not None:
+                                raise exc
+                        question_watcher = asyncio.create_task(_watch_questions(db.event_count(conversation_id)))
+                elif etype == "tool_result" and event["tool_use_id"] in active_ask_user:
+                    active_ask_user.discard(event["tool_use_id"])
+                    if not active_ask_user and question_watcher is not None:
+                        if not question_watcher.done():
+                            question_watcher.cancel()
+                        try:
+                            await question_watcher
+                        except asyncio.CancelledError:
+                            pass
+                        question_watcher = None
+                elif etype == "result":
                     if run.turn.channel == "reflect":
                         reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
                         if reverted:
@@ -127,6 +310,22 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                     conversation_id,
                     {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
                 )
+        if not run.turn.finished and run.stop_requested:
+            db.append_event(
+                conversation_id,
+                {
+                    "type": "result",
+                    "subtype": "interrupted",
+                    "is_error": False,
+                    "errors": None,
+                    "result": "",
+                    "duration_ms": int((time.time() - run.turn.started_at) * 1000),
+                    "num_turns": 0,
+                    "interrupted": True,
+                },
+            )
+            run.turn.finished = True
+            return
         # Cancelled while the CLI closes after the last result: that turn is complete and has no failure.
         if not run.turn.finished:
             _store_failure(conversation_id, run, "interrupted by shutdown")
@@ -144,14 +343,27 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
             _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")
         raise
     finally:
-        # Followers run only after this task ends, so they see the entry gone either way. Notifying first
-        # wakes them even when the delete raises, which it does if two runs were registered under one id.
-        run.notify()
         try:
-            del RUNS[conversation_id]
+            if question_watcher is not None:
+                if not question_watcher.done():
+                    question_watcher.cancel()
+                try:
+                    await question_watcher
+                except asyncio.CancelledError:
+                    pass
+                question_watcher = None
+            active_ask_user.clear()
         finally:
-            db.mark_turn_done(conversation_id)
-            restart.notify_changed()
+            run.active_tasks.clear()
+            db.cancel_pending_questions_for_conversation(conversation_id)
+            # Followers run only after this task ends, so they see the entry gone either way. Notifying first
+            # wakes them even when the delete raises, which it does if two runs were registered under one id.
+            run.notify()
+            try:
+                del RUNS[conversation_id]
+            finally:
+                db.mark_turn_done(conversation_id)
+                restart.notify_changed()
 
 
 async def start_or_steer(
@@ -196,6 +408,7 @@ async def start_or_steer(
     while (run := RUNS.get(conversation_id)) is not None and (
         run.turn.finished
         or run.turn.failed is not None
+        or run.stop_requested
         or run.turn.full_access != full_access
         or (not full_access and run.turn.user_name != user_name)
     ):
@@ -208,6 +421,8 @@ async def start_or_steer(
     stored_user = user_event if prompt == user_event["text"] else user_event | {"prompt": prompt}
 
     if run is not None:
+        if db.cancel_pending_questions_for_conversation(conversation_id):
+            run.notify()
         # The user event is stored when the agent takes the message.
         await run.turn.steer(prompt, images, stored_user)
         return Started(conversation_id, after, True, out_before)

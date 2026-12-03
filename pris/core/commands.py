@@ -21,6 +21,7 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("effort", "Show or switch effort"),
     ("cron", "List scheduled jobs"),
     ("status", "Show status"),
+    ("restart", "Restart the gateway"),
 )
 
 # Tools with no side effects outside brain/ (Agent's own subagent tool calls appear individually in events).
@@ -34,6 +35,7 @@ _READ_ONLY_TOOLS = frozenset({
     "Agent",
     "mcp__pris__session_search",
     "mcp__pris__cron_list",
+    "mcp__pris__ask_user",
 })
 
 
@@ -160,6 +162,7 @@ async def execute_command(
     *,
     chat_key: str,
     active_conversation_id: str | None,
+    user_name: str,
 ) -> CommandResult:
     """Executes a slash command shared across integrations (Telegram, Web UI, etc.)."""
     # Slash commands exist only on web and Telegram, and both run the chat agent.
@@ -292,6 +295,21 @@ async def execute_command(
         if req is not None:
             reply += f"\nrestart: {req.status}"
         return CommandResult(reply=reply)
+
+    if cmd == "restart":
+        user = cfg.users[user_name]
+        if user.role != "admin":
+            return CommandResult(reply="admin only.", ok=False)
+        busy = bool(RUNS)
+        try:
+            restart.request_restart(
+                requested_by=user_name,
+                conversation_id=None,
+                continue_prompt=None,
+            )
+        except FileExistsError:
+            return CommandResult(reply="restart already pending.", ok=False)
+        return CommandResult(reply="restarting when idle." if busy else "restarting now.")
 
     available = ", ".join(f"/{name}" for name, _ in KNOWN_COMMANDS)
     return CommandResult(

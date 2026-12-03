@@ -39,6 +39,7 @@ CHANNEL_AGENT: dict[str, str] = {
     "cron": "cron",
     "reflect": "reflect",
 }
+INTERACTIVE_CHANNELS: frozenset[str] = frozenset({"web", "telegram"})
 USER_ROLES: tuple[str, ...] = ("admin", "user")
 SECRET_MASK: str = "••••••••"
 SCRYPT_N = 16384

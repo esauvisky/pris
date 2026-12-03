@@ -184,6 +184,7 @@ def install_admin_routes(app: FastAPI) -> None:
             "channels": status.get_channel_states(cfg),
             "mcp_servers": status.get_mcp_states(cfg),
             "running_turns": runtime.list_running_turns(),
+            "pending_questions": db.list_pending_questions(),
             "recent_errors": status.LOG_BUFFER.recent_errors(secrets=cfg.secret_values()),
         }
 
@@ -222,6 +223,17 @@ def install_admin_routes(app: FastAPI) -> None:
         if not await runtime.stop_turn(conversation_id):
             raise HTTPException(409, "turn is not running")
         return {"stopped": True, "conversation_id": conversation_id}
+
+    @app.post("/api/admin/questions/{question_id}/cancel")
+    async def admin_cancel_question(question_id: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            row = db.cancel_pending_question(question_id)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+        runtime.notify_conversation(row["conversation_id"])
+        return {"cancelled": True, "id": question_id, "conversation_id": row["conversation_id"]}
 
     @app.get("/api/admin/users")
     def admin_users(admin: User = Depends(require_admin)) -> dict:
