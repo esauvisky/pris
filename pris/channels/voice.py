@@ -29,6 +29,8 @@ from pris.core.runtime import (
 
 log = logging.getLogger("pris.voice")
 
+# Home Assistant's assist pipeline starts streaming TTS once the reply text passes this many characters.
+_STREAM_START_PADDING = 64
 _MD_STRIP = re.compile(r"[*#`_~>|]")
 
 
@@ -265,9 +267,10 @@ async def voice_completions(request: Request, authorization: str | None = Header
         # starts the speech on the first one. A turn that outlasts wait_seconds is handed to the late announce.
         async def sse():
             yield frame({"role": "assistant", "content": ""})
-            # The opener is spoken at once, before the turn produces any text: it is long enough that the voice client
-            # starts streaming TTS on it immediately instead of waiting for the answer.
-            yield frame({"content": slot.opener})
+            # The opener is spoken at once, before the turn produces any text. The voice client only starts streaming
+            # TTS after it has received more than 60 characters of reply text, whitespace included, so the padding
+            # makes any short opener start the speech immediately instead of waiting for the answer.
+            yield frame({"content": slot.opener + " " * _STREAM_START_PADDING})
             streamed = True
             handed_off = False
             deadline = time.monotonic() + voice_cfg.wait_seconds
