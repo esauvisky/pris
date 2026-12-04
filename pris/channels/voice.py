@@ -8,6 +8,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 import httpx
 from aiogram import Bot
@@ -31,6 +32,8 @@ log = logging.getLogger("pris.voice")
 
 # Home Assistant's assist pipeline starts streaming TTS once the reply text passes this many characters.
 _STREAM_START_PADDING = 64
+# A finished sentence of the streamed answer: ends at ., !, ? or an ellipsis, then whitespace and more text.
+_SENTENCE_SPLIT = re.compile(r"(.*?[.!?\u2026]+[\"')\]]*)\s+(?=\S)", re.S)
 _MD_STRIP = re.compile(r"[*#`_~>|]")
 
 
@@ -167,28 +170,24 @@ def voice_models(authorization: str | None = Header(default=None)) -> dict:
     return {"object": "list", "data": [{"id": "pris", "object": "model"}]}
 
 
-@voice_app.post("/v1/chat/completions")
-async def voice_completions(request: Request, authorization: str | None = Header(default=None)):
-    global _last_conv_id
-    cfg = _check_voice_auth(authorization)
-    voice_cfg = cfg.voice
-    body = await request.json()
-    user_text = ""
-    for m in reversed(body["messages"]):
+def _last_user_text(messages: list[dict]) -> str:
+    for m in reversed(messages):
         if m["role"] == "user":
             c = m["content"]
-            # OpenAI message content is a string or a list of typed parts.
-            user_text = " ".join(p["text"] for p in c if p["type"] == "text") if isinstance(c, list) else c
-            break
-    user_text = user_text.strip()
-    if not user_text:
-        raise HTTPException(400, "no user message")
+            # OpenAI message content is a string or a list of typed parts; Ollama's is a string.
+            text = " ".join(p["text"] for p in c if p["type"] == "text") if isinstance(c, list) else c
+            text = text.strip()
+            if not text:
+                raise HTTPException(400, "no user message")
+            return text
+    raise HTTPException(400, "no user message")
 
-    # "stream" is optional in the OpenAI API and defaults to false. The model is only echoed back:
-    # the turn runs on the voice agent profile.
-    stream_mode = bool(body["stream"]) if "stream" in body else False
-    req_model = body["model"]
 
+async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
+    """Starts (or merges into) the voice turn for an utterance. Returns its slot, its live text deltas (None when
+    the caller does not stream) and the task that collects the turn's final output."""
+    global _last_conv_id
+    voice_cfg = cfg.voice
     # The lock covers only picking the conversation and starting the turn, so two requests cannot both
     # start in the same session; the wait for the answer happens outside it.
     async with _voice_lock:
@@ -249,6 +248,75 @@ async def voice_completions(request: Request, authorization: str | None = Header
             db.set_chat_state("voice", active_conversation_id=conv_id)
 
     collecting = asyncio.create_task(_collect_and_notify(cfg, started))
+    return slot, deltas, collecting
+
+
+async def _reply_text(voice_cfg: VoiceConfig, slot: _Slot, deltas: asyncio.Queue, collecting: asyncio.Task):
+    """The spoken reply as text pieces, ready to stream to the voice client. The opener comes first, then the
+    answer one sentence at a time, each followed by a blank line: the voice client's sentence splitter ends a
+    sentence at a blank line at once, whereas at punctuation it waits for the next sentence to start with a plain
+    letter, which never happens before a [tag]. A turn that outlasts wait_seconds is handed to the late announce."""
+    # The opener is spoken at once, before the turn produces any text. The voice client only starts streaming
+    # TTS after it has received more than 60 characters of reply text, whitespace included, so the padding
+    # makes any short opener start the speech immediately instead of waiting for the answer.
+    yield slot.opener + "\n\n" + " " * _STREAM_START_PADDING
+    buffer = ""
+    handed_off = False
+    deadline = time.monotonic() + voice_cfg.wait_seconds
+    while True:
+        try:
+            if voice_cfg.announce is None:
+                item = await deltas.get()
+            else:
+                item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
+        except TimeoutError:
+            handed_off = True
+            break
+        if item is None:
+            break
+        # A newer request took over this one: its stopped turn has nothing to say.
+        if slot.superseded:
+            continue
+        if item["new_block"]:
+            # A text block of the turn is over (a heads-up, then the answer): speak what is left of it.
+            if buffer.strip():
+                yield buffer.strip() + "\n\n"
+            buffer = ""
+            continue
+        buffer += _MD_STRIP.sub("", item["text"])
+        while match := _SENTENCE_SPLIT.match(buffer):
+            buffer = buffer[match.end():]
+            yield match.group(1).strip() + "\n\n"
+    if handed_off:
+        if not slot.superseded:
+            late = asyncio.create_task(_announce_when_done(collecting, voice_cfg))
+            _late_answers.add(late)
+            late.add_done_callback(_late_answers.discard)
+            late.add_done_callback(_log_late_failure)
+            slot.acked = True
+    else:
+        if buffer.strip() and not slot.superseded:
+            yield buffer.strip()
+        out = await collecting
+        # The answer was already spoken: only a failure is added.
+        if not slot.superseded and out.error is not None:
+            yield "\n\n" + _spoken(out)
+    slot.answered_at = time.time()
+
+
+@voice_app.post("/v1/chat/completions")
+async def voice_completions(request: Request, authorization: str | None = Header(default=None)):
+    cfg = _check_voice_auth(authorization)
+    voice_cfg = cfg.voice
+    body = await request.json()
+    user_text = _last_user_text(body["messages"])
+
+    # "stream" is optional in the OpenAI API and defaults to false. The model is only echoed back:
+    # the turn runs on the voice agent profile.
+    stream_mode = bool(body["stream"]) if "stream" in body else False
+    req_model = body["model"]
+
+    slot, deltas, collecting = await _begin_turn(cfg, user_text, stream_mode)
     cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created = int(time.time())
 
@@ -263,54 +331,10 @@ async def voice_completions(request: Request, authorization: str | None = Header
         return f"data: {json.dumps(chunk)}\n\n"
 
     if stream_mode:
-        # The reply is spoken while it is generated: the voice client splits the streamed text into sentences and
-        # starts the speech on the first one. A turn that outlasts wait_seconds is handed to the late announce.
         async def sse():
             yield frame({"role": "assistant", "content": ""})
-            # The opener is spoken at once, before the turn produces any text. The voice client only starts streaming
-            # TTS after it has received more than 60 characters of reply text, whitespace included, so the padding
-            # makes any short opener start the speech immediately instead of waiting for the answer.
-            yield frame({"content": slot.opener + " " * _STREAM_START_PADDING})
-            streamed = True
-            handed_off = False
-            deadline = time.monotonic() + voice_cfg.wait_seconds
-            while True:
-                try:
-                    if voice_cfg.announce is None:
-                        item = await deltas.get()
-                    else:
-                        item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
-                except TimeoutError:
-                    handed_off = True
-                    break
-                if item is None:
-                    break
-                # A newer request took over this one: its stopped turn has nothing to say.
-                if slot.superseded:
-                    continue
-                if item["new_block"]:
-                    # A separator between two text blocks of one turn (a heads-up, then the answer).
-                    if streamed:
-                        yield frame({"content": " "})
-                    continue
-                text = _MD_STRIP.sub("", item["text"])
-                if text:
-                    streamed = True
-                    yield frame({"content": text})
-            if handed_off:
-                if not slot.superseded:
-                    late = asyncio.create_task(_announce_when_done(collecting, voice_cfg))
-                    _late_answers.add(late)
-                    late.add_done_callback(_late_answers.discard)
-                    late.add_done_callback(_log_late_failure)
-                    slot.acked = True
-            else:
-                out = await collecting
-                reply = _spoken(out)
-                # The opener was already spoken: append the answer, or the failure, when the turn produced none.
-                if not slot.superseded and reply and out.error is not None:
-                    yield frame({"content": " " + reply})
-            slot.answered_at = time.time()
+            async for text in _reply_text(voice_cfg, slot, deltas, collecting):
+                yield frame({"content": text})
             yield frame({}, "stop")
             yield "data: [DONE]\n\n"
 
@@ -345,3 +369,41 @@ async def voice_completions(request: Request, authorization: str | None = Header
         "model": req_model,
         "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
     })
+
+
+# Ollama-compatible API: Home Assistant's stock Ollama integration streams a reply into text-to-speech
+# as it is generated and sends the same bearer key as the OpenAI-style routes.
+@voice_app.get("/api/tags")
+def voice_ollama_tags(authorization: str | None = Header(default=None)) -> dict:
+    _check_voice_auth(authorization)
+    details = {"parent_model": "", "format": "", "family": "", "families": [], "parameter_size": "", "quantization_level": ""}
+    return {"models": [{"name": "pris", "model": "pris", "modified_at": "2026-01-01T00:00:00Z", "size": 0, "digest": "pris", "details": details}]}
+
+
+@voice_app.post("/api/chat")
+async def voice_ollama_chat(request: Request, authorization: str | None = Header(default=None)):
+    cfg = _check_voice_auth(authorization)
+    body = await request.json()
+    # "stream" defaults to true in the Ollama API; only streaming is served.
+    if "stream" in body and not body["stream"]:
+        raise HTTPException(400, "only streaming chat is supported")
+    user_text = _last_user_text(body["messages"])
+    slot, deltas, collecting = await _begin_turn(cfg, user_text, True)
+
+    def line(content: str, done: bool) -> str:
+        data = {
+            "model": body["model"],
+            "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "message": {"role": "assistant", "content": content},
+            "done": done,
+        }
+        if done:
+            data["done_reason"] = "stop"
+        return json.dumps(data) + "\n"
+
+    async def ndjson():
+        async for text in _reply_text(cfg.voice, slot, deltas, collecting):
+            yield line(text, False)
+        yield line("", True)
+
+    return StreamingResponse(ndjson(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
