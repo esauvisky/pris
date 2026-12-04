@@ -77,6 +77,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Voice Debounce and Side-Effect Gate
 
+- Every voice request speaks one opener from `voice.openers` (optional list of strings, defaults shipped in `config.example.json`) as the first text frame, before the turn produces anything, so streaming TTS starts immediately instead of waiting for the answer. The opener carries `[fast]` tags for ElevenLabs v3 speed.
 - A voice request merges into the previous one when that request's reply is still pending or was returned less than `voice.merge_seconds` ago (optional, default 4.0). The previous turn is stopped (`runtime.stop_turn`), the new turn runs `merge_utterances(previous, new)` in the same conversation, and the earlier HTTP request returns an empty-content reply (Home Assistant then speaks nothing; unverified). A request whose reply was the late-answer ack is not merged. Side effects the stopped turn already ran may be repeated.
 - `pris/core/speculation.py` gates voice turns: a `PreToolUse` hook in `agent.py` makes every tool outside `READ_ONLY_TOOLS` wait until `voice.confirm_seconds` (optional, default 2.0) have passed with no newer request in the conversation. Read-only tools and thinking run immediately.
 

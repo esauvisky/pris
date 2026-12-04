@@ -2572,7 +2572,10 @@ async function renderConfig(seq) {
   const vPort = el("input", { type: "number", value: voiceOn ? String(cfg.voice.port) : "8645" });
   const vKey = el("input", { type: "text", className: "mono", value: voiceOn ? cfg.voice.api_key : "" });
   const vWait = el("input", { type: "number", step: "any", min: "0", value: voiceOn ? String(cfg.voice.wait_seconds) : "12" });
-  const vAck = el("input", { type: "text", value: voiceOn ? cfg.voice.ack : "Checking, I'll get back to you." });
+  const vOpeners = el("textarea", {
+    placeholder: "One opener per line",
+    value: voiceOn ? cfg.voice.openers.join("\n") : "",
+  });
 
   const vMerge = el("input", { type: "number", step: "any", min: "0", placeholder: "4", value: voiceOn && cfg.voice.merge_seconds !== null ? String(cfg.voice.merge_seconds) : "" });
   const vConfirm = el("input", { type: "number", step: "any", min: "0", placeholder: "2", value: voiceOn && cfg.voice.confirm_seconds !== null ? String(cfg.voice.confirm_seconds) : "" });
@@ -2627,7 +2630,7 @@ async function renderConfig(seq) {
       el("div", { className: "field" }, el("label", { textContent: "Port" }), vPort),
       el("div", { className: "field" }, el("label", { textContent: "API key" }), vKey),
       el("div", { className: "field" }, el("label", { textContent: "Wait seconds" }), vWait),
-      el("div", { className: "field full" }, el("label", { textContent: "Early acknowledgement text" }), vAck),
+      el("div", { className: "field full" }, el("label", { textContent: "Openers (one per line, spoken at the start of every request)" }), vOpeners),
       el("div", { className: "field" }, el("label", { textContent: "Merge seconds (blank = 4)" }), vMerge),
       el("div", { className: "field" }, el("label", { textContent: "Confirm seconds (blank = 2)" }), vConfirm),
     ),
@@ -2703,7 +2706,7 @@ async function renderConfig(seq) {
               port: Number(vPort.value),
               api_key: vKey.value,
               wait_seconds: Number(vWait.value),
-              ack: vAck.value,
+              openers: vOpeners.value.split("\n").map((s) => s.trim()).filter((s) => s !== ""),
               announce: announcePatch,
             };
           }

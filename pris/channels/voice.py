@@ -3,6 +3,7 @@ import contextlib
 import hmac
 import json
 import logging
+import random
 import re
 import time
 import uuid
@@ -56,9 +57,10 @@ _bot: Bot | None = None
 @dataclass
 class _Slot:
     text: str  # user text of the latest request in this conversation (merged text if merged)
+    opener: str  # opener spoken at the start of this request, before the turn runs
     answered_at: float | None  # time.time() when its HTTP reply was produced; None while the request is open
     superseded: bool  # a newer request merged it; its HTTP reply must be empty
-    acked: bool = False  # its HTTP reply was the late-answer ack: the turn is still researching
+    acked: bool = False  # its HTTP reply was only the opener: the turn is still researching
 
 
 # Key = conversation id. Entries are never pruned: one small object per voice conversation.
@@ -219,7 +221,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
             await stop_turn(conv_id)
             if is_running(conv_id):
                 raise RuntimeError(f"voice turn {conv_id} is still running after stop: cannot restart it merged")
-        slot = _Slot(text=prompt, answered_at=None, superseded=False)
+        slot = _Slot(text=prompt, opener=random.choice(voice_cfg.openers), answered_at=None, superseded=False)
         _slots[conv_id] = slot
         _last_conv_id = conv_id
 
@@ -263,7 +265,10 @@ async def voice_completions(request: Request, authorization: str | None = Header
         # starts the speech on the first one. A turn that outlasts wait_seconds is handed to the late announce.
         async def sse():
             yield frame({"role": "assistant", "content": ""})
-            streamed = False
+            # The opener is spoken at once, before the turn produces any text: it is long enough that the voice client
+            # starts streaming TTS on it immediately instead of waiting for the answer.
+            yield frame({"content": slot.opener})
+            streamed = True
             handed_off = False
             deadline = time.monotonic() + voice_cfg.wait_seconds
             while True:
@@ -296,28 +301,25 @@ async def voice_completions(request: Request, authorization: str | None = Header
                     late.add_done_callback(_late_answers.discard)
                     late.add_done_callback(_log_late_failure)
                     slot.acked = True
-                    # A heads-up that was already spoken needs no second one.
-                    if not streamed:
-                        yield frame({"content": voice_cfg.ack})
             else:
                 out = await collecting
                 reply = _spoken(out)
-                # Nothing was streamed (a steered message, or a failure): speak the final text.
-                if not slot.superseded and reply and (not streamed or out.error is not None):
-                    yield frame({"content": (" " if streamed else "") + reply})
+                # The opener was already spoken: append the answer, or the failure, when the turn produced none.
+                if not slot.superseded and reply and out.error is not None:
+                    yield frame({"content": " " + reply})
             slot.answered_at = time.time()
             yield frame({}, "stop")
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
-    # announce is optional by design: when omitted, wait for completion instead of returning ack early.
+    # announce is optional by design: when omitted, wait for completion instead of speaking the opener early.
     if voice_cfg.announce is None:
-        reply = _spoken(await collecting)
+        reply = f"{slot.opener} {_spoken(await collecting)}"
     else:
         done, _ = await asyncio.wait({collecting}, timeout=voice_cfg.wait_seconds)
         if done:
-            reply = _spoken(collecting.result())
+            reply = f"{slot.opener} {_spoken(collecting.result())}"
         elif slot.superseded:
             reply = ""
         else:
@@ -325,7 +327,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
             _late_answers.add(late)
             late.add_done_callback(_late_answers.discard)
             late.add_done_callback(_log_late_failure)
-            reply = voice_cfg.ack
+            reply = slot.opener
             slot.acked = True
     # A newer request took over this one: its stopped turn has nothing to say. The empty content makes the voice
     # client speak nothing (unverified against the satellite client). The newer request answers.

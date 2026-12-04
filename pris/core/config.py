@@ -43,6 +43,12 @@ CHANNEL_AGENT: dict[str, str] = {
 INTERACTIVE_CHANNELS: frozenset[str] = frozenset({"web", "telegram"})
 USER_ROLES: tuple[str, ...] = ("admin", "user")
 SECRET_MASK: str = "••••••••"
+# Spoken at the start of every voice request before the turn runs (the voice client speaks the first sentence early).
+DEFAULT_VOICE_OPENERS: tuple[str, ...] = (
+    "[fast] Let me take a look at that now, give me just a moment and I'll tell you.",
+    "[fast] Hmm, one moment, let me check that quickly and get back to you.",
+    "[fast] Just a moment, let me see that with care and I'll get back to you.",
+)
 SCRYPT_N = 16384
 SCRYPT_R = 8
 SCRYPT_P = 1
@@ -113,7 +119,7 @@ class VoiceConfig:
     port: int
     api_key: str
     wait_seconds: float
-    ack: str
+    openers: tuple[str, ...]  # short openers spoken at the start of every voice request; one is picked at random
     announce: VoiceAnnounceConfig | None
     merge_seconds: float
     confirm_seconds: float
@@ -486,6 +492,21 @@ def _voice_seconds(raw_voice: dict, field: str, default: float) -> float:
     return seconds
 
 
+def _parse_openers(raw_voice: dict) -> tuple[str, ...]:
+    # openers are optional by design: a single string or a list of strings; blank strings are dropped.
+    raw = raw_voice["openers"] if "openers" in raw_voice else None
+    if raw is None:
+        return DEFAULT_VOICE_OPENERS
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise ValueError("voice.openers must be a string or a list of strings")
+    openers = tuple(x.strip() for x in raw if x.strip())
+    if not openers:
+        raise ValueError("voice.openers must contain at least one non-empty opener")
+    return openers
+
+
 def _parse_voice(raw_voice: dict) -> VoiceConfig:
     # announce is optional by design: when omitted, voice turns wait for completion instead of returning ack early.
     raw_ann = raw_voice["announce"] if "announce" in raw_voice else None
@@ -495,9 +516,9 @@ def _parse_voice(raw_voice: dict) -> VoiceConfig:
         host=raw_voice["host"],
         port=int(raw_voice["port"]),
         api_key=raw_voice["api_key"],
-        # wait_seconds and ack are optional when announce is omitted.
+        # wait_seconds is optional when announce is omitted; openers are optional (defaults below).
         wait_seconds=float(raw_voice["wait_seconds"]) if "wait_seconds" in raw_voice else 12.0,
-        ack=raw_voice["ack"] if "ack" in raw_voice else "Checking, I'll get back to you.",
+        openers=_parse_openers(raw_voice),
         announce=None if raw_ann is None else _parse_voice_webhook(raw_ann, "voice.announce"),
         # merge_seconds and confirm_seconds are optional by design (voice debounce tuning).
         merge_seconds=_voice_seconds(raw_voice, "merge_seconds", 4.0),
@@ -946,7 +967,7 @@ def masked_config_view(cfg: Config) -> dict:
             "port": cfg.voice.port,
             "api_key": SECRET_MASK,
             "wait_seconds": cfg.voice.wait_seconds,
-            "ack": cfg.voice.ack,
+            "openers": list(cfg.voice.openers),
             "announce": announce_view,
             "merge_seconds": cfg.voice.merge_seconds,
             "confirm_seconds": cfg.voice.confirm_seconds,
@@ -1219,10 +1240,16 @@ def update_config_sections(patch: dict) -> Config:
             _optional_seconds(voice, "wait_seconds", "voice", new_voice)
             _optional_seconds(voice, "merge_seconds", "voice", new_voice)
             _optional_seconds(voice, "confirm_seconds", "voice", new_voice)
-            if "ack" in voice and voice["ack"] is not None:
-                if not isinstance(voice["ack"], str):
-                    raise ValueError("voice.ack must be a string")
-                new_voice["ack"] = voice["ack"]
+            if "openers" in voice and voice["openers"] is not None:
+                raw_openers = voice["openers"]
+                if isinstance(raw_openers, str):
+                    raw_openers = [raw_openers]
+                if not isinstance(raw_openers, list) or not all(isinstance(x, str) for x in raw_openers):
+                    raise ValueError("voice.openers must be a string or a list of strings")
+                stripped = [x.strip() for x in raw_openers if x.strip()]
+                if not stripped:
+                    raise ValueError("voice.openers must contain at least one non-empty opener")
+                new_voice["openers"] = stripped
             old_announce = None if cfg.voice is None else cfg.voice.announce
             old_follow_up = None if cfg.voice is None else cfg.voice.follow_up
             if "announce" in voice and voice["announce"] is not None:

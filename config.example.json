@@ -66,7 +66,11 @@
     "port": 8645,
     "api_key": "YOUR_VOICE_API_KEY",
     "wait_seconds": 12,
-    "ack": "Checking, I'll get back to you.",
+    "openers": [
+      "[fast] Let me take a look at that now, give me just a moment and I'll tell you.",
+      "[fast] Hmm, one moment, let me check that quickly and get back to you.",
+      "[fast] Just a moment, let me see that with care and I'll get back to you."
+    ],
     "merge_seconds": 4.0,
     "confirm_seconds": 2.0,
     "announce": {
