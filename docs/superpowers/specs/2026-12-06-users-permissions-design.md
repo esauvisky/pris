@@ -1,6 +1,6 @@
 # Users and Permissions: Design
 
-Date: 2026-12-06. Status: awaiting review.
+Date: 2026-12-06. Status: approved.
 
 ## Goal
 
@@ -112,7 +112,7 @@ Shopping and money
 | `purchases` | Make purchases | R | on | on | off |
 | `purchase_limit` | Limit without confirmation (number, BRL) | R + L | none | 0 | 0 |
 | `logged_in_browser` | Use the logged-in browser accounts | L | on | on | off |
-| `inventory_read` | Home inventory: look up | R | on | on | on |
+| `inventory_read` | Home inventory: look up | R | on | on | off |
 | `inventory_edit` | Home inventory: edit | R | on | on | off |
 | `paid_generation` | Paid generation (voices, images, music) | L for `speak_tts`, R otherwise | on | off | off |
 
@@ -138,8 +138,8 @@ Web and skills
 
 Notes:
 - The infrastructure rules only matter for a user with `shell`. Without it there is no tool to do that work. The UI shows them as "needs server shell" when `shell` is off.
-- Inventory lookups and edits also need `shell` today: the inventory skill calls its API from the shell. Guests and the voice speaker cannot use it until it has its own tool.
-- "Browser automation (logged out)" from the first list is dropped: the only browser tool is the logged-in one, so it is covered by `logged_in_browser`.
+- Inventory lookups and edits also need `shell` today: the inventory skill calls its API from the shell. Guests do not get inventory.
+- There is one browser, with one logged-in profile, shared by everyone who holds `logged_in_browser` (Trusted and above). It covers all browser automation, including purchases. "Browser automation (logged out)" from the first list is dropped.
 - `purchase_limit` of "none" means no limit.
 
 ## Enforcement
@@ -177,7 +177,7 @@ Purchases: the rule tells Pris that a purchase above the user's limit needs appr
 
 ## Special Entries
 
-- Voice speaker: the built-in `voice` user. Voice turns run with its permissions. Default: `home_devices`, `web_search`, `product_research`. With this default the speaker can no longer do what needs a shell or other permissions (Spotify through the API, sending Telegram messages, memory notes) until those are switched on for it.
+- Voice speaker: the built-in `voice` user. Voice turns run with its permissions. Default: the Trusted preset, so the speaker keeps the shell, inventory, Spotify and Telegram messages.
 - Unlinked guests: the built-in `guest` user holds the set every unlinked session gets. Default: the Guest preset.
 - Reminders run with their owner's permissions and profile and deliver to the owner's Telegram chat. Existing jobs become emi's.
 - Webhooks run as the user named in the hook. The hook's `full_access` key goes away.
@@ -191,12 +191,14 @@ Purchases: the rule tells Pris that a purchase above the user's limit needs appr
 ## Web UI
 
 - First visit: name prompt. Afterwards the header shows who you are and a link-Telegram icon while unlinked.
+- Users with `logged_in_browser` get a browser icon that opens the shared remote browser view (the same noVNC link for everyone), for captchas and logins. `GET /api/browser` returns the link and its password to holders of that permission; the admin panel's Browser page stays. The prompt rule tells Pris to send the person there when a site needs a human.
 - The link dialog shows the code and what to do with it, and closes itself when the link lands.
 
 ## What This Drops
 
 - `config.json`: `users`, `web.username`, `mcp_servers.*.restricted`, `webhook.hooks.*.full_access`. A config that still has them fails to load.
 - The `role` and `full_access` fields everywhere, including `/api/admin/me`.
+- Before the deploy Pris is stopped, the server's backup job is run, and the new snapshot is confirmed to contain the Pris root (config, `.env`, database, brain, source).
 - No migration code is added. At deploy the three users, their Telegram ids, emi's password hash, the user ids stored in `conversations`, `audit` and `usage`, and the job owners are moved once by hand.
 - The brain prompt `voice.md` tells Pris she has full permissions on the speaker. It needs a manual edit at deploy.
 
