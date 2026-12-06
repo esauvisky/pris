@@ -419,6 +419,38 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, str(e)) from e
         return {"deleted": user_id}
 
+    def _profile_user(user_id: str) -> User:
+        try:
+            user = users.get_user(user_id)
+        except KeyError as e:
+            raise HTTPException(404, "user not found") from e
+        # Built-ins have no profile file.
+        if user.profile_path is None:
+            raise HTTPException(400, "a built-in user has no profile")
+        return user
+
+    @app.get("/api/admin/users/{user_id}/profile")
+    def admin_get_profile(user_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
+        user = _profile_user(user_id)
+        path = BRAIN_DIR / user.profile_path
+        # No file: a profile path set by hand, or a file somebody removed. The editor starts empty.
+        return {"path": user.profile_path, "content": path.read_text(encoding="utf-8") if path.is_file() else ""}
+
+    @app.put("/api/admin/users/{user_id}/profile")
+    def admin_put_profile(
+        user_id: str,
+        body: ContentIn,
+        admin: User = Depends(require_permission("manage_users")),
+    ) -> dict:
+        user = _profile_user(user_id)
+        path = BRAIN_DIR / user.profile_path
+        # Committed on its own, like prompt and skill saves, so the file's history shows this edit.
+        brain.commit_external(BRAIN_DIR)
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(body.content.replace("\r\n", "\n"), encoding="utf-8")
+        committed = brain.commit_admin(BRAIN_DIR, f"update profile {user.name}")
+        return {"path": user.profile_path, "commit": None if committed is None else committed.commit}
+
     @app.get("/api/admin/agents")
     def admin_agents(admin: User = Depends(require_admin)) -> dict:
         return _agents_view(load_config())
@@ -431,11 +463,16 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, str(e)) from e
         return _agents_view(cfg)
 
-    def _history_paths(kind: str, name: str) -> tuple[str, ...]:
+    def _history_paths(kind: str, name: str, admin: User) -> tuple[str, ...]:
         # The client names a page and a file; the path inside the brain is derived here.
         if kind == "memory":
             _memory_path(name)
             return (name,)
+        # A profile is named by its user's id. It belongs to the Users page, which needs manage_users.
+        if kind == "profile":
+            if not permissions.allows(admin.permissions, "manage_users"):
+                raise HTTPException(403, "missing permission: manage_users")
+            return (_profile_user(name).profile_path,)
         try:
             return brain.history_paths(kind, name)
         except ValueError as e:
@@ -445,12 +482,12 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.get("/api/admin/file-history")
     def admin_file_history(kind: str, name: str, admin: User = Depends(require_admin)) -> dict:
-        return {"entries": [asdict(c) for c in brain.file_history(BRAIN_DIR, _history_paths(kind, name))]}
+        return {"entries": [asdict(c) for c in brain.file_history(BRAIN_DIR, _history_paths(kind, name, admin))]}
 
     @app.get("/api/admin/file-history/{sha}")
     def admin_file_change(sha: str, kind: str, name: str, admin: User = Depends(require_admin)) -> dict:
         try:
-            return brain.file_change(BRAIN_DIR, _history_paths(kind, name), sha)
+            return brain.file_change(BRAIN_DIR, _history_paths(kind, name, admin), sha)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:

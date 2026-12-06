@@ -865,7 +865,8 @@ function userPasswordForm(user, onDone, onCancel) {
 }
 
 async function renderUsers(seq, param) {
-  // #users is the list, #users/<id> the page of one user.
+  // #users is the list, #users/<id> the page of one user, #users/<id>/profile the editor of that user's profile.
+  if (param !== null && param.endsWith("/profile")) return renderUserProfile(seq, param.slice(0, -"/profile".length));
   if (param !== null) return renderUserDetail(seq, param);
 
   const [data, catalog] = await Promise.all([api("/api/admin/users"), api("/api/admin/permissions")]);
@@ -1319,7 +1320,96 @@ async function renderUserDetail(seq, userId) {
     ),
   );
 
-  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard));
+  // --- profile card ---
+  // A built-in has no profile file (profile_path is null).
+  const profileCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: "Profile" }),
+      isAccount ? el("a", { className: "btn btn-ghost btn-sm", href: `#users/${encodeURIComponent(user.id)}/profile`, textContent: "Open editor" }) : null,
+    ),
+    el(
+      "div",
+      { className: "card-body" },
+      isAccount
+        ? el("div", { className: "badge-row" }, el("span", { className: "mono", textContent: user.profile_path }), el("span", { className: "muted", textContent: "what Pris knows about this person" }))
+        : el("span", { className: "muted", textContent: "Built-in entries have no profile file." }),
+    ),
+  );
+
+  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard, profileCard));
+}
+
+async function renderUserProfile(seq, userId) {
+  const accounts = (await api("/api/admin/users")).users.filter((u) => u.kind === "account");
+  if (seq !== renderSeq) return;
+  let selected = userId;
+
+  const listScroll = el("div", { className: "list-scroll" });
+  const wb = createWorkbench("profiles", el("section", { className: "card list-panel" }, listScroll));
+
+  function drawList() {
+    listScroll.replaceChildren();
+    for (const u of accounts) {
+      listScroll.append(
+        el(
+          "button",
+          {
+            type: "button",
+            className: "list-btn",
+            "aria-current": u.id === selected ? "true" : "false",
+            onClick: () => {
+              if (wb.confirmDiscard()) openProfile(u.id).catch(showError);
+            },
+          },
+          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title", textContent: u.name })),
+          el("div", { className: "list-btn-meta" }, el("span", { className: "mono", textContent: u.profile_path })),
+        ),
+      );
+    }
+  }
+
+  async function openProfile(id) {
+    selected = id;
+    history.replaceState(null, "", `#users/${encodeURIComponent(id)}/profile`);
+    drawList();
+    const url = `/api/admin/users/${encodeURIComponent(id)}/profile`;
+    const profile = await api(url);
+    if (seq !== renderSeq) return;
+    await wb.open({
+      title: profile.path,
+      badges: [],
+      note: null,
+      content: profile.content,
+      readOnly: false,
+      saveLabel: "Save profile",
+      actions: [el("a", { className: "btn btn-ghost", href: `#users/${encodeURIComponent(id)}`, textContent: "Back to user" })],
+      history: { kind: "profile", name: id },
+      historyEmptyText: "No changes recorded yet.",
+      base: null,
+      save: async (content) => {
+        const res = await api(url, { method: "PUT", body: { content } });
+        return res.commit !== null ? `Saved ${profile.path} (${res.commit.slice(0, 7)}).` : `No changes in ${profile.path}.`;
+      },
+      reload: () => openProfile(id),
+    });
+  }
+
+  view.replaceChildren(
+    el(
+      "div",
+      { className: "page-head" },
+      el("h1", { textContent: "Profiles" }),
+      el("div", { className: "head-actions" }, el("a", { className: "btn btn-ghost", href: "#users", textContent: "All users" })),
+    ),
+    wb.root,
+  );
+
+  drawList();
+  await openProfile(userId);
 }
 
 // ============================================================
@@ -1805,7 +1895,7 @@ function createWorkbench(pageKey, listPanel) {
   function showCurrent() {
     const editor = el("textarea", { className: "wb-editor", spellcheck: "false", "aria-label": doc.title, value: doc.content, readOnly: doc.readOnly });
     isDirty = () => editor.value !== doc.content;
-    setMain([doc.actions, saveButton(doc.saveLabel, () => editor.value)], null, [doc.note, editor]);
+    setMain([...doc.actions, saveButton(doc.saveLabel, () => editor.value)], null, [doc.note, editor]);
   }
 
   // d: { before, after, beforeLabel, afterLabel, info, newer (changes made after this one) }
