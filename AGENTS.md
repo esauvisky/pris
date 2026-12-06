@@ -15,7 +15,7 @@ src/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <preset> [telegram_id], passwd <user>
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # account CLI: add an account (`useradd`), set an admin panel password (`passwd`)
-    ├── core/               # config, permissions, users, db, agent, runtime, commands, speculation, speech, brain, status, restart
+    ├── core/               # config, permissions, users, db, agent, runtime, commands, speculation, speech, brain, status, restart, websessions
     ├── channels/           # web/ (app.py, auth.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
     └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system)
 ```

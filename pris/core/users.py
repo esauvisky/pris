@@ -243,11 +243,25 @@ def actor_for_id(user_id: str) -> Actor:
     # System ids are checked first: 'voice' is also the id of a built-in row.
     if user_id in SYSTEM_IDS:
         return system_actor(user_id)
+    # "session:<web_sessions.id>" is the stored id of a web session that was a guest when the row was written.
+    if user_id.startswith("session:"):
+        session_id = user_id.removeprefix("session:")
+        row = db.get_web_session(session_id)
+        if row is None:
+            raise KeyError(user_id)
+        # Linked since then: the session now runs as its account.
+        if row["user_id"] is not None:
+            return actor_for_user(get_user(row["user_id"]))
+        return guest_actor(session_id, row["display_name"])
     return actor_for_user(get_user(user_id))
 
 
 def display_name(user_id: str) -> str:
     """What the admin panel shows for a stored user id."""
+    # "session:<web_sessions.id>": an unlinked web session. Without its row (an admin signed it out) the id is shown.
+    if user_id.startswith("session:"):
+        session = db.get_web_session(user_id.removeprefix("session:"))
+        return user_id if session is None else f"{session['display_name']} (guest)"
     row = db.get_user_row(user_id)
     # No row: a system id (cron, reflect), a deleted account or an id from before the deploy. The id is shown.
     if row is None:
@@ -297,3 +311,28 @@ def resolve_cron_deliver_target(cfg: Config, deliver_chat_id: str | None) -> str
     if deliver_chat_id is None:
         raise ValueError("deliver_chat_id is required when telegram is not configured")
     return deliver_chat_id
+
+
+def guest_actor(session_id: str, display_name: str) -> Actor:
+    """The actor of an unlinked web session: the visitor's name with the built-in guest user's permissions."""
+    guest = get_user(GUEST_ID)
+    return Actor(f"session:{session_id}", display_name, guest.permissions, guest.skills, None)
+
+
+def create_linked_user(display_name: str, telegram_id: str) -> User:
+    """The account a first Telegram link creates: the Guest preset plus Telegram chat, named after the web
+    session. A name another user holds gets " 2", " 3", ... FileExistsError when the Telegram id is taken."""
+    name = display_name
+    n = 1
+    # user_by_name returns None for a free name.
+    while user_by_name(name) is not None:
+        n += 1
+        suffix = f" {n}"
+        name = display_name[: NAME_MAX - len(suffix)].rstrip() + suffix
+    user = create_user(name, preset="guest", telegram_id=telegram_id)
+    return update_user(
+        user.id,
+        permissions={**user.permissions, "telegram_chat": True},
+        skills=user.skills,
+        acting_user_id=None,
+    )

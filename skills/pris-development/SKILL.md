@@ -26,7 +26,7 @@ Python package `pris/`:
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
 - `pris/core/permissions.py`: permission catalog, presets, validation, tool-set and brain-path checks, the per-person permission block of the system prompt (imports nothing from `pris` at module level).
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
-- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
+- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `web_sessions`, `link_codes`, `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain commit/revert hooks, `active_turns`, restart notifications.
 - `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/undo`, `/retry`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
@@ -35,6 +35,7 @@ Python package `pris/`:
 - `pris/core/speech.py`: STT and TTS HTTP clients.
 - `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py` and `commands.py`, imports nothing from them.
 - `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
+- `pris/core/websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, redeeming a code (attach or create the account, move the guest's conversations), wrong-code throttle per Telegram id.
 - `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`.
 - `pris/channels/web/auth.py`: `/admin/login`, `/admin/logout`, scrypt verification, signed HttpOnly cookie, IP throttling, `require_admin`, `require_permission(key)`.
 - `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).

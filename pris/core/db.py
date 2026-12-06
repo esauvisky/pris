@@ -128,6 +128,21 @@ CREATE TABLE IF NOT EXISTS users (
     created_at    REAL NOT NULL,
     linked_at     REAL                         -- when telegram_id was last set; NULL = never
 );
+
+CREATE TABLE IF NOT EXISTS web_sessions (
+    id           TEXT PRIMARY KEY,             -- uuid.uuid4().hex
+    token_hash   TEXT NOT NULL UNIQUE,         -- hashlib.sha256(token.encode()).hexdigest()
+    display_name TEXT NOT NULL,
+    user_id      TEXT REFERENCES users (id) ON DELETE CASCADE,   -- NULL until linked
+    created_at   REAL NOT NULL,
+    last_seen_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS link_codes (
+    code       TEXT PRIMARY KEY,               -- 6 characters of websessions.LINK_CODE_ALPHABET
+    session_id TEXT NOT NULL REFERENCES web_sessions (id) ON DELETE CASCADE,
+    expires_at REAL NOT NULL
+);
 """
 
 class _ThreadLocalConn:
@@ -1025,3 +1040,89 @@ def last_activity_by_user() -> dict[str, float]:
     """conversations.user_id -> newest last_activity_at of that user's conversations."""
     rows = _conn.execute("SELECT user_id, MAX(last_activity_at) AS at FROM conversations GROUP BY user_id").fetchall()
     return {r["user_id"]: r["at"] for r in rows}
+
+
+def insert_web_session(session_id: str, token_hash: str, display_name: str) -> dict:
+    now = time.time()
+    _conn.execute(
+        "INSERT INTO web_sessions (id, token_hash, display_name, user_id, created_at, last_seen_at) "
+        "VALUES (?, ?, ?, NULL, ?, ?)",
+        (session_id, token_hash, display_name, now, now),
+    )
+    return dict(_conn.execute("SELECT * FROM web_sessions WHERE id = ?", (session_id,)).fetchone())
+
+
+def get_web_session(session_id: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM web_sessions WHERE id = ?", (session_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def get_web_session_by_token_hash(token_hash: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM web_sessions WHERE token_hash = ?", (token_hash,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def touch_web_session(session_id: str) -> None:
+    _conn.execute("UPDATE web_sessions SET last_seen_at = ? WHERE id = ?", (time.time(), session_id))
+
+
+def list_web_sessions() -> list[dict]:
+    rows = _conn.execute("SELECT * FROM web_sessions ORDER BY last_seen_at DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_web_session(session_id: str) -> bool:
+    cur = _conn.execute("DELETE FROM web_sessions WHERE id = ?", (session_id,))
+    return cur.rowcount > 0
+
+
+def set_web_session_user(session_id: str, user_id: str) -> None:
+    cur = _conn.execute("UPDATE web_sessions SET user_id = ? WHERE id = ?", (user_id, session_id))
+    if cur.rowcount == 0:
+        raise KeyError(session_id)
+
+
+def replace_link_code(session_id: str, code: str, expires_at: float) -> None:
+    """Stores the session's one live code. Its earlier code goes, and so does every expired code of any
+    session, so a dead code never blocks a new one with the same characters."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        _conn.execute("DELETE FROM link_codes WHERE session_id = ? OR expires_at <= ?", (session_id, time.time()))
+        _conn.execute(
+            "INSERT INTO link_codes (code, session_id, expires_at) VALUES (?, ?, ?)",
+            (code, session_id, expires_at),
+        )
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def take_link_code(code: str) -> str | None:
+    """Deletes the code. Returns its session id when the code existed and had not expired."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute("SELECT session_id, expires_at FROM link_codes WHERE code = ?", (code,)).fetchone()
+        _conn.execute("DELETE FROM link_codes WHERE code = ?", (code,))
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+    # No row: nobody holds this code. An expired code is deleted above and links nothing.
+    if row is None or row["expires_at"] <= time.time():
+        return None
+    return row["session_id"]
+
+
+def reassign_user_id(old: str, new: str) -> None:
+    """Moves every conversation, audit row and usage row of user id old to new, and drops old's web chat state."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        _conn.execute("UPDATE conversations SET user_id = ? WHERE user_id = ?", (new, old))
+        _conn.execute("UPDATE audit SET user_id = ? WHERE user_id = ?", (new, old))
+        _conn.execute("UPDATE usage SET user_id = ? WHERE user_id = ?", (new, old))
+        _conn.execute("DELETE FROM chat_state WHERE chat_key = ?", (f"web:{old}",))
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
