@@ -150,6 +150,18 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 - `$PRIS_ROOT/config.json["voice"]["follow_up"]` (optional second generic webhook with the same `{url, headers, body}` shape and `{{message}}` substitution, called instead of `announce` when the late reply ends with a question mark so the satellite can reopen the mic)
 - `$PRIS_ROOT/config.json["webhook"]` (inbound hooks, see Webhook Channel) and `$PRIS_ROOT/config.json["browser"]` (`novnc_url`, `vnc_password`)
 
+## Testing Web And Admin Changes
+
+The repo has no test suite. Verify web, admin and API changes on an isolated root, never on the live one:
+
+1. Build a test root under `/tmp`: the changed `src/`, a copy of `brain/` with its `.git`, `config.json`, `.env`, and a `sqlite3 .backup` of `data/pris.db`.
+2. Set a throwaway admin password there: `echo <password> | PRIS_ROOT=<test root> PYTHONPATH=<test root>/src python -m pris passwd <admin>`.
+3. Start only the web app on a spare loopback port, so no Telegram, voice, cron or agent turn runs: `PRIS_ROOT=<test root> PYTHONPATH=<test root>/src python -c "import uvicorn; from pris.channels.web.app import web_app; uvicorn.run(web_app, host='127.0.0.1', port=19119)"`.
+4. API: log in with `curl -c <jar> -d "username=...&password=..." /admin/login`, then compare responses with `git` run in the test brain. Check the rejections too (bad names, path traversal, unknown ids, no cookie).
+5. UI: drive headless Chrome (Playwright with `channel="chrome"`) against that port, through a tunnel when the browser is on another machine. Log in, exercise the page, assert on the DOM and on the commits in the test brain, and fail on console or page errors. Take screenshots at a wide and a narrow viewport and look at them.
+6. Reset the test brain to its starting commit before each run, so a run does not depend on the edits an earlier run saved.
+7. Afterwards stop the web process and the tunnel and delete the test root.
+
 ## Operational Notes
 
 - **Root ownership**: `pris.service` and `pris-browser.service` run as `root` with `PRIS_ROOT=/root/pris` and `UMask=0077`.
