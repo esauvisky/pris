@@ -120,8 +120,8 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 ## Nightly Reflection
 
 - Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`) and `agents.reflect`; `reflection_loop` runs independently of `cron.enabled`.
-- Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`.
-- Only `brain/MEMORY.md`, `brain/USER.md`, `brain/memory/`, and non-shipped `brain/skills/` directories may be modified; the harness reverts any other change in `brain/` (`brain.revert_disallowed`) and reports it alongside the single brain commit diff to the admin's Telegram DM.
+- Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`. Only conversations of users with `learn_from_chats` are written (system turns of cron and voice count as the household's); each header names the speaker and their profile file: `## [<source>] <name> - <title> (<id>, <time>) [profile: <path or none>]`.
+- Only `brain/MEMORY.md`, `brain/USER.md`, `brain/memory/`, `brain/users/` (profiles), and non-shipped `brain/skills/` directories may be modified; the harness reverts any other change in `brain/` (`brain.revert_disallowed`) and reports it alongside the single brain commit diff to the Telegram DM of every admin.
 
 ## Safe Restart with Rollback
 

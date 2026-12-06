@@ -8,8 +8,8 @@ import subprocess
 
 PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
 REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md", "USER.md"})
-REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("memory/", "skills/")
-_STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({"memory", "skills", "prompts", "scripts"})
+REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("memory/", "skills/", "users/")
+_STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({"memory", "skills", "prompts", "scripts", "users"})
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")

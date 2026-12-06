@@ -11,7 +11,7 @@ from aiogram import Bot
 from aiogram.types import FSInputFile
 
 from pris.channels.telegram.format import clip, one_line, send_admin_notices, send_answer
-from pris.core import brain, db, status, users
+from pris.core import brain, db, permissions, status, users
 from pris.core.config import (
     BRAIN_DIR,
     MEMORY_DIR,
@@ -207,10 +207,18 @@ async def scheduler_loop(bot: Bot, stop_event: asyncio.Event) -> None:
 def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple[str, int]:
     """Formats turns whose user event timestamp satisfies start_ts <= at < end_ts across all
     conversations from db.conversations_in_window(start_ts, end_ts, exclude_sources=('reflect',)).
+    Leaves out conversations of somebody who no longer resolves to an actor or who lacks learn_from_chats.
     Scrubs cfg.secret_values() from the output. Returns (markdown_text, conversation_count)."""
     convs = db.conversations_in_window(start_ts, end_ts, exclude_sources=("reflect",))
     sections: list[str] = []
     for conv in convs:
+        try:
+            actor = users.actor_for_id(conv["user_id"])
+        except KeyError:
+            # A deleted account or a user id from before accounts existed: nobody to learn about.
+            continue
+        if not permissions.allows(actor.permissions, "learn_from_chats"):
+            continue
         events = db.conversation_events(conv["id"])
         turns: list[list[dict]] = []
         current: list[dict] | None = None
@@ -224,7 +232,9 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
         if not window_turns:
             continue
         first_ts = datetime.fromtimestamp(window_turns[0][0]["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M %Z")
-        lines = [f"## [{conv['source']}] {conv['user_id']} - {conv['title']} ({conv['id']}, {first_ts})"]
+        # None: a system actor or a built-in has no profile file.
+        profile = "none" if actor.profile_path is None else actor.profile_path
+        lines = [f"## [{conv['source']}] {actor.name} - {conv['title']} ({conv['id']}, {first_ts}) [profile: {profile}]"]
         for turn in window_turns:
             user_ev = turn[0]
             user_ts = datetime.fromtimestamp(user_ev["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M")
@@ -341,6 +351,7 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             transcripts_path=str(transcripts_path),
             brain=str(BRAIN_DIR),
             memory=str(MEMORY_DIR),
+            users=str(BRAIN_DIR / "users"),
             skills=str(SKILLS_DIR),
             shipped_skills=", ".join(shipped) if shipped else "none",
         )
