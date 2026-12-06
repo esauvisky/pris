@@ -273,6 +273,9 @@ async def deliver_turn_to_chat(
     if not answer_msgs and out.error is None and not out.files and not out.interrupted:
         await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text="(turn ended with no reply)"))
 
+    for text in out.notices:
+        for chunk in pieces(text, str):
+            await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
     for ev in out.brain:
         await send_brain_notice(bot, chat_id, topic_id, ev)
 

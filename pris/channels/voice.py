@@ -83,10 +83,10 @@ def set_bot(bot: Bot | None) -> None:
 async def _collect_and_notify(cfg: Config, started: Started) -> TurnOutput:
     out = await collect_turn_output(started)
     # Telegram is optional by design: voice diff notices are sent only when Telegram is configured.
-    if out.brain and cfg.telegram is not None:
+    if (out.brain or out.notices) and cfg.telegram is not None:
         if _bot is None:
             raise RuntimeError("voice channel has no Telegram bot for brain diff notices")
-        await send_admin_notices(_bot, out.brain, [])
+        await send_admin_notices(_bot, out.brain, out.notices)
     return out
 
 

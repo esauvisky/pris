@@ -45,8 +45,8 @@ async def _deliver(cfg: Config, started: Started, announce_to_telegram: bool) ->
         return
     if _bot is None:
         raise RuntimeError("webhook channel has no Telegram bot")
-    if out.brain:
-        await send_admin_notices(_bot, out.brain, [])
+    if out.brain or out.notices:
+        await send_admin_notices(_bot, out.brain, out.notices)
     if not announce_to_telegram:
         return
     # A turn ended by a stop or by shutdown has no answer to send.

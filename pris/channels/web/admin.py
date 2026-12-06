@@ -144,6 +144,16 @@ def _user_view(user: User, last_activity: dict[str, float]) -> dict:
     }
 
 
+def _require_brain_edit(admin: User, rel_path: str) -> None:
+    """The check a turn's brain edits get, applied to an admin panel save of rel_path."""
+    key = permissions.brain_path_permission(rel_path, admin.profile_path)
+    # None: a path only the harness writes.
+    if key is None:
+        raise HTTPException(403, "this path is not editable")
+    if not permissions.allows(admin.permissions, key):
+        raise HTTPException(403, f"missing permission: {key}")
+
+
 def _agents_view(cfg: Config) -> dict:
     return {
         "agent_names": list(AGENT_NAMES),
@@ -245,6 +255,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/memory/{name:path}")
     def admin_memory_put(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        _require_brain_edit(admin, name)
         path = _memory_path(name)
         # Committed on its own, like prompt and skill saves, so the file's history shows this edit.
         brain.commit_external(BRAIN_DIR)
@@ -264,6 +275,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.delete("/api/admin/memory/{name:path}", status_code=204)
     def admin_memory_delete(name: str, admin: User = Depends(require_admin)) -> Response:
+        _require_brain_edit(admin, name)
         path = _memory_path(name)
         if name in _MEMORY_ROOT_FILES:
             raise HTTPException(400, f"{name} cannot be deleted")
@@ -442,6 +454,7 @@ def install_admin_routes(app: FastAPI) -> None:
         admin: User = Depends(require_permission("manage_users")),
     ) -> dict:
         user = _profile_user(user_id)
+        _require_brain_edit(admin, user.profile_path)
         path = BRAIN_DIR / user.profile_path
         # Committed on its own, like prompt and skill saves, so the file's history shows this edit.
         brain.commit_external(BRAIN_DIR)
@@ -510,6 +523,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/prompts/{name}")
     def admin_save_prompt(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        _require_brain_edit(admin, f"prompts/{name}.md")
         try:
             committed = brain.save_prompt_override(name, body.content)
             prompt = brain.get_prompt(name)
@@ -521,6 +535,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.delete("/api/admin/prompts/{name}")
     def admin_reset_prompt(name: str, admin: User = Depends(require_admin)) -> dict:
+        _require_brain_edit(admin, f"prompts/{name}.md")
         try:
             committed = brain.reset_prompt_override(name)
             prompt = brain.get_prompt(name)
@@ -540,6 +555,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/persona/{name}")
     def admin_save_persona(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        _require_brain_edit(admin, name)
         try:
             committed = brain.save_persona_file(name, body.content)
             persona = brain.get_persona_file(name)
@@ -721,11 +737,15 @@ def install_admin_routes(app: FastAPI) -> None:
     def admin_brain_revert(sha: str, admin: User = Depends(require_admin)) -> dict:
         try:
             detail = brain.show_commit(BRAIN_DIR, sha)
-            reverted = brain.revert_commits(BRAIN_DIR, [detail.commit], prefix="admin")
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
             raise HTTPException(404, _key_detail(e)) from e
+        # Reverting a commit writes every file it touched.
+        for rel_path in detail.files:
+            _require_brain_edit(admin, rel_path)
+        try:
+            reverted = brain.revert_commits(BRAIN_DIR, [detail.commit], prefix="admin")
         except BrainRevertError as e:
             raise HTTPException(409, str(e)) from e
         return {
@@ -750,6 +770,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/skills/{name}")
     def admin_save_skill(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        _require_brain_edit(admin, f"skills/{name}/SKILL.md")
         try:
             committed = brain.save_skill(name, body.content)
             skill = brain.get_skill(name, db.skill_usage())
@@ -761,6 +782,7 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.post("/api/admin/skills/{name}/enabled")
     def admin_set_skill_enabled(name: str, body: SkillEnabledIn, admin: User = Depends(require_admin)) -> dict:
+        _require_brain_edit(admin, f"skills/{name}/SKILL.md")
         try:
             committed = brain.set_skill_enabled(name, body.enabled)
             skill = brain.get_skill(name, db.skill_usage())

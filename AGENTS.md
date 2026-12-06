@@ -71,6 +71,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `$PRIS_ROOT/brain` is a git repository committed by the harness (`external changes` before a turn, `<channel> <user>: <title>` after a `result`).
 - Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (the DM of every admin for voice, cron and webhook turns).
 - `/undo` reverts the turn's brain commits, deletes its events, and rewinds the CLI session (`resume_session_at` + `fork_session`); `/retry` undoes and resends with current model/effort.
+- At the end of every turn (`runtime._gate_brain`) the harness reverts the brain changes the turn's person may not make and stores `{type: "notice", text: "reverted disallowed brain changes: ..."}`: the own profile needs `edit_own_profile`, `SOUL.md` and `IDENTITY.md` `edit_persona`, `MEMORY.md` and `memory/` `edit_memory`, `USER.md` and other profiles `manage_users`, `skills/` `edit_skills`, `prompts/` `edit_prompts`, everything else `shell` (`permissions.brain_path_permission`). Turns share one working tree: a path is kept while any running turn may change it. The notice shows in the web chat, as a Telegram message after the answer, and in the admins' DM for turns without a chat. The admin panel's editors and the commit revert apply the same table to the signed-in admin.
 
 ## Model and Effort Choices
 

@@ -689,7 +689,8 @@ class Turn {
         return;
       case "notice": {
         const n = this.$(".notice");
-        n.textContent = ev.text;
+        // A turn can carry several notices: each goes on its own line.
+        n.textContent = n.hidden ? ev.text : n.textContent + "\n" + ev.text;
         n.hidden = false;
         return;
       }

@@ -315,14 +315,16 @@ async def main() -> None:
             out = await collect_turn_output(started)
             if out.error is not None:
                 log.error("Post-restart %s continuation failed in %s: %s", source, req.conversation_id, out.error)
-            if bot is not None and cur_cfg.telegram is not None and (out.error is not None or out.text.strip() or out.brain):
+            if bot is not None and cur_cfg.telegram is not None and (
+                out.error is not None or out.text.strip() or out.brain or out.notices
+            ):
                 from pris.channels.telegram.format import send_admin_notices, send_answer
 
                 # A turn with no chat of its own (voice, cron, webhook) reports to the admins.
                 if out.error is None and out.text.strip():
                     for admin_id in users.admin_telegram_ids():
                         await send_answer(bot, admin_id, None, out.text)
-                reports = [] if out.error is None else [f"continuation ({source}) failed: {out.error}"]
+                reports = out.notices if out.error is None else [*out.notices, f"continuation ({source}) failed: {out.error}"]
                 await send_admin_notices(bot, out.brain, reports)
         except asyncio.CancelledError:
             raise

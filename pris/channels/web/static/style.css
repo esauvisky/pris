@@ -333,7 +333,7 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .choice:disabled { opacity: .55; cursor: default; }
 
 /* brain diff */
-.notice { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--accent-tint); color: var(--failure-ink); font-size: .86rem; white-space: pre-wrap; }
+.notice { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--accent-tint); color: var(--failure-ink); font-size: .86rem; white-space: pre-line; }
 .brain { display: grid; gap: 8px; margin-top: 12px; }
 .brain-diff { border: 1px solid var(--line-soft); border-radius: 8px; background: var(--code-bg); overflow: hidden; }
 .brain-diff > summary {

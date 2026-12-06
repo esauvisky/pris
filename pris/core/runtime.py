@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, restart
+from pris.core import brain, db, permissions, restart
 from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
 from pris.core.users import Actor
@@ -292,6 +292,24 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
     db.append_event(conversation_id, {"type": "error", "message": message})
 
 
+def _turn_may_change(turn: Turn, rel_path: str) -> bool:
+    # Reflection is not a person: it has its own list of paths.
+    if turn.channel == "reflect":
+        return brain.is_reflect_allowed(rel_path)
+    return permissions.may_change_brain_path(turn.actor.permissions, rel_path, turn.actor.profile_path)
+
+
+def _gate_brain(conversation_id: str, run: Run) -> None:
+    """Reverts the brain changes no running turn may make. All turns share one working tree, so a path is kept
+    when any turn still running may change it; that turn's own end checks again."""
+    reverted = brain.revert_disallowed(
+        BRAIN_DIR,
+        lambda rel: any(_turn_may_change(r.turn, rel) for r in RUNS.values() if r is run or not r.turn.finished),
+    )
+    if reverted and not run.turn.finished:
+        db.append_event(conversation_id, {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"})
+
+
 async def _drive(conversation_id: str, run: Run, title: str) -> None:
     active_ask_user: set[str] = set()
     question_watcher: asyncio.Task | None = None
@@ -340,25 +358,13 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                     # None on a synthetic interrupted result (stopped before the CLI answered): nothing was spent.
                     if usage is not None:
                         _insert_usage_delta(conversation_id, run, usage, event["total_cost_usd"])
-                    if run.turn.channel == "reflect":
-                        reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
-                        if reverted:
-                            db.append_event(
-                                conversation_id,
-                                {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
-                            )
+                    _gate_brain(conversation_id, run)
                     committed = brain.commit_turn(BRAIN_DIR, run.turn.channel, run.turn.actor.name, title)
                     if committed is not None:
                         db.append_event(conversation_id, committed.to_event())
                 run.notify()
     except asyncio.CancelledError:
-        if run.turn.channel == "reflect":
-            reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
-            if reverted and not run.turn.finished:
-                db.append_event(
-                    conversation_id,
-                    {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
-                )
+        _gate_brain(conversation_id, run)
         if not run.turn.finished and run.stop_requested:
             db.append_event(
                 conversation_id,
@@ -382,13 +388,7 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
             _store_failure(conversation_id, run, "interrupted by shutdown")
         raise
     except Exception as e:
-        if run.turn.channel == "reflect":
-            reverted = brain.revert_disallowed(BRAIN_DIR, brain.is_reflect_allowed)
-            if reverted and not run.turn.finished:
-                db.append_event(
-                    conversation_id,
-                    {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
-                )
+        _gate_brain(conversation_id, run)
         # A teardown error after the last result must not write into a finished or already-undone conversation.
         if not run.turn.finished:
             _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")

@@ -116,8 +116,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             title=job["name"],
         )
         out = await collect_turn_output(started)
-    if out.brain:
-        await send_admin_notices(bot, out.brain, [])
+    if out.brain or out.notices:
+        await send_admin_notices(bot, out.brain, out.notices)
     if out.error is not None:
         log.error("Cron job %s failed: %s", job["id"], out.error)
         db.mark_cron_ran(job, f"error: {out.error[:200]}")
