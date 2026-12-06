@@ -4027,11 +4027,12 @@ async function renderBrowser(seq) {
   if (!data.configured) throw new Error("browser.novnc_url is not configured");
   const sep = data.url.includes("?") ? "&" : "?";
   let src = `${data.url}${sep}autoconnect=1`;
+  // Scale the remote screen to the frame unless the configured URL already picks a resize mode.
+  if (!/[?&]resize=/.test(data.url)) src += "&resize=scale";
   if (data.password !== null) src += `&password=${encodeURIComponent(data.password)}`;
-  view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Browser" })),
-    el("iframe", { className: "browser-frame", src, title: "noVNC browser" }),
-  );
+  view.classList.add("view-wide", "view-browser");
+  registerTeardown(() => view.classList.remove("view-wide", "view-browser"));
+  view.replaceChildren(el("iframe", { className: "browser-frame", src, title: "noVNC browser" }));
 }
 
 async function renderMemory(seq) {
