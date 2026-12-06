@@ -83,3 +83,13 @@ def install_identity_routes(app: FastAPI) -> None:
             raise HTTPException(409, "telegram is not configured")
         code, expires_at = websessions.create_link_code(ident.session)
         return {"code": code, "expires_at": expires_at}
+
+    @app.get("/api/browser")
+    def browser(ident: WebIdentity = Depends(require_session)) -> dict:
+        if not permissions.allows(ident.actor.permissions, "logged_in_browser"):
+            raise HTTPException(403, "missing permission: logged_in_browser")
+        # The browser section is optional: a server without the remote browser has no view to open.
+        cfg = load_config()
+        if cfg.browser is None:
+            raise HTTPException(404, "browser is not configured")
+        return {"url": cfg.browser.novnc_url, "password": cfg.browser.vnc_password}

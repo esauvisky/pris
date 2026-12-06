@@ -22,6 +22,7 @@ const linkBtn = document.getElementById("link-btn");
 const linkDialog = document.getElementById("link-dialog");
 const linkNote = document.getElementById("link-note");
 const linkCode = document.getElementById("link-code");
+const browserBtn = document.getElementById("browser-btn");
 const behindDrawer = [document.querySelector("main"), historyBtn, document.getElementById("identity"), shareBtn, document.getElementById("new-btn")];
 
 let current = null;   // conversation id
@@ -1469,6 +1470,7 @@ function applyMe(data) {
   who.textContent = me.name;
   attachBtn.hidden = !me.uploads;
   linkBtn.hidden = me.linked;
+  browserBtn.hidden = !me.browser;
 }
 
 // Runs once this browser has a session: on load with a cookie, or after the name prompt.
@@ -1534,6 +1536,23 @@ linkBtn.onclick = async () => {
 document.getElementById("link-close").onclick = () => linkDialog.close();
 // Every way out of the dialog (the button, Esc, the link landing, the code expiring) ends the polling.
 linkDialog.addEventListener("close", () => { clearInterval(linkPoll); linkPoll = null; });
+
+// The shared remote browser, for the steps a site wants from a human (captcha, login, confirmation code).
+browserBtn.onclick = async () => {
+  // The tab is opened inside the click: one opened after the request would be a blocked popup on phones.
+  const tab = window.open("about:blank", "_blank");
+  const r = await call("/api/browser");
+  if (!r.ok) {
+    tab.close();
+    throw new Error(`browser: HTTP ${r.status} ${await errorDetail(r)}`);
+  }
+  const { url, password } = await r.json();
+  let target = `${url}${url.includes("?") ? "&" : "?"}autoconnect=1`;
+  // browser.vnc_password is optional in config.json: null means the view asks for none.
+  if (password !== null) target += `&password=${encodeURIComponent(password)}`;
+  tab.opener = null;
+  tab.location.replace(target);
+};
 
 async function boot() {
   const r = await fetch("/api/me");
