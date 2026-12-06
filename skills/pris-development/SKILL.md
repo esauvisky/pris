@@ -15,7 +15,7 @@ Top-level under `$PRIS_ROOT/src`:
 - `pyproject.toml`: package metadata, dependencies, and package data (`pris` static assets, `prompts`, `templates`, `skills`).
 - `config.example.json`: non-secret configuration template copied by `pris init`.
 - `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`) and standalone restart/rollback helper (`pris-restart`).
-- `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `worker*.md`, `tool-*.md`, message wrappers).
+- `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `permissions.md`, `permission-rules.md`, `worker*.md`, `tool-*.md`, message wrappers).
 - `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`) for `pris init`.
 - `skills/`: shipped read-only skills (`pris-development/SKILL.md`), symlinked into `$PRIS_ROOT/brain/skills/` at startup.
 
@@ -24,6 +24,7 @@ Python package `pris/`:
 - `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
 - `pris/passwd.py`: admin password setter (`python -m pris passwd <user>`).
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
+- `pris/core/permissions.py`: permission catalog, presets, validation, tool-set and brain-path checks, the per-person permission block of the system prompt (imports nothing from `pris` at module level).
 - `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `usage` (per-turn tokens and cost), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain commit/revert hooks, `active_turns`, restart notifications.

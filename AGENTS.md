@@ -15,7 +15,7 @@ src/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, passwd <user>
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # set an admin password (`python -m pris passwd <user>`)
-    ├── core/               # config, db, agent, runtime, commands, speculation, speech, brain, status, restart
+    ├── core/               # config, permissions, db, agent, runtime, commands, speculation, speech, brain, status, restart
     ├── channels/           # web/ (app.py, auth.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
     └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system)
 ```
@@ -24,6 +24,7 @@ src/
 - `pris.core` never imports `pris.channels` or `pris.tools`.
 - Only `pris.core.runtime` imports `pris.core.agent`.
 - Channels and tools depend on `pris.core`, never the reverse.
+- `pris.core.permissions` imports nothing from `pris` at module level: `pris.core.config` imports it.
 
 ## Cross-Integration Parity
 
