@@ -31,7 +31,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from pris.core import db, permissions, speculation, status
+from pris.core import db, permissions, skills, speculation, status
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.config import (
     BRAIN_DIR,
@@ -199,6 +199,15 @@ def _options(
     if profile_file is not None and profile_file.exists() and actor.profile_path not in household:
         parts.append(profile_file.read_text(encoding="utf-8").strip())
 
+    # What the CLI is told to enable and what the prompt names: every skill, some names, or nothing (no shipped
+    # skill and an empty checklist).
+    loadable_skills = skills.loadable(actor.skills, permissions.allows(actor.permissions, "learned_skills"))
+    if loadable_skills == "all":
+        skill_list = "every skill"
+    elif loadable_skills:
+        skill_list = ", ".join(f"`{name}`" for name in loadable_skills)
+    else:
+        skill_list = "none"
     extra_tools = ", ".join(external_names) if external_names else "none"
     parts.append(load_prompt(
         "harness",
@@ -220,6 +229,7 @@ def _options(
         user_name=actor.name,
         profile="none" if profile_file is None else str(profile_file),
         extra_tools=extra_tools,
+        skill_list=skill_list,
     ))
     if channel == "voice":
         # Empty as shipped: a deployment fills brain/prompts/voice-context.md with reference context for spoken
@@ -247,7 +257,9 @@ def _options(
     tools = permissions.cli_tools(actor.permissions)
     disallowed_tools = [t for t in permissions.ALL_TOOLS if t not in tools]
     # The pris server registers only the tools this person may use, so its whole namespace is allowed.
-    allowed_tools = tools + ["mcp__pris__*"] + external_mcp_tools
+    # No bare "Skill" here: from skills= the SDK adds "Skill" for "all" or one "Skill(<name>)" per listed skill,
+    # and a bare entry next to those would allow every skill.
+    allowed_tools = [t for t in tools if t != "Skill"] + ["mcp__pris__*"] + external_mcp_tools
     # The worker subagent exists only with the Agent tool, which comes with the shell permission.
     agents: dict[str, AgentDefinition] | None = None
     if "Agent" in tools:
@@ -298,7 +310,7 @@ def _options(
         permission_mode="dontAsk",
         cwd=str(WORKSPACE_DIR),
         setting_sources=["project"],
-        skills="all",
+        skills=loadable_skills,
         strict_mcp_config=True,
         env=cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")},
         agents=agents,
