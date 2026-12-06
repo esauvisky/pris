@@ -238,7 +238,7 @@ def _options(
         if voice_context:
             parts.append(voice_context)
         parts.append(load_prompt("voice"))
-    # What this person may and may not ask for. System turns (cron, reflect, voice) are nobody's: no block.
+    # What this person may and may not ask for. System turns (cron, reflect) are nobody's: no block.
     if actor.user_id not in SYSTEM_IDS:
         parts.append(permissions.render_block(actor.name, actor.permissions))
     sys_prompt = "\n\n---\n\n".join(parts)
@@ -490,7 +490,9 @@ def _warm_key(
     prompt_sha = hashlib.sha256(prompt_path.read_bytes()).hexdigest()
     mcp_json = json.dumps(options.mcp_servers, sort_keys=True)
     env_json = json.dumps(options.env, sort_keys=True)
-    return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json)
+    # The voice user is edited in the admin panel while a client is parked. Its permissions are part of
+    # mcp_json (PRIS_PERMISSIONS in the pris server's arguments); its skill list is only in options.skills.
+    return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json, json.dumps(options.skills))
 
 
 async def _evict_warm_voice() -> None:

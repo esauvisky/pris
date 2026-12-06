@@ -46,7 +46,7 @@ Python package `pris/`:
 - `pris/channels/telegram/bot.py`: aiogram bot, user auth, commands, inline keyboards, turn delivery (`deliver_turn_to_chat`, `run_continuation`).
 - `pris/channels/telegram/format.py`: Markdown-to-HTML formatting, chunking, brain diff notices.
 - `pris/channels/telegram/progress.py`: live collapsed progress quotes during turns.
-- `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`), late-reply webhook announcer, `voice.follow_up` webhook for replies that end with a question, and request merging (`voice.merge_seconds`, `voice.confirm_seconds`).
+- `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`), late-reply webhook announcer, `voice.follow_up` webhook for replies that end with a question, and request merging (`voice.merge_seconds`, `voice.confirm_seconds`); every voice turn runs as the built-in user `voice`.
 - `pris/channels/webhook.py`: inbound `POST /hook/<name>` channel on its own optional port (`webhook` config section, Bearer token per hook, source `webhook`, `chat` agent profile).
 - `pris/channels/cron.py`: cron job scheduler loop, transcript formatter, `run_reflection`, `start_reflection_now`, `reflection_loop`.
 - `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_PERMISSIONS` and `PRIS_CHANNEL`.

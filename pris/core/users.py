@@ -14,7 +14,7 @@ VOICE_ID = "voice"
 GUEST_ID = "guest"
 BUILTIN_LABELS: dict[str, str] = {"voice": "Voice speaker", "guest": "Unlinked guests"}
 # Turns that are not a person's: no row is read for them and they get no permission block.
-SYSTEM_IDS: frozenset[str] = frozenset({"cron", "reflect", "voice"})
+SYSTEM_IDS: frozenset[str] = frozenset({"cron", "reflect"})
 RESERVED_NAMES: frozenset[str] = frozenset({"voice", "guest", "cron", "reflect"})
 NAME_MAX = 40
 
@@ -232,7 +232,7 @@ def actor_for_user(user: User) -> Actor:
 
 
 def system_actor(user_id: str) -> Actor:
-    """The actor of a turn nobody asked for in person (cron, reflect, voice): every permission, no profile."""
+    """The actor of a turn nobody asked for in person (cron, reflect): every permission, no profile."""
     if user_id not in SYSTEM_IDS:
         raise ValueError(f"not a system user id: {user_id!r}")
     return Actor(user_id, user_id, catalog.preset("admin"), "all", None)
@@ -240,7 +240,7 @@ def system_actor(user_id: str) -> Actor:
 
 def actor_for_id(user_id: str) -> Actor:
     """The actor a stored user id runs as. KeyError for a deleted account or an id from before the deploy."""
-    # System ids are checked first: 'voice' is also the id of a built-in row.
+    # A system id has no row in users.
     if user_id in SYSTEM_IDS:
         return system_actor(user_id)
     # "session:<web_sessions.id>" is the stored id of a web session that was a guest when the row was written.

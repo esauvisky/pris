@@ -228,8 +228,8 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             cfg,
             conv_id,
             source="voice",
-            # Voice is a system channel authenticated by API key: it runs with every permission.
-            actor=users.system_actor("voice"),
+            # The API key authenticates the speaker, not a person: every request runs as the built-in voice user.
+            actor=users.actor_for_user(users.get_user(users.VOICE_ID)),
             prompt=prompt,
             images=[],
             user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
