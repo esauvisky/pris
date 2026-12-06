@@ -45,7 +45,6 @@
   "web": {
     "host": "0.0.0.0",
     "port": 9119,
-    "username": "alice",
     "session_secret": null,
     "title": "Pris",
     "examples": []

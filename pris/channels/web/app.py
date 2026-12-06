@@ -8,18 +8,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pris.channels.web.admin import install_admin_routes
-from pris.channels.web.auth import install_admin_auth
-from pris.channels.web.identity import install_identity_routes
-from pris.core import db, permissions, status, users
+from pris.channels.web.auth import current_admin, install_admin_auth
+from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
+from pris.core import db, permissions, status
 from pris.core.commands import commands_for, execute_command, parse_command
-from pris.core.config import CONVERSATIONS_DIR, Config, load_config, load_prompt
-from pris.core.users import Actor
+from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     ensure_conv_dirs,
     follow,
@@ -66,14 +65,6 @@ def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
-
-
-def _web_actor(cfg: Config) -> Actor:
-    """Who a web chat turn runs as: the account named by web.username. The web chat has no identity of its own."""
-    user = users.user_by_name(cfg.web.username)
-    if user is None:
-        raise RuntimeError(f"web.username {cfg.web.username!r} is not an account")
-    return users.actor_for_user(user)
 
 
 @asynccontextmanager
@@ -132,31 +123,40 @@ def meta() -> dict:
     return {"title": cfg.web.title, "examples": list(cfg.web.examples)}
 
 
+def _owned(conversation_id: str, ident: WebIdentity) -> dict:
+    """The conversation's row when it is the caller's. A foreign id answers like an unknown one."""
+    conv = db.get_conversation(conversation_id)
+    if conv is None or conv["user_id"] != ident.actor.user_id:
+        raise HTTPException(404, "conversation not found")
+    return conv
+
+
 @web_app.get("/api/commands")
-def commands() -> list[dict]:
-    actor = _web_actor(load_config())
-    return [{"name": name, "description": description} for name, description in commands_for(actor)]
+def commands(ident: WebIdentity = Depends(require_session)) -> list[dict]:
+    return [{"name": name, "description": description} for name, description in commands_for(ident.actor)]
 
 
 @web_app.get("/api/conversations")
-def conversations(source: str | None = None) -> list[dict]:
+def conversations(source: str | None = None, ident: WebIdentity = Depends(require_session)) -> list[dict]:
     # Empty query string (?source=) means unfiltered, same as omitted.
-    return db.list_conversations(source=source if source else None)
+    return db.list_conversations(source=source if source else None, user_id=ident.actor.user_id)
 
 
 @web_app.get("/api/conversations/{conversation_id}")
-def conversation(conversation_id: str) -> Response:
-    if db.get_conversation(conversation_id) is None:
-        raise HTTPException(404, "conversation not found")
+def conversation(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> Response:
+    _owned(conversation_id, ident)
     # json.dumps escapes a lone surrogate (tool output can carry one); FastAPI's UTF-8 serialiser raises on it.
     body = {"events": db.conversation_events(conversation_id), "running": is_running(conversation_id)}
     return Response(json.dumps(body), media_type="application/json")
 
 
 @web_app.get("/api/conversations/{conversation_id}/events")
-def conversation_stream(conversation_id: str, after: int) -> StreamingResponse:
-    if db.get_conversation(conversation_id) is None:
-        raise HTTPException(404, "conversation not found")
+def conversation_stream(
+    conversation_id: str,
+    after: int,
+    ident: WebIdentity = Depends(require_session),
+) -> StreamingResponse:
+    _owned(conversation_id, ident)
     # The 30 s ping keeps a proxy's idle read timeout from cutting the stream during a long tool call.
     return _sse(follow(conversation_id, after, heartbeat=30))
 
@@ -166,8 +166,12 @@ def conversation_file(
     conversation_id: str,
     kind: Literal["uploads", "out"],
     name: str,
+    request: Request,
 ) -> FileResponse:
-    if db.get_conversation(conversation_id) is None:
+    # Two readers: an admin (the History page shows everybody's files) and the conversation's owner.
+    if current_admin(request, load_config()) is None:
+        _owned(conversation_id, require_session(request))
+    elif db.get_conversation(conversation_id) is None:
         raise HTTPException(404, "conversation not found")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         raise HTTPException(400, "not a plain file name")
@@ -184,22 +188,27 @@ def conversation_file(
 
 
 @web_app.post("/api/conversations/{conversation_id}/stop", status_code=204)
-async def stop(conversation_id: str) -> None:
-    if db.get_conversation(conversation_id) is None:
-        raise HTTPException(404, "conversation not found")
+async def stop(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> None:
+    _owned(conversation_id, ident)
     if not await stop_turn(conversation_id):
         raise HTTPException(409, "nothing is running in this conversation")
 
 
 @web_app.post("/api/questions/{question_id}/answer")
-async def answer_question(question_id: str, body: AnswerIn) -> dict:
+async def answer_question(
+    question_id: str,
+    body: AnswerIn,
+    ident: WebIdentity = Depends(require_session),
+) -> dict:
+    question = db.get_pending_question(question_id)
+    # A question of somebody else's conversation answers like an unknown one.
+    if question is None or db.get_conversation(question["conversation_id"])["user_id"] != ident.actor.user_id:
+        raise HTTPException(404, "question not found")
     answer = body.answer.strip()
     if not answer:
         raise HTTPException(400, "answer must not be empty")
     try:
         row = db.answer_pending_question(question_id, answer)
-    except KeyError as e:
-        raise HTTPException(404, "question not found") from e
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     notify_conversation(row["conversation_id"])
@@ -207,17 +216,18 @@ async def answer_question(question_id: str, body: AnswerIn) -> dict:
 
 
 @web_app.post("/api/chat")
-async def chat(body: ChatIn) -> StreamingResponse:
+async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> StreamingResponse:
     cfg = load_config()
     if cfg.web is None:
         raise RuntimeError("web is not configured")
-    actor = _web_actor(cfg)
+    actor = ident.actor
+    chat_key = f"web:{actor.user_id}"
     if not permissions.allows(actor.permissions, "web_chat"):
         raise HTTPException(403, "web chat is not allowed")
     if (body.images or body.files) and not permissions.allows(actor.permissions, "uploads"):
         raise HTTPException(403, "uploads are not allowed")
-    if body.conversation_id is not None and db.get_conversation(body.conversation_id) is None:
-        raise HTTPException(404, "conversation not found")
+    if body.conversation_id is not None:
+        _owned(body.conversation_id, ident)
 
     if not body.images and not body.files:
         parsed = parse_command(body.message)
@@ -227,7 +237,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
                 cfg,
                 cmd,
                 args,
-                chat_key="web",
+                chat_key=chat_key,
                 active_conversation_id=body.conversation_id,
                 actor=actor,
             )
@@ -236,7 +246,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
 
             if res.retry is not None:
                 # No chat_state row until the first command; None means follow the chat agent profile.
-                st = db.get_chat_state("web")
+                st = db.get_chat_state(chat_key)
                 retry = res.retry
                 started = await start_or_steer(
                     cfg,
@@ -340,7 +350,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
 
     # No chat_state row until the first command; model and effort are NULL until /model and /effort set them.
     # None means no override: the turn runs on the chat agent profile's value.
-    st = db.get_chat_state("web")
+    st = db.get_chat_state(chat_key)
 
     started = await start_or_steer(
         cfg,

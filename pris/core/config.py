@@ -86,7 +86,6 @@ class SessionResetConfig:
 class WebConfig:
     host: str
     port: int
-    username: str
     session_secret: str | None
     title: str
     examples: tuple[str, ...]
@@ -348,6 +347,8 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
 
 
 def _parse_web(raw_web: dict) -> WebConfig:
+    if "username" in raw_web:
+        raise ValueError("web.username is gone: the web chat asks each visitor for a name")
     # session_secret is optional by design (None until `pris init` or `pris passwd` generates it).
     session_secret = raw_web["session_secret"] if "session_secret" in raw_web else None
     if session_secret is not None and (not isinstance(session_secret, str) or len(session_secret) < 32):
@@ -355,7 +356,6 @@ def _parse_web(raw_web: dict) -> WebConfig:
     return WebConfig(
         host=raw_web["host"],
         port=int(raw_web["port"]),
-        username=raw_web["username"],
         session_secret=session_secret,
         # title and examples are optional UI customization fields.
         title=raw_web["title"] if "title" in raw_web else "Pris",
@@ -725,7 +725,6 @@ def masked_config_view(cfg: Config) -> dict:
             "enabled": True,
             "host": cfg.web.host,
             "port": cfg.web.port,
-            "username": cfg.web.username,
             "has_session_secret": cfg.web.session_secret is not None,
             "title": cfg.web.title,
             "examples": list(cfg.web.examples),
@@ -961,13 +960,12 @@ def update_config_sections(patch: dict) -> Config:
             raise ValueError("web must be an object")
         if "session_secret" in web:
             raise ValueError("web.session_secret cannot be modified via config update")
-        for field in ("host", "port", "username"):
+        for field in ("host", "port"):
             if field not in web:
                 raise ValueError(f"web.{field} is required")
         new_web: dict = {
             "host": _require_nonempty_str(web["host"], "web.host"),
             "port": _require_port(web["port"], "web.port"),
-            "username": _require_nonempty_str(web["username"], "web.username"),
         }
         if cfg.web is not None and cfg.web.session_secret is not None:
             new_web["session_secret"] = cfg.web.session_secret

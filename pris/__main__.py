@@ -240,7 +240,7 @@ async def main() -> None:
                 if cur_cfg.web is None:
                     log.error("Post-restart continuation skipped: web channel is disabled")
                     return
-                st = db.get_chat_state("web")
+                st = db.get_chat_state(f"web:{conv['user_id']}")
                 started = await start_or_steer(
                     cur_cfg,
                     req.conversation_id,

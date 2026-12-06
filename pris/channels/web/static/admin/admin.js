@@ -3346,7 +3346,6 @@ async function renderConfig(seq) {
   // --- Channels card (web, telegram, cron, voice + announce) ---
   const webHost = el("input", { type: "text", required: true, value: cfg.web.host });
   const webPort = el("input", { type: "number", required: true, value: String(cfg.web.port) });
-  const webUser = el("input", { type: "text", required: true, value: cfg.web.username });
   const webTitle = el("input", { type: "text", required: true, value: cfg.web.title });
   const webExamples = el("textarea", {
     placeholder: "One starter prompt per line",
@@ -3544,7 +3543,6 @@ async function renderConfig(seq) {
               web: {
                 host: webHost.value.trim(),
                 port: Number(webPort.value),
-                username: webUser.value.trim(),
                 title: webTitle.value.trim(),
                 examples,
               },
@@ -3569,7 +3567,6 @@ async function renderConfig(seq) {
         { className: "form-grid" },
         el("div", { className: "field" }, el("label", { textContent: "Host" }), webHost),
         el("div", { className: "field" }, el("label", { textContent: "Port" }), webPort),
-        el("div", { className: "field" }, el("label", { textContent: "Open chat username" }), webUser),
         el("div", { className: "field" }, el("label", { textContent: "Title" }), webTitle),
         el("div", { className: "field full" }, el("label", { textContent: "Starter example prompts (one per line)" }), webExamples),
         el(
