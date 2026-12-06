@@ -325,7 +325,10 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
             await asyncio.sleep(_QUESTION_WATCH_INTERVAL)
 
     try:
-        brain.commit_external(BRAIN_DIR)
+        # Commit external edits only when no other turn is still running, so another turn's dirty files stay uncommitted.
+        with brain.lock:
+            if not any(r is not run and not r.turn.finished for r in RUNS.values()):
+                brain.commit_external(BRAIN_DIR)
         async with contextlib.aclosing(run.turn.events()) as events:
             async for event in events:
                 if event["type"] == "delta":
@@ -358,8 +361,15 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                     # None on a synthetic interrupted result (stopped before the CLI answered): nothing was spent.
                     if usage is not None:
                         _insert_usage_delta(conversation_id, run, usage, event["total_cost_usd"])
-                    _gate_brain(conversation_id, run)
-                    committed = brain.commit_turn(BRAIN_DIR, run.turn.channel, run.turn.actor.name, title)
+                    with brain.lock:
+                        _gate_brain(conversation_id, run)
+                        committed = brain.commit_turn(
+                            BRAIN_DIR,
+                            run.turn.channel,
+                            run.turn.actor.name,
+                            title,
+                            is_allowed=lambda rel: _turn_may_change(run.turn, rel),
+                        )
                     if committed is not None:
                         db.append_event(conversation_id, committed.to_event())
                 run.notify()

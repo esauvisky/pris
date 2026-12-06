@@ -131,11 +131,11 @@ def create_user(name: str, *, preset: str, telegram_id: str | None) -> User:
     })
     profile = BRAIN_DIR / profile_path
     # A deleted account leaves its profile file: a new account of the same name takes it over.
-    if not profile.exists():
-        brain.commit_external(BRAIN_DIR)
-        profile.parent.mkdir(exist_ok=True)
-        profile.write_text(f"# {name}\n", encoding="utf-8")
-        brain.commit_admin(BRAIN_DIR, f"add profile {name}")
+    with brain.lock:
+        if not profile.exists():
+            profile.parent.mkdir(exist_ok=True)
+            profile.write_text(f"# {name}\n", encoding="utf-8")
+            brain.commit_admin(BRAIN_DIR, f"add profile {name}", paths=(profile_path,))
     return get_user(user_id)
 
 
@@ -171,13 +171,13 @@ def rename_user(user_id: str, name: str) -> User:
     # Only a profile at its default place follows the name: another path (USER.md) was set by hand and stays.
     if user.profile_path == old_path and name != user.name:
         new_path = f"users/{name}.md"
-        if (BRAIN_DIR / new_path).exists():
-            raise FileExistsError(f"profile {new_path} already exists")
-        # The file exists once the account was created through create_user; a row made by hand may have none.
-        if (BRAIN_DIR / old_path).exists():
-            brain.commit_external(BRAIN_DIR)
-            (BRAIN_DIR / old_path).rename(BRAIN_DIR / new_path)
-            brain.commit_admin(BRAIN_DIR, f"rename profile {user.name} to {name}")
+        with brain.lock:
+            if (BRAIN_DIR / new_path).exists():
+                raise FileExistsError(f"profile {new_path} already exists")
+            # The file exists once the account was created through create_user; a row made by hand may have none.
+            if (BRAIN_DIR / old_path).exists():
+                (BRAIN_DIR / old_path).rename(BRAIN_DIR / new_path)
+                brain.commit_admin(BRAIN_DIR, f"rename profile {user.name} to {name}", paths=(old_path, new_path))
         columns["profile_path"] = new_path
     db.update_user_row(user_id, **columns)
     return get_user(user_id)

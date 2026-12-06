@@ -257,21 +257,21 @@ def install_admin_routes(app: FastAPI) -> None:
     def admin_memory_put(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
         _require_brain_edit(admin, name)
         path = _memory_path(name)
-        # Committed on its own, like prompt and skill saves, so the file's history shows this edit.
-        brain.commit_external(BRAIN_DIR)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".part")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(body.content)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            os.unlink(tmp)
-            raise
-        committed = brain.commit_admin(BRAIN_DIR, f"update {name}")
-        return {"name": name, "size": path.stat().st_size, "commit": None if committed is None else committed.commit}
+        with brain.lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".part")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(body.content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+            except BaseException:
+                os.unlink(tmp)
+                raise
+            committed = brain.commit_admin(BRAIN_DIR, f"update {name}", paths=(name,))
+            size = path.stat().st_size
+        return {"name": name, "size": size, "commit": None if committed is None else committed.commit}
 
     @app.delete("/api/admin/memory/{name:path}", status_code=204)
     def admin_memory_delete(name: str, admin: User = Depends(require_admin)) -> Response:
@@ -279,9 +279,11 @@ def install_admin_routes(app: FastAPI) -> None:
         path = _memory_path(name)
         if name in _MEMORY_ROOT_FILES:
             raise HTTPException(400, f"{name} cannot be deleted")
-        if not path.is_file():
-            raise HTTPException(404, f"memory file not found: {name}")
-        path.unlink()
+        with brain.lock:
+            if not path.is_file():
+                raise HTTPException(404, f"memory file not found: {name}")
+            path.unlink()
+            brain.commit_admin(BRAIN_DIR, f"delete {name}", paths=(name,))
         return Response(status_code=204)
 
     @app.post("/api/admin/restart", status_code=202)
@@ -370,9 +372,22 @@ def install_admin_routes(app: FastAPI) -> None:
     ) -> dict:
         try:
             user = users.get_user(user_id)
-            # Both are checked before anything is saved, so a bad map does not leave a rename behind.
+            # Check permissions, skills and admin guards before renaming so a rejected update leaves nothing behind.
             perms = permissions.validate(body.permissions)
             skills = permissions.validate_skills(body.skills)
+            if (
+                user.kind == "account"
+                and permissions.allows(user.permissions, "manage_users")
+                and not permissions.allows(perms, "manage_users")
+            ):
+                if admin.id == user_id:
+                    raise ValueError("cannot remove your own admin permissions")
+                if not any(
+                    u.kind == "account" and permissions.allows(u.permissions, "manage_users")
+                    for u in users.list_users()
+                    if u.id != user_id
+                ):
+                    raise ValueError("cannot remove the last admin")
             # The name is always sent; only a changed one is a rename.
             if body.name != user.name:
                 users.rename_user(user_id, body.name)
@@ -456,11 +471,10 @@ def install_admin_routes(app: FastAPI) -> None:
         user = _profile_user(user_id)
         _require_brain_edit(admin, user.profile_path)
         path = BRAIN_DIR / user.profile_path
-        # Committed on its own, like prompt and skill saves, so the file's history shows this edit.
-        brain.commit_external(BRAIN_DIR)
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(body.content.replace("\r\n", "\n"), encoding="utf-8")
-        committed = brain.commit_admin(BRAIN_DIR, f"update profile {user.name}")
+        with brain.lock:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(body.content.replace("\r\n", "\n"), encoding="utf-8")
+            committed = brain.commit_admin(BRAIN_DIR, f"update profile {user.name}", paths=(user.profile_path,))
         return {"path": user.profile_path, "commit": None if committed is None else committed.commit}
 
     @app.get("/api/admin/agents")

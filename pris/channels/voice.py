@@ -30,7 +30,7 @@ from pris.core.runtime import (
 
 log = logging.getLogger("pris.voice")
 
-# Home Assistant's assist pipeline starts streaming TTS once the reply text passes this many characters.
+# The voice client's pipeline starts streaming TTS once the reply text passes this many characters.
 _STREAM_START_PADDING = 64
 # A finished sentence of the streamed answer: ends at ., !, ? or an ellipsis, then whitespace and more text.
 _SENTENCE_SPLIT = re.compile(r"(.*?[.!?\u2026]+[\"')\]]*)\s+(?=\S)", re.S)
@@ -368,7 +368,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
     })
 
 
-# Ollama-compatible API: Home Assistant's stock Ollama integration streams a reply into text-to-speech
+# Ollama-compatible API: a voice client's stock Ollama integration streams a reply into text-to-speech
 # as it is generated and sends the same bearer key as the OpenAI-style routes.
 @voice_app.get("/api/tags")
 def voice_ollama_tags(authorization: str | None = Header(default=None)) -> dict:

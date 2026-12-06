@@ -1055,6 +1055,7 @@ async function renderUserDetail(seq, userId) {
           const name = nameInput.value.trim();
           // A rename sends the saved permissions and skill checklist back unchanged.
           await api(userUrl, { method: "PUT", body: { name, permissions: user.permissions, skills: user.skills } });
+          if (isSelf) await syncMe();
           await reload();
           showOk(`Renamed ${user.name} to ${name}.`);
         });
@@ -1277,6 +1278,7 @@ async function renderUserDetail(seq, userId) {
         }
       }
       await api(userUrl, { method: "PUT", body: { name: user.name, permissions: draft, skills: draftSkills } });
+      if (isSelf) await syncMe();
       await reload();
       showOk(`Saved permissions of ${user.label}.`);
     }),
@@ -4622,13 +4624,8 @@ async function navigate() {
   }
 }
 
-async function boot() {
-  try {
-    me = await api("/api/admin/me");
-  } catch (err) {
-    showError(err);
-    return;
-  }
+async function syncMe() {
+  me = await api("/api/admin/me");
   adminUserEl.textContent = `Signed in as ${me.name}`;
   // The Users page and its API need manage_users on top of admin_panel.
   nav.querySelector('a[data-route="users"]').hidden = !me.permissions.manage_users;
@@ -4638,6 +4635,15 @@ async function boot() {
     nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
   } else {
     nav.querySelector('a[data-route="browser"]').hidden = true;
+  }
+}
+
+async function boot() {
+  try {
+    await syncMe();
+  } catch (err) {
+    showError(err);
+    return;
   }
   window.addEventListener("hashchange", navigate);
   await navigate();
