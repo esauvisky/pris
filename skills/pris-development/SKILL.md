@@ -38,6 +38,7 @@ Python package `pris/`:
 - `pris/core/websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, redeeming a code (attach or create the account, move the guest's conversations), wrong-code throttle per Telegram id.
 - `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`.
 - `pris/channels/web/auth.py`: `/admin/login`, `/admin/logout`, scrypt verification, signed HttpOnly cookie, IP throttling, `require_admin`, `require_permission(key)`.
+- `pris/channels/web/identity.py`: `pris_session` cookie, `require_session` (session plus actor of every chat route), `/api/me`, `/api/session`, `/api/link-code`, `/api/browser`.
 - `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).
 - `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).
 - `pris/channels/web/static/admin/`: admin panel hash-routed SPA (tabs include `#usage`, `#memory`, `#browser`; `index.html`, `admin.css`, `admin.js`).

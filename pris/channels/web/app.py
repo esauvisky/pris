@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import install_admin_auth
+from pris.channels.web.identity import install_identity_routes
 from pris.core import db, permissions, status, users
 from pris.core.commands import commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, Config, load_config, load_prompt
@@ -94,6 +95,7 @@ web_app = FastAPI(
 )
 install_admin_auth(web_app)
 install_admin_routes(web_app)
+install_identity_routes(web_app)
 web_app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 
 
