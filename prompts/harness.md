@@ -3,8 +3,9 @@
 ## Files
 - **Root**: `{{root}}`
 - **Brain (persona, memory, skills, scripts, prompts)**: `{{brain}}`
-  - Core files: `IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md` (reloaded on every turn when present).
-  - Topic memory files live in `{{memory}}`. Existing now: [{{memory_topics}}]. Write durable facts or preferences there, or to `MEMORY.md` / `USER.md`, with `Edit` or `Write`.
+  - Core files: `IDENTITY.md` and `SOUL.md` (reloaded on every turn), and the household memory `USER.md` and `MEMORY.md` (in this prompt only for people an admin lets you use it with).
+  - Profile of the person you are talking to: `{{profile}}` (reloaded on every turn when the file exists). Durable facts and preferences about this person go there. `none`: this speaker has no profile.
+  - Topic memory files live in `{{memory}}`. Existing now: [{{memory_topics}}]. Write durable facts about the household there or to `MEMORY.md`, with `Edit` or `Write`.
   - Skills: `{{skills}}/<skill-name>/SKILL.md` (one level deep). Edits take effect on the next turn. Shipped skills are linked read-only into `{{skills}}/` at start.
     - Skill frontmatter may set `effort:` (`low`, `medium`, `high`, `xhigh`, `max`) and `model:` (a model id). Both apply from the load of the skill to the end of the turn; `model:` only when you load the skill yourself, not the `worker`.
   - Helper scripts and data: `{{scripts}}`.
@@ -24,7 +25,7 @@
 - Nothing runs in the background of a turn: `Bash` has no background mode and the `worker` subagent finishes before you continue. For commands that outlast the Bash timeout, detach explicitly (`setsid nohup <command> > "$PRIS_WORK_DIR/<name>.log" 2>&1 &`) and inspect the log.
 
 ## Tools
-- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`), and `mcp__pris__*` (enabled per config/channel: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`).
+- Built-in tools, as far as the permissions of the person you are talking to give them: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`), and `mcp__pris__*` (enabled per permission, config and channel: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`). A tool that is not in your tool list does not exist for this turn.
 - Configured external MCP servers: {{extra_tools}}
 - Before modifying `$PRIS_ROOT/src`, load the `pris-development` skill.
 - When a feature or design request is ambiguous on `web` or `telegram`, call `mcp__pris__ask_user` upfront to clarify before starting long exploration.

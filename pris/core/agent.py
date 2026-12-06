@@ -46,7 +46,7 @@ from pris.core.config import (
     Config,
     load_prompt,
 )
-from pris.core.users import Actor
+from pris.core.users import SYSTEM_IDS, Actor
 
 SRC_DIR = Path(__file__).resolve().parents[2]
 
@@ -179,11 +179,25 @@ def _options(
     external_names = sorted(name for name in mcp_servers if name != "pris")
 
     parts: list[str] = []
-    for fname in ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md"):
-        path = BRAIN_DIR / fname
-        # SOUL.md is required; the other persona files are optional so a fresh instance can boot with only SOUL.md.
-        if fname == "SOUL.md" or path.exists():
-            parts.append(path.read_text(encoding="utf-8").strip())
+    # Who Pris is. SOUL.md is required; IDENTITY.md is optional so a fresh instance can boot with only SOUL.md.
+    identity = BRAIN_DIR / "IDENTITY.md"
+    if identity.exists():
+        parts.append(identity.read_text(encoding="utf-8").strip())
+    parts.append((BRAIN_DIR / "SOUL.md").read_text(encoding="utf-8").strip())
+    # Household memory: both files are optional, and loaded only for somebody who holds household_memory.
+    has_household_memory = permissions.allows(actor.permissions, "household_memory")
+    household: list[str] = []
+    if has_household_memory:
+        for fname in ("USER.md", "MEMORY.md"):
+            path = BRAIN_DIR / fname
+            if path.exists():
+                parts.append(path.read_text(encoding="utf-8").strip())
+                household.append(fname)
+    # This person's profile. None: built-ins and system actors have none. The file exists once the account
+    # was created or the profile was saved. A profile that is one of the files above is not loaded twice.
+    profile_file = None if actor.profile_path is None else BRAIN_DIR / actor.profile_path
+    if profile_file is not None and profile_file.exists() and actor.profile_path not in household:
+        parts.append(profile_file.read_text(encoding="utf-8").strip())
 
     extra_tools = ", ".join(external_names) if external_names else "none"
     parts.append(load_prompt(
@@ -192,13 +206,19 @@ def _options(
         brain=str(BRAIN_DIR),
         memory=str(MEMORY_DIR),
         # iterdir, not glob: a missing memory directory raises instead of reading as "no topics".
-        memory_topics=", ".join(sorted(p.name for p in MEMORY_DIR.iterdir() if p.suffix == ".md")),
+        # Household memory topic filenames are omitted when household_memory is off.
+        memory_topics=(
+            ", ".join(sorted(p.name for p in MEMORY_DIR.iterdir() if p.suffix == ".md"))
+            if has_household_memory
+            else "none"
+        ),
         skills=str(SKILLS_DIR),
         scripts=str(SCRIPTS_DIR),
         config=str(CONFIG_PATH),
         workspace=str(WORKSPACE_DIR),
         channel=channel,
         user_name=actor.name,
+        profile="none" if profile_file is None else str(profile_file),
         extra_tools=extra_tools,
     ))
     if channel == "voice":
@@ -208,6 +228,9 @@ def _options(
         if voice_context:
             parts.append(voice_context)
         parts.append(load_prompt("voice"))
+    # What this person may and may not ask for. System turns (cron, reflect, voice) are nobody's: no block.
+    if actor.user_id not in SYSTEM_IDS:
+        parts.append(permissions.render_block(actor.name, actor.permissions))
     sys_prompt = "\n\n---\n\n".join(parts)
     prompt_path = conversation / "system_prompt.md"
     fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
