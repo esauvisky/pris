@@ -50,6 +50,7 @@ Always prefer native button/pill selectors whenever presenting selectable lists 
 - **Telegram** renders command choices and `ask_user` options as `InlineKeyboardMarkup` grids handled by `CallbackQuery` (`ans:<qid>:<idx>` for questions).
 - **Web UI** renders `{type: "choices", items: [{label, command}]}` as choice pills and `{type: "question", ...}` as an interactive question card (clickable option pills plus custom reply input).
 - **Admin panel** lists pending questions in `#status` with a Cancel button (`POST /api/admin/questions/{id}/cancel`) and renders question/answer events in `#history`.
+- Purchase approvals (`mcp__pris__request_purchase_approval`) are decided with buttons: **Telegram** sends every admin Approve and Deny (`pa:<id>:a`, `pa:<id>:d`; only accounts with `manage_users` are served, a later press answers `already <status>.`); the **Admin panel** lists pending approvals in `#status` with Approve and Deny (`POST /api/admin/approvals/{id}/decide`, needs `manage_users`) and renders the events in `#history`; the **Web UI** shows `Waiting for approval: <summary> (R$ <amount>)` in the turn and replaces it with the decision.
 
 Do not force users to retype IDs or aliases when a visual selector can be offered.
 

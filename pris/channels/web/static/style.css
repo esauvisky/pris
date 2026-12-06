@@ -291,6 +291,16 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .question-answer { font-size: .9rem; color: var(--accent); font-weight: 500; overflow-wrap: anywhere; }
 .question-err { margin: 0; font-size: .84rem; color: #f08a84; }
 
+/* purchase approvals */
+.approvals { display: grid; gap: 6px; margin: 10px 0 12px; }
+.approval-line {
+  margin: 0; padding: 9px 13px; border-radius: 10px; border: 1px solid var(--line);
+  font-size: .9rem; overflow-wrap: anywhere;
+}
+.approval-line[data-state="pending"] { border-color: var(--accent); }
+.approval-line[data-state="approved"] { color: var(--accent); }
+.approval-line[data-state="denied"], .approval-line[data-state="timeout"] { color: var(--muted); }
+
 .shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
 .shots img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; box-shadow: 0 0 0 1px var(--line); transition: box-shadow .15s var(--ease-out); }
 

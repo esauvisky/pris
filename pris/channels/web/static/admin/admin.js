@@ -701,6 +701,69 @@ async function renderStatus(seq) {
     questionsContent,
   );
 
+  // Pending purchase approvals
+  let approvalsContent;
+  if (data.pending_approvals.length === 0) {
+    approvalsContent = el("div", { className: "empty-state", textContent: "No pending approvals." });
+  } else {
+    const aRows = data.pending_approvals.map((a) => {
+      const waitCell = el("td", { className: "mono", textContent: fmtElapsed(Date.now() - a.created_at * 1000) });
+      elapsedCells.push({ cell: waitCell, startedAt: a.created_at });
+      const decide = (btn, approve) => runAction(btn, async () => {
+        const res = await api(`/api/admin/approvals/${encodeURIComponent(a.id)}/decide`, { method: "POST", body: { approve } });
+        showOk(`Purchase ${res.status}.`);
+        await renderStatus(seq);
+      });
+      const approveBtn = el("button", { type: "button", className: "btn btn-primary btn-sm", textContent: "Approve", onClick: () => decide(approveBtn, true) });
+      const denyBtn = el("button", { type: "button", className: "btn btn-danger btn-sm", textContent: "Deny", onClick: () => decide(denyBtn, false) });
+      return el(
+        "tr",
+        null,
+        el("td", null, el("a", { href: `#history/${encodeURIComponent(a.conversation_id)}`, className: "mono", textContent: a.conversation_id.slice(0, 12) })),
+        el("td", { textContent: a.user_name }),
+        el("td", null, el("div", { className: "q-text", textContent: a.summary })),
+        el("td", { className: "mono", style: "white-space:nowrap", textContent: `R$ ${a.amount.toFixed(2)}` }),
+        waitCell,
+        // Deciding needs manage_users; the page itself only needs admin_panel.
+        el("td", { className: "actions" }, me.permissions.manage_users ? el("div", { className: "actions-inner" }, approveBtn, denyBtn) : null),
+      );
+    });
+    approvalsContent = el(
+      "div",
+      { className: "table-wrap" },
+      el(
+        "table",
+        { className: "admin-table" },
+        el(
+          "thead",
+          null,
+          el(
+            "tr",
+            null,
+            el("th", { textContent: "Conversation" }),
+            el("th", { textContent: "User" }),
+            el("th", { textContent: "Purchase" }),
+            el("th", { textContent: "Amount" }),
+            el("th", { textContent: "Waiting" }),
+            el("th", { className: "actions", textContent: "Action" }),
+          ),
+        ),
+        el("tbody", null, aRows),
+      ),
+    );
+  }
+
+  const approvalsCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: `Pending approvals (${data.pending_approvals.length})` }),
+    ),
+    approvalsContent,
+  );
+
   if (elapsedCells.length > 0) {
     const timer = setInterval(() => {
       for (const item of elapsedCells) {
@@ -763,7 +826,7 @@ async function renderStatus(seq) {
       el("div", null, el("h1", { textContent: "Status" }), pageSub),
       el("div", { className: "head-actions" }, restartBtn, refreshBtn),
     ),
-    el("div", { className: "stack" }, restartCard, turnsCard, questionsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), overridesCard, errorsCard),
+    el("div", { className: "stack" }, restartCard, turnsCard, questionsCard, approvalsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), overridesCard, errorsCard),
   );
 }
 
@@ -2392,6 +2455,7 @@ function buildTranscript(convId, events) {
   let stepsMap = new Map();
   let taskStepsMap = new Map();
   const questionsMap = new Map();
+  const approvalsMap = new Map();
 
   function ensureTurn(headerText, ts) {
     stepsMap = new Map();
@@ -2566,6 +2630,27 @@ function buildTranscript(convId, events) {
             rec.answerEl.textContent = `→ ${ev.answer}`;
             rec.answerEl.hidden = false;
           }
+          break;
+        }
+        case "approval": {
+          const statusEl = badge("pending", "warn");
+          const card = el(
+            "div",
+            { className: "tx-question" },
+            el("div", { className: "tx-question-head" }, badge("Approval", "accent"), statusEl),
+            el("div", { className: "tx-question-text", textContent: `${ev.summary} (R$ ${ev.amount.toFixed(2)})` }),
+          );
+          approvalsMap.set(ev.id, statusEl);
+          turnBody.append(card);
+          break;
+        }
+        case "approval_decided": {
+          const statusEl = approvalsMap.get(ev.id);
+          if (statusEl === undefined) throw new Error(`decision for unknown approval ${ev.id}`);
+          const variants = { approved: "ok", denied: "err", timeout: "warn" };
+          if (!(ev.status in variants)) throw new Error(`unexpected approval_decided status: ${ev.status}`);
+          // decided_by is null on a timeout.
+          statusEl.replaceWith(badge(ev.decided_by !== null ? `${ev.status} by ${ev.decided_by}` : ev.status, variants[ev.status]));
           break;
         }
         case "task": {

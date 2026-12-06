@@ -312,6 +312,12 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
                         lines.append("- Question timed out")
                     else:
                         raise ValueError(f"unexpected question_answered status: {q_status!r}")
+                elif etype == "approval":
+                    lines.append(f"- Purchase approval asked: {ev['summary']} (R$ {ev['amount']:.2f})")
+                elif etype == "approval_decided":
+                    # decided_by is None on a timeout.
+                    by = "" if ev["decided_by"] is None else f" by {ev['decided_by']}"
+                    lines.append(f"- Purchase approval {ev['status']}{by}")
                 elif etype == "brain":
                     lines.append(f"- Brain commit `{ev['commit'][:7]}`: {', '.join(ev['files'])}")
                 elif etype == "error":

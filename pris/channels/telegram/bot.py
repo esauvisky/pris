@@ -458,6 +458,40 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         await _edit_question_msg(bot, qid, "answered", chosen)
         await callback.answer()
 
+    @dp.callback_query(F.data.startswith("pa:"))
+    async def handle_approval_callback(callback: CallbackQuery) -> None:
+        admin = users.user_by_telegram_id(callback.from_user.id)
+        # Purchase approvals are decided by accounts with manage_users; anybody else's press does nothing.
+        if admin is None or not permissions.allows(admin.permissions, "manage_users"):
+            await callback.answer()
+            return
+        parts = callback.data.split(":")
+        if len(parts) != 3 or parts[2] not in ("a", "d"):
+            await callback.answer("invalid button.", show_alert=True)
+            return
+        approval_id = parts[1]
+        status = "approved" if parts[2] == "a" else "denied"
+        try:
+            row = db.decide_purchase_approval(approval_id, status, admin.id, admin.name)
+        except KeyError:
+            await callback.answer("approval not found.", show_alert=True)
+            return
+        except ValueError:
+            # Decided before this press (another admin, the admin panel) or timed out.
+            current = db.get_purchase_approval(approval_id)
+            await callback.answer(f"already {current['status']}.", show_alert=True)
+            return
+        notify_conversation(row["conversation_id"])
+        # The Bot API may deliver an InaccessibleMessage or None when the message is too old or was deleted.
+        if isinstance(callback.message, Message):
+            await send_api(bot, EditMessageText(
+                chat_id=callback.message.chat.id,
+                message_id=callback.message.message_id,
+                text=f"{callback.message.text}\n\n{status} by {admin.name}",
+                reply_markup=None,
+            ))
+        await callback.answer(f"{status}.")
+
     @dp.callback_query(F.data.startswith("cmd:"))
     async def handle_callback(callback: CallbackQuery) -> None:
         cur_cfg = load_config()

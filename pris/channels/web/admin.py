@@ -124,6 +124,10 @@ class EnvValueIn(BaseModel):
     value: str
 
 
+class ApprovalDecideIn(BaseModel):
+    approve: bool
+
+
 def _key_detail(err: KeyError) -> str:
     return err.args[0] if len(err.args) == 1 and isinstance(err.args[0], str) else str(err)
 
@@ -240,6 +244,18 @@ def install_admin_routes(app: FastAPI) -> None:
             "mcp_servers": status.get_mcp_states(cfg),
             "running_turns": runtime.list_running_turns(),
             "pending_questions": db.list_pending_questions(),
+            "pending_approvals": [
+                {
+                    "id": row["id"],
+                    "conversation_id": row["conversation_id"],
+                    "user_id": row["user_id"],
+                    "user_name": users.display_name(row["user_id"]),
+                    "summary": row["summary"],
+                    "amount": row["amount"],
+                    "created_at": row["created_at"],
+                }
+                for row in db.list_pending_purchase_approvals()
+            ],
             "chat_overrides": db.list_chat_overrides(),
             "recent_errors": status.LOG_BUFFER.recent_errors(secrets=cfg.secret_values()),
         }
@@ -349,6 +365,22 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(409, str(e)) from e
         runtime.notify_conversation(row["conversation_id"])
         return {"cancelled": True, "id": question_id, "conversation_id": row["conversation_id"]}
+
+    @app.post("/api/admin/approvals/{approval_id}/decide")
+    async def admin_decide_approval(
+        approval_id: str,
+        body: ApprovalDecideIn,
+        admin: User = Depends(require_permission("manage_users")),
+    ) -> dict:
+        try:
+            row = db.decide_purchase_approval(
+                approval_id, "approved" if body.approve else "denied", admin.id, admin.name)
+        except KeyError as e:
+            raise HTTPException(404, "approval not found") from e
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+        runtime.notify_conversation(row["conversation_id"])
+        return {"id": row["id"], "status": row["status"], "decided_by": admin.name}
 
     @app.get("/api/admin/permissions")
     def admin_permissions(admin: User = Depends(require_admin)) -> dict:

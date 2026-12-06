@@ -211,6 +211,7 @@ class Turn {
     this.activeTasks = new Map();  // task_id | tool_use_id -> live activity entry
     this.questions = new Map();    // question_id -> rendered question card record
     this.pendingQuestionId = null; // active unanswered question id while live
+    this.approvals = new Map();    // approval id -> its line in .approvals
     this.stopping = false;
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
     this.started = started;
@@ -706,6 +707,28 @@ class Turn {
       case "question_answered":
         this.resolveQuestion(ev.id, ev.answer, ev.status);
         return;
+      case "approval": {
+        this.flushText();
+        const line = document.createElement("p");
+        line.className = "approval-line";
+        line.dataset.state = "pending";
+        line.textContent = `Waiting for approval: ${ev.summary} (R$ ${ev.amount.toFixed(2)})`;
+        const box = this.$(".approvals");
+        box.append(line);
+        box.hidden = false;
+        this.approvals.set(ev.id, line);
+        if (this.live && !this.done) this.status("Waiting for approval");
+        return;
+      }
+      case "approval_decided": {
+        const line = this.approvals.get(ev.id);
+        if (line === undefined) throw new Error(`decision for unknown approval ${ev.id}`);
+        line.dataset.state = ev.status;
+        // decided_by is null on a timeout.
+        line.textContent = `Approval ${ev.status}` + (ev.decided_by !== null ? ` by ${ev.decided_by}` : "");
+        if (this.live && !this.done) this.status("Thinking");
+        return;
+      }
       case "task":
         this.handleTask(ev);
         return;
