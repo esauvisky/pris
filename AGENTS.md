@@ -122,6 +122,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `#memory` edits `brain/MEMORY.md`, `brain/USER.md`, and `brain/memory/*.md` (atomic writes, other paths rejected); the next turn's external-change commit records edits.
 - `#browser` embeds noVNC from `browser.novnc_url` (shown only when set); the VNC password is returned unmasked only by `GET /api/admin/browser` (needs `logged_in_browser`, hidden in the nav without it), never by the config view.
 - `#status` lists the per-chat `/model` and `/effort` overrides read-only.
+- `#cron` shows each job's owner and sets it in the job form (any user; "no owner" only on an existing job). `POST /api/admin/cron` without `owner_user_id` makes the signed-in admin the owner.
 - Live service logs and recent errors are served from the in-memory `pris.core.status.LOG_BUFFER` ring buffer with secrets scrubbed.
 
 ## Nightly Reflection

@@ -2904,7 +2904,11 @@ async function renderHistory(seq, selectedId) {
 // ============================================================
 
 async function renderCron(seq) {
-  const [data, modelRes] = await Promise.all([api("/api/admin/cron"), fetchModelsOptional()]);
+  const [data, modelRes, namesData] = await Promise.all([
+    api("/api/admin/cron"),
+    fetchModelsOptional(),
+    api("/api/admin/user-names"),
+  ]);
   if (seq !== renderSeq) return;
 
   const datalist = el(
@@ -2971,6 +2975,14 @@ async function renderCron(seq) {
       value: isEdit && existing.model !== null ? existing.model : "",
       placeholder: `Default (${data.default_model})`,
     });
+    // A new job always has an owner; "no owner" exists only for a job whose owner was deleted or cleared.
+    const ownerSelect = el(
+      "select",
+      { id: "c-owner" },
+      isEdit ? el("option", { value: "", textContent: "No owner (runs as system)" }) : null,
+      namesData.users.map((u) => el("option", { value: u.id, textContent: u.name })),
+    );
+    ownerSelect.value = isEdit ? (existing.owner_user_id !== null ? existing.owner_user_id : "") : me.id;
     const promptInput = el("textarea", { id: "c-prompt", required: true, value: isEdit ? existing.prompt : "" });
 
     const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save job" : "Create job" });
@@ -2994,6 +3006,7 @@ async function renderCron(seq) {
               if (schedVal !== null) body.schedule_expr = schedVal;
               if (runAtVal !== null) body.run_at = runAtVal;
               body.deliver_chat_id = targetInput.value.trim(); // empty string resets to default target
+              body.owner_user_id = ownerSelect.value; // empty string clears the owner
               await api(`/api/admin/cron/${encodeURIComponent(existing.id)}`, { method: "PUT", body });
               showOk(`Updated job "${body.name}".`);
             } else {
@@ -3005,6 +3018,7 @@ async function renderCron(seq) {
                 run_at: runAtVal,
                 deliver_chat_id: trimOrNull(targetInput.value),
                 model: trimOrNull(modelInput.value),
+                owner_user_id: ownerSelect.value,
               };
               await api("/api/admin/cron", { method: "POST", body });
               showOk(`Created job "${body.name}".`);
@@ -3022,6 +3036,7 @@ async function renderCron(seq) {
         schedField,
         runAtField,
         el("div", { className: "field" }, el("label", { for: "c-target", textContent: "Deliver target" }), targetInput),
+        el("div", { className: "field" }, el("label", { for: "c-owner", textContent: "Owner (the job runs with this user's permissions)" }), ownerSelect),
         el("div", { className: "field" }, el("label", { for: "c-model", textContent: "Model (blank = default)" }), modelInput),
         el("div", { className: "field full" }, el("label", { for: "c-prompt", textContent: "Prompt" }), promptInput),
       ),
@@ -3095,6 +3110,7 @@ async function renderCron(seq) {
             job.model !== null ? badge(job.model, "muted") : null,
           ),
         ),
+        el("td", null, job.owner_name !== null ? job.owner_name : el("span", { className: "muted", textContent: "none" })),
         el("td", null, enabled ? badge("enabled", "ok") : badge("disabled", "muted")),
         el("td", { className: "mono" }, `${job.kind}: ${schedText}`),
         el("td", { className: "mono", textContent: job.deliver_chat_id }),
@@ -3133,6 +3149,7 @@ async function renderCron(seq) {
             "tr",
             null,
             el("th", { textContent: "Job" }),
+            el("th", { textContent: "Owner" }),
             el("th", { textContent: "State" }),
             el("th", { textContent: "Schedule" }),
             el("th", { textContent: "Target" }),

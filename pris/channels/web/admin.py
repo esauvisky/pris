@@ -101,6 +101,7 @@ class CronCreateIn(BaseModel):
     run_at: str | None = None
     deliver_chat_id: str | None = None
     model: str | None = None
+    owner_user_id: str | None = None
 
 
 class CronUpdateIn(BaseModel):
@@ -112,6 +113,7 @@ class CronUpdateIn(BaseModel):
     prompt: str | None = None
     deliver_chat_id: str | None = None
     model: str | None = None
+    owner_user_id: str | None = None
 
 
 class SkillEnabledIn(BaseModel):
@@ -124,6 +126,11 @@ class EnvValueIn(BaseModel):
 
 def _key_detail(err: KeyError) -> str:
     return err.args[0] if len(err.args) == 1 and isinstance(err.args[0], str) else str(err)
+
+
+def _cron_job_view(row: dict, running: bool) -> dict:
+    owner_id = row["owner_user_id"]
+    return {**row, "running": running, "owner_name": None if owner_id is None else users.display_name(owner_id)}
 
 
 def _user_view(user: User, last_activity: dict[str, float]) -> dict:
@@ -670,7 +677,7 @@ def install_admin_routes(app: FastAPI) -> None:
             "scheduler_running": cron_channel.is_scheduler_running(),
             "default_model": cfg.agents["cron"].model,
             "default_target": None if cfg.telegram is None else cfg.telegram.home_channel,
-            "jobs": [{**row, "running": row["id"] in running_ids} for row in db.list_cron_jobs()],
+            "jobs": [_cron_job_view(row, row["id"] in running_ids) for row in db.list_cron_jobs()],
         }
 
     @app.post("/api/admin/cron", status_code=201)
@@ -679,6 +686,12 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, "name must not be empty")
         if not body.prompt.strip():
             raise HTTPException(400, "prompt must not be empty")
+        # No owner in the body: the job belongs to the admin who creates it.
+        owner_id = admin.id if body.owner_user_id is None else body.owner_user_id
+        try:
+            users.get_user(owner_id)
+        except KeyError as e:
+            raise HTTPException(400, f"unknown owner: {owner_id}") from e
         try:
             # Blank form fields mean unset (use default target / unused schedule field).
             raw_target = body.deliver_chat_id if body.deliver_chat_id else None
@@ -691,12 +704,11 @@ def install_admin_routes(app: FastAPI) -> None:
                 schedule_expr=body.schedule_expr if body.schedule_expr else None,
                 run_at=body.run_at if body.run_at else None,
                 model=body.model,
-                # The job belongs to the admin who creates it; Task 3 lets the form choose.
-                owner_user_id=admin.id,
+                owner_user_id=owner_id,
             )
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return {**job, "running": False}
+        return _cron_job_view(job, False)
 
     @app.put("/api/admin/cron/{job_id}")
     async def admin_cron_update(job_id: str, body: CronUpdateIn, admin: User = Depends(require_admin)) -> dict:
@@ -707,6 +719,12 @@ def install_admin_routes(app: FastAPI) -> None:
                 raise HTTPException(400, "name must not be empty")
         if body.prompt is not None and not body.prompt.strip():
             raise HTTPException(400, "prompt must not be empty")
+        # None leaves the owner unchanged and "" clears it; any other value has to be a user.
+        if body.owner_user_id is not None and body.owner_user_id != "":
+            try:
+                users.get_user(body.owner_user_id)
+            except KeyError as e:
+                raise HTTPException(400, f"unknown owner: {body.owner_user_id}") from e
         try:
             target = None
             if body.deliver_chat_id is not None:
@@ -723,12 +741,13 @@ def install_admin_routes(app: FastAPI) -> None:
                 prompt=body.prompt,
                 deliver_chat_id=target,
                 model=body.model,
+                owner_user_id=body.owner_user_id,
             )
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         if job is None:
             raise HTTPException(404, "cron job not found")
-        return {**job, "running": job["id"] in cron_channel.running_job_ids()}
+        return _cron_job_view(job, job["id"] in cron_channel.running_job_ids())
 
     @app.post("/api/admin/cron/{job_id}/run", status_code=202)
     async def admin_cron_run(job_id: str, admin: User = Depends(require_admin)) -> dict:
