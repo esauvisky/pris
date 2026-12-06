@@ -52,7 +52,7 @@ Python package `pris/`:
 - `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_PERMISSIONS` and `PRIS_CHANNEL`.
 - `pris/tools/interaction.py`: `ask_user` tool (`mcp__pris__ask_user`, interactive channels `web` and `telegram` only).
 - `pris/tools/sessions.py`: `session_search` tool (every conversation with `search_all`, the caller's own with `search_own`).
-- `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools.
+- `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools (the caller owns what it creates and sees only its own jobs without `reminders_all`).
 - `pris/tools/telegram.py`: `send_telegram` tool.
 - `pris/tools/speech.py`: `speak_tts` tool.
 - `pris/tools/system.py`: `restart_when_idle` tool (needs the `restart` permission).

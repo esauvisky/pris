@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from pris.core import brain, db, permissions, restart
+from pris.core import brain, db, permissions, restart, users
 from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config, fetch_models
 from pris.core.runtime import RUNS, is_running, stop_turn
 from pris.core.speculation import READ_ONLY_TOOLS
@@ -277,7 +277,8 @@ async def execute_command(
         return CommandResult(reply=f"effort: {value}")
 
     if cmd == "cron":
-        jobs = db.list_cron_jobs()
+        # With reminders_all every job is listed; without it only the caller's own.
+        jobs = db.list_cron_jobs(None if permissions.allows(actor.permissions, "reminders_all") else actor.user_id)
         if not jobs:
             return CommandResult(reply="no scheduled jobs.")
         lines = []
@@ -291,9 +292,10 @@ async def execute_command(
             )
             last = "-" if j["last_status"] is None else j["last_status"]
             model = "default" if j["model"] is None else j["model"]
+            owner = "none" if j["owner_user_id"] is None else users.display_name(j["owner_user_id"])
             lines.append(
                 f"[{flag}] {j['id']} | {j['name']} ({j['kind']}: {sched}) next: {nxt} | last: {last}"
-                f" | target: {j['deliver_chat_id']} | model: {model}"
+                f" | target: {j['deliver_chat_id']} | model: {model} | owner: {owner}"
             )
         return CommandResult(reply="\n".join(lines))
 

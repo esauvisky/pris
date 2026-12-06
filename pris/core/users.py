@@ -215,8 +215,8 @@ def set_password(user_id: str, password: str) -> bool:
 
 
 def delete_user(user_id: str, *, acting_user_id: str | None) -> None:
-    """Deletes an account; its profile file stays in the brain. KeyError on an unknown id; ValueError on a
-    built-in, on the acting admin themselves, or on the last admin."""
+    """Deletes an account; its profile file stays in the brain. Their cron jobs lose the owner and are disabled.
+    KeyError on an unknown id; ValueError on a built-in, on the acting admin themselves, or on the last admin."""
     user = get_user(user_id)
     if user.kind == "builtin":
         raise ValueError("a built-in user cannot be deleted")
@@ -224,6 +224,8 @@ def delete_user(user_id: str, *, acting_user_id: str | None) -> None:
         raise ValueError("cannot delete the signed-in user")
     if _is_admin(user) and not any(_is_admin(u) for u in list_users() if u.id != user_id):
         raise ValueError("cannot delete the last admin")
+    # The jobs stay, disabled and with no owner, until an admin reassigns them on the Cron page.
+    db.orphan_cron_jobs(user_id)
     db.delete_user_row(user_id)
 
 

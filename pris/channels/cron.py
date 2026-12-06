@@ -88,6 +88,23 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             text=f"cron {job['name']} ({job['id']}) skipped: delivery target {job['deliver_chat_id']} not allowed",
         )
         return
+    owner_id = job["owner_user_id"]
+    # A job with no owner (its owner was deleted, or a system turn created it) runs as the system user.
+    if owner_id is None:
+        actor = users.system_actor("cron")
+    else:
+        actor = users.actor_for_user(users.get_user(owner_id))
+        # The owner lost the permission after the job was created: it does not run and the home channel is told.
+        if not permissions.allows(actor.permissions, "reminders_own"):
+            log.error("Cron job %s (%s) skipped: owner %s lacks reminders_own", job["id"], job["name"], actor.name)
+            db.mark_cron_ran(job, "error: owner lacks reminders_own")
+            home_chat, home_topic = users.resolve_telegram_target(cfg, cfg.telegram.home_channel)
+            await bot.send_message(
+                chat_id=home_chat,
+                message_thread_id=home_topic,
+                text=f"cron {job['name']} ({job['id']}) skipped: owner {actor.name} lacks reminders_own",
+            )
+            return
     async with _turn_lock:
         if stop_event.is_set():
             # Not marked as run, so the job is still due after the restart.
@@ -99,8 +116,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             cfg,
             str(uuid.uuid4()),
             source="cron",
-            # A job is not a person: it runs with every permission.
-            actor=users.system_actor("cron"),
+            # The owner's permissions, skills and profile; the system user for a job with no owner.
+            actor=actor,
             prompt=load_prompt("cron", name=job["name"], prompt=job["prompt"], silence_token=SILENCE_TOKEN),
             images=[],
             user_event={

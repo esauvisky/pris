@@ -31,7 +31,7 @@ def build_server() -> MCPServer:
         system.register(mcp, cfg, conversation_id=conversation_id, user_name=user_name)
     # Each tool module below also needs its config section.
     if cfg.cron_enabled and permissions.allows(perms, "reminders_own"):
-        cron.register(mcp, cfg)
+        cron.register(mcp, cfg, user_id=user_id, perms=perms)
     if cfg.telegram is not None and permissions.allows(perms, "message_people"):
         telegram.register(mcp, cfg)
     if cfg.speech is not None and cfg.speech.elevenlabs_api_key is not None and permissions.allows(perms, "paid_generation"):

@@ -691,6 +691,8 @@ def install_admin_routes(app: FastAPI) -> None:
                 schedule_expr=body.schedule_expr if body.schedule_expr else None,
                 run_at=body.run_at if body.run_at else None,
                 model=body.model,
+                # The job belongs to the admin who creates it; Task 3 lets the form choose.
+                owner_user_id=admin.id,
             )
         except ValueError as e:
             raise HTTPException(400, str(e)) from e

@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     next_run_at     REAL,
     last_run_at     REAL,
     last_status     TEXT,
-    model           TEXT                    -- NULL = agents.cron.model
+    model           TEXT,                   -- NULL = agents.cron.model
+    owner_user_id   TEXT                    -- users.id; NULL = no owner, runs as the system user 'cron'
 );
 
 CREATE TABLE IF NOT EXISTS active_turns (
@@ -596,8 +597,16 @@ def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None) -
     raise ValueError(f"Unknown cron kind: {kind}")
 
 
-def list_cron_jobs() -> list[dict]:
-    rows = _conn.execute("SELECT * FROM cron_jobs ORDER BY enabled DESC, next_run_at ASC").fetchall()
+def list_cron_jobs(owner_user_id: str | None = None) -> list[dict]:
+    """Every job, or the jobs of one owner."""
+    # None is the caller that sees every job: the admin panel, the scheduler, a person with reminders_all.
+    if owner_user_id is None:
+        rows = _conn.execute("SELECT * FROM cron_jobs ORDER BY enabled DESC, next_run_at ASC").fetchall()
+    else:
+        rows = _conn.execute(
+            "SELECT * FROM cron_jobs WHERE owner_user_id = ? ORDER BY enabled DESC, next_run_at ASC",
+            (owner_user_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -615,15 +624,18 @@ def add_cron_job(
     schedule_expr: str | None,
     run_at: str | None,
     model: str | None,
+    owner_user_id: str | None,
 ) -> dict:
+    """owner_user_id is a users.id, or None for a job that runs as the system user."""
     if DELIVER_TARGET.fullmatch(deliver_chat_id) is None:
         raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {deliver_chat_id!r}")
     model = None if model == "" else model
     jid = uuid.uuid4().hex[:12]
     _conn.execute(
-        "INSERT INTO cron_jobs (id, name, enabled, kind, schedule_expr, run_at, prompt, deliver_chat_id, next_run_at, model) "
-        "VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
-        (jid, name, kind, schedule_expr, run_at, prompt, deliver_chat_id, compute_next_run(kind, schedule_expr, run_at), model),
+        "INSERT INTO cron_jobs (id, name, enabled, kind, schedule_expr, run_at, prompt, deliver_chat_id, next_run_at, "
+        "model, owner_user_id) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (jid, name, kind, schedule_expr, run_at, prompt, deliver_chat_id,
+         compute_next_run(kind, schedule_expr, run_at), model, owner_user_id),
     )
     return dict(_conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (jid,)).fetchone())
 
@@ -639,8 +651,9 @@ def update_cron_job(
     prompt: str | None = None,
     deliver_chat_id: str | None = None,
     model: str | None = None,
+    owner_user_id: str | None = None,
 ) -> dict | None:
-    """A None argument leaves that column unchanged. Returns None when there is no such job."""
+    """A None argument leaves that column unchanged; "" clears model or owner_user_id. Returns None when there is no such job."""
     row = _conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
         return None
@@ -657,6 +670,8 @@ def update_cron_job(
     cur.update({k: v for k, v in given.items() if v is not None})
     if model is not None:
         cur["model"] = None if model == "" else model
+    if owner_user_id is not None:
+        cur["owner_user_id"] = None if owner_user_id == "" else owner_user_id
     if kind is not None and kind != before[1]:
         if kind == "once":
             cur["schedule_expr"] = None
@@ -675,8 +690,10 @@ def update_cron_job(
     if (cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"]) != before:
         cur["next_run_at"] = compute_next_run(cur["kind"], cur["schedule_expr"], cur["run_at"]) if cur["enabled"] else None
     _conn.execute(
-        "UPDATE cron_jobs SET name=?, enabled=?, kind=?, schedule_expr=?, run_at=?, prompt=?, deliver_chat_id=?, next_run_at=?, model=? WHERE id=?",
-        (cur["name"], cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"], cur["prompt"], cur["deliver_chat_id"], cur["next_run_at"], cur["model"], job_id),
+        "UPDATE cron_jobs SET name=?, enabled=?, kind=?, schedule_expr=?, run_at=?, prompt=?, deliver_chat_id=?, "
+        "next_run_at=?, model=?, owner_user_id=? WHERE id=?",
+        (cur["name"], cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"], cur["prompt"],
+         cur["deliver_chat_id"], cur["next_run_at"], cur["model"], cur["owner_user_id"], job_id),
     )
     return dict(_conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
@@ -684,6 +701,15 @@ def update_cron_job(
 def delete_cron_job(job_id: str) -> bool:
     cur = _conn.execute("DELETE FROM cron_jobs WHERE id = ?", (job_id,))
     return cur.rowcount > 0
+
+
+def orphan_cron_jobs(owner_user_id: str) -> int:
+    """Takes the owner off every job of a user that is being deleted and disables those jobs. Returns how many."""
+    cur = _conn.execute(
+        "UPDATE cron_jobs SET owner_user_id = NULL, enabled = 0, next_run_at = NULL WHERE owner_user_id = ?",
+        (owner_user_id,),
+    )
+    return cur.rowcount
 
 
 def due_cron_jobs() -> list[dict]:
