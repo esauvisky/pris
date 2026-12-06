@@ -69,7 +69,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 ## Brain Versioning
 
 - `$PRIS_ROOT/brain` is a git repository committed by the harness (`external changes` before a turn, `<channel> <user>: <title>` after a `result`).
-- Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (admin DM for voice and cron).
+- Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (the DM of every admin for voice, cron and webhook turns).
 - `/undo` reverts the turn's brain commits, deletes its events, and rewinds the CLI session (`resume_session_at` + `fork_session`); `/retry` undoes and resends with current model/effort.
 
 ## Model and Effort Choices
@@ -85,16 +85,20 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Webhook Channel
 
-- Optional `config.json["webhook"]`: `host`, `port`, `hooks: {name: {token, user, full_access, prompt_template, announce_to_telegram}}`. Served on its own uvicorn port (like voice), not on the web app, which is open on the LAN.
-- `POST /hook/<name>` with `Authorization: Bearer <token>` (`hmac.compare_digest`; unknown name and wrong token both return 401). The JSON body replaces `{{body}}` in `prompt_template`; a new conversation with source `webhook` and the `chat` agent profile starts, and `{conversation_id}` returns with 202. With `announce_to_telegram` the reply goes to the admin's DM; brain notices go there whenever Telegram is configured.
+- Optional `config.json["webhook"]`: `host`, `port`, `hooks: {name: {token, user, prompt_template, announce_to_telegram}}`. Served on its own uvicorn port (like voice), not on the web app, which is open on the LAN.
+- `POST /hook/<name>` with `Authorization: Bearer <token>` (`hmac.compare_digest`; unknown name and wrong token both return 401). The JSON body replaces `{{body}}` in `prompt_template`; a new conversation with source `webhook` and the `chat` agent profile starts, and `{conversation_id}` returns with 202. The turn runs as the account or built-in user the hook's `user` names, with that user's permissions. With `announce_to_telegram` the reply goes to the DM of every admin; brain notices go there whenever Telegram is configured.
 - Hooks are edited in the admin `#config` webhook card; recent webhook conversations show in `#history`; the channel state shows in `#status`.
 
 ## Users & Access
 
-- `config.json["users"]` defines users: `role` (`admin` or `user`), optional `telegram_id`, admin-only `password_hash`, and `full_access`.
-- `web.username` must name a configured user; the open LAN chat speaks as that user.
-- `/admin` and `/api/admin/*` require a signed HttpOnly cookie (`web.session_secret`) obtained via `/admin/login`; set the first password with `python -m pris passwd <user>`. Failed logins are throttled per IP.
-- `full_access: false` restricts a turn to `WebSearch`, `WebFetch`, `Skill`, external `mcp_servers` marked `"restricted": true`, `session_search` scoped to that user's conversations, and `ask_user` on interactive channels (`web`, `telegram`).
+- Accounts live in the `users` table (`pris/core/users.py`): name, optional Telegram id, optional admin panel password, a permission map with every key of `pris/core/permissions.py`, a skill checklist and a profile file. There are no roles: the presets Admin, Trusted and Guest only fill the toggles. Add the first account with `python -m pris useradd <name> <admin|trusted|guest> [telegram_id]`.
+- Two built-in rows, `voice` and `guest`, hold editable permission sets. They cannot be renamed, deleted, linked or given a password.
+- A turn runs as an `Actor` (user id, name, permission map, skill checklist, profile path), passed to `runtime.start_or_steer`. Web: the account named by `web.username`. Telegram: the account with the sender's Telegram id. Voice, cron and reflection: system actors with every permission. Webhook: the user its hook names.
+- Locks read the actor's permission map: CLI tools (`shell`, `web_search`), external `mcp_servers` (each entry's optional `permission`; `shell` without one), built-in tools (`search_own` and `search_all`, `restart`, `reminders_own`, `message_people`, `paid_generation`). `ask_user` exists for everyone on interactive channels (`web`, `telegram`).
+- A message steers a running turn only when it comes from the same actor. Another person's message waits for the turn to end.
+- `/admin` and `/api/admin/*` require a signed HttpOnly cookie (`web.session_secret`) of an account that holds `admin_panel` and has a password (`python -m pris passwd <name>`). The Users page and its API also need `manage_users`. Failed logins are throttled per IP.
+- Admins are the accounts that hold `manage_users`. What a turn without a chat of its own has to report (brain diffs of voice, cron, webhook and continuation turns, reflection reports, restart alerts) goes to the Telegram DM of every admin that has a Telegram id.
+- `config.json` with a `users` key or an `mcp_servers.*.restricted` key fails to load.
 
 ## Admin Panel
 
@@ -118,9 +122,9 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Safe Restart with Rollback
 
-- Full-access turns can call `restart_when_idle(continue_prompt)`, and admins can run `/restart` (Telegram or Web) or trigger a restart from `#status` in `/admin`, to record `$PRIS_ROOT/data/restart.json`.
+- Turns of a user with the `restart` permission can call `restart_when_idle(continue_prompt)`, and such users can run `/restart` (Telegram or Web) or trigger a restart from `#status` in `/admin`, to record `$PRIS_ROOT/data/restart.json`.
 - Once no turns are running, the supervisor launches `deploy/pris-restart` outside the service cgroup via `systemd-run`.
-- `deploy/pris-restart` restarts the unit (`PRIS_SERVICE_UNIT`, default `pris.service`), checks `/healthz` (or 5 s stable `MainPID` when no HTTP channel is configured) for up to 60 s, and on failure checks out the previous git commit, restarts again, and alerts the admin directly via the Telegram Bot API.
+- `deploy/pris-restart` restarts the unit (`PRIS_SERVICE_UNIT`, default `pris.service`), checks `/healthz` (or 5 s stable `MainPID` when no HTTP channel is configured) for up to 60 s, and on failure checks out the previous git commit, restarts again, and alerts every admin directly via the Telegram Bot API (their Telegram ids are read from the `users` table).
 - After a healthy restart, the supervisor consumes `restart.json` and runs `continue_prompt` in the originating conversation.
 
 ## Shipped Skills

@@ -42,13 +42,6 @@
     "at_hour": 12,
     "idle_minutes": 360
   },
-  "users": {
-    "alice": {
-      "role": "admin",
-      "telegram_id": "123456",
-      "full_access": true
-    }
-  },
   "web": {
     "host": "0.0.0.0",
     "port": 9119,
@@ -99,7 +92,6 @@
       "example": {
         "token": "YOUR_HOOK_TOKEN",
         "user": "alice",
-        "full_access": false,
         "prompt_template": "An event arrived:\n{{body}}",
         "announce_to_telegram": true
       }
@@ -128,7 +120,7 @@
     "example-stdio": {
       "command": "/root/pris/.venv/bin/python",
       "args": ["/root/pris/brain/scripts/example_mcp.py"],
-      "restricted": false
+      "permission": "shell"
     }
   }
 }

@@ -15,9 +15,10 @@ from pydantic import BaseModel, Field
 
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import install_admin_auth
-from pris.core import db, status
+from pris.core import db, status, users
 from pris.core.commands import KNOWN_COMMANDS, execute_command, parse_command
-from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
+from pris.core.config import CONVERSATIONS_DIR, Config, load_config, load_prompt
+from pris.core.users import Actor
 from pris.core.runtime import (
     ensure_conv_dirs,
     follow,
@@ -64,6 +65,14 @@ def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _web_actor(cfg: Config) -> Actor:
+    """Who a web chat turn runs as: the account named by web.username. The web chat has no identity of its own."""
+    user = users.user_by_name(cfg.web.username)
+    if user is None:
+        raise RuntimeError(f"web.username {cfg.web.username!r} is not an account")
+    return users.actor_for_user(user)
 
 
 @asynccontextmanager
@@ -199,7 +208,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
     cfg = load_config()
     if cfg.web is None:
         raise RuntimeError("web is not configured")
-    user = cfg.users[cfg.web.username]
+    actor = _web_actor(cfg)
     if body.conversation_id is not None and db.get_conversation(body.conversation_id) is None:
         raise HTTPException(404, "conversation not found")
 
@@ -213,7 +222,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
                 args,
                 chat_key="web",
                 active_conversation_id=body.conversation_id,
-                user_name=user.name,
+                actor=actor,
             )
             if not res.ok:
                 raise HTTPException(400, res.reply)
@@ -226,8 +235,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
                     cfg,
                     retry.conversation_id,
                     source="web",
-                    user_name=user.name,
-                    full_access=user.full_access,
+                    actor=actor,
                     prompt=retry.prompt,
                     images=retry.images,
                     user_event=retry.user_event,
@@ -331,8 +339,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
         cfg,
         conversation_id,
         source="web",
-        user_name=user.name,
-        full_access=user.full_access,
+        actor=actor,
         prompt=prompt,
         images=[image.model_dump() for image in body.images],
         user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},

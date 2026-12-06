@@ -31,13 +31,12 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from pris.core import db, speculation, status
+from pris.core import db, permissions, speculation, status
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.config import (
     BRAIN_DIR,
     CLAUDE_CONFIG_DIR,
     CONFIG_PATH,
-    INTERACTIVE_CHANNELS,
     MEMORY_DIR,
     PRIS_ROOT,
     SCRIPTS_DIR,
@@ -47,10 +46,7 @@ from pris.core.config import (
     Config,
     load_prompt,
 )
-
-TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill", "Agent"]
-SUBAGENT_TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch", "Skill"]
-RESTRICTED_TOOLS = ["WebSearch", "WebFetch", "Skill"]
+from pris.core.users import Actor
 
 SRC_DIR = Path(__file__).resolve().parents[2]
 
@@ -78,8 +74,7 @@ def _options(
     conversation_id: str,
     session_id: str,
     resume_at: str | None,
-    user_name: str,
-    full_access: bool,
+    actor: Actor,
     channel: str,
     profile: AgentProfile,
     conversation: Path,
@@ -107,7 +102,7 @@ def _options(
             response = _tool_result_text(response)
         db.audit(
             conversation_id,
-            user_name,
+            actor.user_id,
             hook_input.get("agent_id"),
             hook_input["tool_name"],
             hook_input["tool_input"],
@@ -134,7 +129,7 @@ def _options(
     async def post_tool_use_failure(hook_input, tool_use_id, context):
         db.audit(
             conversation_id,
-            user_name,
+            actor.user_id,
             hook_input.get("agent_id"),
             hook_input["tool_name"],
             hook_input["tool_input"],
@@ -157,8 +152,9 @@ def _options(
                 f"PRIS_OUT_DIR={out_dir}",
                 f"PYTHONPATH={SRC_DIR}",
                 f"TZ={cfg.timezone.key}",
-                f"PRIS_USER={user_name}",
-                f"PRIS_FULL_ACCESS={'1' if full_access else '0'}",
+                f"PRIS_USER_ID={actor.user_id}",
+                f"PRIS_USER_NAME={actor.name}",
+                f"PRIS_PERMISSIONS={json.dumps(actor.permissions, sort_keys=True)}",
                 f"PRIS_CONVERSATION_ID={conversation_id}",
                 f"PRIS_CHANNEL={channel}",
                 sys.executable,
@@ -171,13 +167,12 @@ def _options(
     for name, spec in cfg.mcp_servers.items():
         if name == "pris":
             raise ValueError("mcp_servers cannot override the built-in 'pris' server")
-        # "restricted" is an optional Pris-only bool (default False) allowing a server on full_access=False turns.
-        allow_restricted = spec["restricted"] if "restricted" in spec else False
-        if not full_access and not allow_restricted:
+        # A server is attached only for somebody who holds the permission its entry names (shell without one).
+        if not permissions.allows(actor.permissions, permissions.mcp_server_permission(spec)):
             continue
         # "subagent" is an optional Pris-only bool (default True) controlling worker access to this server.
         include_in_subagent = spec["subagent"] if "subagent" in spec else True
-        mcp_servers[name] = {k: v for k, v in spec.items() if k not in ("subagent", "restricted")}
+        mcp_servers[name] = {k: v for k, v in spec.items() if k not in ("subagent", "permission")}
         if include_in_subagent:
             subagent_mcp_tools.append(f"mcp__{name}__*")
 
@@ -203,7 +198,7 @@ def _options(
         config=str(CONFIG_PATH),
         workspace=str(WORKSPACE_DIR),
         channel=channel,
-        user_name=user_name,
+        user_name=actor.name,
         extra_tools=extra_tools,
     ))
     if channel == "voice":
@@ -226,27 +221,22 @@ def _options(
             os.close(fd)
 
     external_mcp_tools = [f"mcp__{name}__*" for name in external_names]
-    if full_access:
-        tools = TOOLS
-        allowed_tools = TOOLS + ["mcp__pris__*"] + external_mcp_tools
-        disallowed_tools: list[str] = []
-        agents: dict[str, AgentDefinition] | None = {
+    tools = permissions.cli_tools(actor.permissions)
+    disallowed_tools = [t for t in permissions.ALL_TOOLS if t not in tools]
+    # The pris server registers only the tools this person may use, so its whole namespace is allowed.
+    allowed_tools = tools + ["mcp__pris__*"] + external_mcp_tools
+    # The worker subagent exists only with the Agent tool, which comes with the shell permission.
+    agents: dict[str, AgentDefinition] | None = None
+    if "Agent" in tools:
+        agents = {
             "worker": AgentDefinition(
                 description=load_prompt("worker-description"),
                 prompt=sys_prompt + "\n\n" + load_prompt("worker"),
-                tools=SUBAGENT_TOOLS + subagent_mcp_tools,
+                tools=[t for t in tools if t != "Agent"] + subagent_mcp_tools,
                 model=profile.subagent.model,
                 effort=profile.subagent.effort,
             )
         }
-    else:
-        tools = RESTRICTED_TOOLS
-        restricted_mcp = ["mcp__pris__session_search"]
-        if channel in INTERACTIVE_CHANNELS:
-            restricted_mcp.append("mcp__pris__ask_user")
-        allowed_tools = RESTRICTED_TOOLS + restricted_mcp + external_mcp_tools
-        disallowed_tools = [t for t in TOOLS if t not in RESTRICTED_TOOLS]
-        agents = None
 
     if resume_at is not None:
         # Rewind after /undo: fork the CLI transcript at the last message of the kept turn.
@@ -501,8 +491,7 @@ class Turn:
         conversation_id: str,
         session_id: str,
         resume_at: str | None,
-        user_name: str,
-        full_access: bool,
+        actor: Actor,
         channel: str,
         profile: AgentProfile,
         prompt: str,
@@ -513,8 +502,7 @@ class Turn:
         self.conversation_id = conversation_id
         self.session_id = session_id
         self.resume_at = resume_at
-        self.user_name = user_name
-        self.full_access = full_access
+        self.actor = actor
         self.channel = channel
         self.profile = profile
         self.prompt = prompt
@@ -551,8 +539,7 @@ class Turn:
                 self.conversation_id,
                 self.session_id,
                 self.resume_at,
-                self.user_name,
-                self.full_access,
+                self.actor,
                 self.channel,
                 self.profile,
                 self.conversation,

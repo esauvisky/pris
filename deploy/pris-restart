@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 import time
@@ -16,7 +17,6 @@ _KNOWN_SECTIONS = frozenset(
         "llm",
         "agents",
         "session_reset",
-        "users",
         "web",
         "telegram",
         "voice",
@@ -83,11 +83,6 @@ def _collect_secrets(raw_cfg: dict | None, root_dir: Path) -> tuple[str, ...]:
         web = raw_cfg.get("web")
         if isinstance(web, dict) and isinstance(web.get("session_secret"), str):
             candidates.append(web["session_secret"])
-        users = raw_cfg.get("users")
-        if isinstance(users, dict):
-            for u in users.values():
-                if isinstance(u, dict) and isinstance(u.get("password_hash"), str):
-                    candidates.append(u["password_hash"])
         tg = raw_cfg.get("telegram")
         if isinstance(tg, dict) and isinstance(tg.get("bot_token"), str):
             candidates.append(tg["bot_token"])
@@ -127,7 +122,29 @@ def _scrub_secrets(text: str, secret_values: tuple[str, ...]) -> str:
     return text
 
 
-def _read_root_config(root_dir: Path) -> tuple[list[str], str | None, str | None, tuple[str, ...]]:
+_ADMIN_IDS_SQL = (
+    "SELECT telegram_id FROM users WHERE kind = 'account' AND telegram_id IS NOT NULL "
+    "AND json_extract(permissions, '$.admin_panel') = 1 AND json_extract(permissions, '$.manage_users') = 1 "
+    "ORDER BY name_key"
+)
+
+
+def _admin_chat_ids(root_dir: Path) -> list[str]:
+    """Telegram ids of the admins, read from <root>/data/pris.db without writing to it (recovery must still
+    proceed when the database cannot be read)."""
+    db_path = root_dir / "data" / "pris.db"
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            return [row[0] for row in conn.execute(_ADMIN_IDS_SQL)]
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        print(f"pris-restart: warning: could not read admins from {db_path}: {e}", file=sys.stderr)
+        return []
+
+
+def _read_root_config(root_dir: Path) -> tuple[list[str], str | None, tuple[str, ...]]:
     """Reads <root>/config.json if readable (recovery must still proceed even if config is broken)."""
     raw_cfg: dict | None = None
     cfg_path = root_dir / "config.json"
@@ -140,7 +157,6 @@ def _read_root_config(root_dir: Path) -> tuple[list[str], str | None, str | None
 
     health_urls: list[str] = []
     bot_token: str | None = None
-    admin_chat_id: str | None = None
 
     if raw_cfg is not None:
         for section in ("web", "voice"):
@@ -160,18 +176,8 @@ def _read_root_config(root_dir: Path) -> tuple[list[str], str | None, str | None
         tg = raw_cfg.get("telegram")
         if isinstance(tg, dict) and isinstance(tg.get("bot_token"), str) and tg["bot_token"]:
             bot_token = tg["bot_token"]
-        users = raw_cfg.get("users")
-        if isinstance(users, dict):
-            for entry in users.values():
-                if (
-                    isinstance(entry, dict)
-                    and entry.get("role") == "admin"
-                    and entry.get("telegram_id") is not None
-                ):
-                    admin_chat_id = str(entry["telegram_id"])
-                    break
 
-    return health_urls, bot_token, admin_chat_id, _collect_secrets(raw_cfg, root_dir)
+    return health_urls, bot_token, _collect_secrets(raw_cfg, root_dir)
 
 
 def _systemctl_restart(unit: str) -> tuple[bool, str]:
@@ -290,7 +296,7 @@ def main() -> int:
 
     src_dir = Path(args.src)
     root_dir = Path(args.root)
-    health_urls, bot_token, admin_chat_id, secret_values = _read_root_config(root_dir)
+    health_urls, bot_token, secret_values = _read_root_config(root_dir)
 
     ok, detail = _systemctl_restart(args.unit)
     if ok:
@@ -368,8 +374,10 @@ def main() -> int:
         report = header[:4000]
 
     print(report, file=sys.stderr)
-    if bot_token is not None and admin_chat_id is not None:
-        _send_telegram_alert(args.telegram_api_base, bot_token, admin_chat_id, report, secret_values)
+    # No token: Telegram is not configured, the report on stderr is all there is.
+    if bot_token is not None:
+        for chat_id in _admin_chat_ids(root_dir):
+            _send_telegram_alert(args.telegram_api_base, bot_token, chat_id, report, secret_values)
     return 1
 
 

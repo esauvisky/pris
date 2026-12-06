@@ -10,8 +10,8 @@ from aiogram import Bot
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from pris.channels.telegram.format import send_answer, send_brain_notice
-from pris.core import status
+from pris.channels.telegram.format import send_admin_notices, send_answer
+from pris.core import status, users
 from pris.core.config import Config, load_config
 from pris.core.runtime import Started, collect_turn_output, start_or_steer
 
@@ -40,21 +40,21 @@ def set_bot(bot: Bot | None) -> None:
 
 async def _deliver(cfg: Config, started: Started, announce_to_telegram: bool) -> None:
     out = await collect_turn_output(started)
-    # Telegram is optional by design: notices and replies go to the admin DM only when it is configured.
+    # Telegram is optional by design: notices and replies go to the admins' DMs only when it is configured.
     if cfg.telegram is None:
         return
     if _bot is None:
         raise RuntimeError("webhook channel has no Telegram bot")
-    admin_id = cfg.admin_telegram_id()
-    for ev in out.brain:
-        await send_brain_notice(_bot, admin_id, None, ev)
+    if out.brain:
+        await send_admin_notices(_bot, out.brain, [])
     if not announce_to_telegram:
         return
     # A turn ended by a stop or by shutdown has no answer to send.
     if out.error is None and out.interrupted:
         log.warning("Webhook turn interrupted: nothing to deliver")
         return
-    await send_answer(_bot, admin_id, None, out.text if out.error is None else f"Error: {out.error}")
+    for chat_id in users.admin_telegram_ids():
+        await send_answer(_bot, chat_id, None, out.text if out.error is None else f"Error: {out.error}")
 
 
 def _log_failure(task: asyncio.Task) -> None:
@@ -88,13 +88,16 @@ async def webhook_post(name: str, request: Request, authorization: str | None = 
     except ValueError:
         raise HTTPException(400, "body must be valid JSON")
     prompt = hook.prompt_template.replace("{{body}}", json.dumps(parsed, ensure_ascii=False))
+    # The hook names an account or a built-in; it is looked up now, so a rename or a delete shows here.
+    user = users.user_by_name(hook.user)
+    if user is None:
+        raise RuntimeError(f"webhook hook {name!r} names unknown user {hook.user!r}")
     conv_id = str(uuid.uuid4())
     started = await start_or_steer(
         cfg,
         conv_id,
         source="webhook",
-        user_name=hook.user,
-        full_access=hook.full_access,
+        actor=users.actor_for_user(user),
         prompt=prompt,
         images=[],
         user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},

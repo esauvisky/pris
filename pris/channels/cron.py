@@ -10,8 +10,8 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot
 from aiogram.types import FSInputFile
 
-from pris.channels.telegram.format import clip, one_line, send_answer, send_brain_notice
-from pris.core import brain, db, status
+from pris.channels.telegram.format import clip, one_line, send_admin_notices, send_answer
+from pris.core import brain, db, status, users
 from pris.core.config import (
     BRAIN_DIR,
     MEMORY_DIR,
@@ -70,9 +70,9 @@ _reflect_task: asyncio.Task[ReflectionResult] | None = None
 async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
     cfg = load_config()
     try:
-        chat_id, topic_id = cfg.resolve_telegram_target(job["deliver_chat_id"])
+        chat_id, topic_id = users.resolve_telegram_target(cfg, job["deliver_chat_id"])
     except ValueError:
-        # The target left users after the job was created: the job does not run and the home channel is told.
+        # The target stopped being an account with a Telegram id after the job was created: the job does not run and the home channel is told.
         log.error(
             "Cron job %s (%s) skipped: delivery target %s not allowed",
             job["id"],
@@ -80,7 +80,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             job["deliver_chat_id"],
         )
         db.mark_cron_ran(job, "error: delivery target not allowed")
-        home_chat, home_topic = cfg.resolve_telegram_target(cfg.telegram.home_channel)
+        home_chat, home_topic = users.resolve_telegram_target(cfg, cfg.telegram.home_channel)
         await bot.send_message(
             chat_id=home_chat,
             message_thread_id=home_topic,
@@ -98,9 +98,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             cfg,
             str(uuid.uuid4()),
             source="cron",
-            user_name="cron",
-            # Cron jobs run with full access.
-            full_access=True,
+            # A job is not a person: it runs with every permission.
+            actor=users.system_actor("cron"),
             prompt=load_prompt("cron", name=job["name"], prompt=job["prompt"], silence_token=SILENCE_TOKEN),
             images=[],
             user_event={
@@ -118,9 +117,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
         )
         out = await collect_turn_output(started)
     if out.brain:
-        admin_id = cfg.admin_telegram_id()
-        for ev in out.brain:
-            await send_brain_notice(bot, admin_id, None, ev)
+        await send_admin_notices(bot, out.brain, [])
     if out.error is not None:
         log.error("Cron job %s failed: %s", job["id"], out.error)
         db.mark_cron_ran(job, f"error: {out.error[:200]}")
@@ -352,8 +349,7 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             cfg,
             conversation_id,
             source="reflect",
-            user_name="reflect",
-            full_access=True,
+            actor=users.system_actor("reflect"),
             prompt=prompt,
             images=[],
             user_event={
@@ -376,21 +372,14 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
                 reverted_items.extend(part.strip() for part in tail.split(",") if part.strip())
         reverted = tuple(reverted_items)
 
-        # Telegram is optional by design: reflection notices go to the admin DM when Telegram is configured.
+        # Telegram is optional by design: reflection reports go to the admins' DMs when Telegram is configured.
         if bot is not None and cfg.telegram is not None and (out.error is not None or reverted or out.brain):
-            admin_id = cfg.admin_telegram_id()
+            reports: list[str] = []
             if out.error is not None:
-                await bot.send_message(
-                    chat_id=admin_id,
-                    text=f"reflection {label} failed: {out.error}"[:4000],
-                )
+                reports.append(f"reflection {label} failed: {out.error}")
             if reverted:
-                await bot.send_message(
-                    chat_id=admin_id,
-                    text=f"reflection {label}: reverted disallowed brain changes: {', '.join(reverted)}"[:4000],
-                )
-            for ev in out.brain:
-                await send_brain_notice(bot, admin_id, None, ev)
+                reports.append(f"reflection {label}: reverted disallowed brain changes: {', '.join(reverted)}")
+            await send_admin_notices(bot, out.brain, reports)
 
         return ReflectionResult(
             day=label,

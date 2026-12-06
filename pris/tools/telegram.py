@@ -5,13 +5,14 @@ import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from pris.core import users
 from pris.core.config import Config, load_config, load_prompt
 
 
 def register(mcp: MCPServer, cfg: Config) -> None:
     if cfg.telegram is None:
         raise RuntimeError("telegram is not configured")
-    names = ", ".join(u.name for u in cfg.users.values() if u.telegram_id is not None)
+    names = ", ".join(u.name for u in users.list_users() if u.telegram_id is not None)
 
     @mcp.tool(description=load_prompt("tool-send_telegram", names=names))
     async def send_telegram(target: str, text: str = "", file_path: str | None = None) -> str:
@@ -19,7 +20,7 @@ def register(mcp: MCPServer, cfg: Config) -> None:
         if current.telegram is None:
             raise RuntimeError("telegram is not configured")
         try:
-            chat_id, topic_id = current.resolve_telegram_target(target)
+            chat_id, topic_id = users.resolve_telegram_target(current, target)
         except ValueError as e:
             raise ToolError(f"invalid target: {e}") from e
         payload: dict[str, int | str] = {"chat_id": chat_id}

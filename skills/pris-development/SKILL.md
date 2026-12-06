@@ -46,13 +46,13 @@ Python package `pris/`:
 - `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`), late-reply webhook announcer, `voice.follow_up` webhook for replies that end with a question, and request merging (`voice.merge_seconds`, `voice.confirm_seconds`).
 - `pris/channels/webhook.py`: inbound `POST /hook/<name>` channel on its own optional port (`webhook` config section, Bearer token per hook, source `webhook`, `chat` agent profile).
 - `pris/channels/cron.py`: cron job scheduler loop, transcript formatter, `run_reflection`, `start_reflection_now`, `reflection_loop`.
-- `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_FULL_ACCESS` and `PRIS_CHANNEL`.
+- `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_PERMISSIONS` and `PRIS_CHANNEL`.
 - `pris/tools/interaction.py`: `ask_user` tool (`mcp__pris__ask_user`, interactive channels `web` and `telegram` only).
-- `pris/tools/sessions.py`: `session_search` tool (scoped to caller on restricted turns).
+- `pris/tools/sessions.py`: `session_search` tool (every conversation with `search_all`, the caller's own with `search_own`).
 - `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools.
 - `pris/tools/telegram.py`: `send_telegram` tool.
 - `pris/tools/speech.py`: `speak_tts` tool.
-- `pris/tools/system.py`: `restart_when_idle` tool (full-access turns only).
+- `pris/tools/system.py`: `restart_when_idle` tool (needs the `restart` permission).
 
 ## Rules and Verification Checks
 

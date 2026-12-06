@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from pris.core import permissions
+
 PRIS_ROOT = Path(os.environ["PRIS_ROOT"])
 CONFIG_PATH = PRIS_ROOT / "config.json"
 ENV_PATH = PRIS_ROOT / ".env"
@@ -41,7 +43,6 @@ CHANNEL_AGENT: dict[str, str] = {
     "reflect": "reflect",
 }
 INTERACTIVE_CHANNELS: frozenset[str] = frozenset({"web", "telegram"})
-USER_ROLES: tuple[str, ...] = ("admin", "user")
 SECRET_MASK: str = "••••••••"
 # Spoken at the start of every voice request before the turn runs (the voice client speaks the first sentence early).
 DEFAULT_VOICE_OPENERS: tuple[str, ...] = (
@@ -79,15 +80,6 @@ class AgentProfile:
 class SessionResetConfig:
     at_hour: int
     idle_minutes: int
-
-
-@dataclass(frozen=True)
-class User:
-    name: str
-    role: str                  # one of USER_ROLES ("admin", "user")
-    telegram_id: str | None    # positive integer string, or None when user has no Telegram account
-    password_hash: str | None  # "scrypt$..." hash; allowed only when role == "admin"
-    full_access: bool          # True = full agent; False = restricted tool set + own session_search
 
 
 @dataclass(frozen=True)
@@ -136,8 +128,7 @@ class BrowserConfig:
 class WebhookHookConfig:
     name: str
     token: str
-    user: str
-    full_access: bool
+    user: str  # name of an account or a built-in; looked up when the hook fires
     prompt_template: str  # {{body}} is replaced with the request body text
     announce_to_telegram: bool
 
@@ -171,7 +162,6 @@ _KNOWN_SECTIONS = frozenset(
         "llm",
         "agents",
         "session_reset",
-        "users",
         "web",
         "telegram",
         "voice",
@@ -242,7 +232,6 @@ class Config:
     llm: LLMConfig
     agents: dict[str, AgentProfile]
     session_reset: SessionResetConfig
-    users: dict[str, User]
     web: WebConfig | None
     telegram: TelegramConfig | None
     voice: VoiceConfig | None
@@ -252,48 +241,6 @@ class Config:
     reflection: ReflectionConfig | None
     speech: SpeechConfig | None
     mcp_servers: dict[str, dict]
-
-    def user_by_name(self, name: str) -> User | None:
-        """Exact lookup by user name."""
-        return self.users.get(name)
-
-    def user_by_telegram_id(self, telegram_id: str | int) -> User | None:
-        """Lookup by Telegram numeric user id (int or str)."""
-        tid = str(telegram_id)
-        for user in self.users.values():
-            if user.telegram_id == tid:
-                return user
-        return None
-
-    def resolve_telegram_target(self, target: str) -> tuple[int, int | None]:
-        """(chat_id, topic_id) for '<chat_id>', '<chat_id>:<topic_id>', or a user's name.
-        Only users with a telegram_id and the chat of telegram.home_channel can be targeted."""
-        if self.telegram is None:
-            raise RuntimeError("telegram is not configured")
-        target = target.strip()
-        numeric = re.fullmatch(r"(-?\d+)(?::(\d+))?", target)
-        if numeric is None:
-            matches = [
-                u for u in self.users.values() if u.telegram_id is not None and u.name.casefold() == target.casefold()
-            ]
-            if len(matches) != 1:
-                raise ValueError(f"Telegram target {target!r} matches {len(matches)} users with a telegram_id")
-            return int(matches[0].telegram_id), None
-        chat_id, topic_id = numeric.groups()
-        allowed_chats = {u.telegram_id for u in self.users.values() if u.telegram_id is not None}
-        allowed_chats.add(self.telegram.home_channel.partition(":")[0])
-        if chat_id not in allowed_chats:
-            raise ValueError(f"Telegram chat {chat_id} is neither a configured user nor telegram.home_channel")
-        return int(chat_id), None if topic_id is None else int(topic_id)
-
-    def admin_telegram_id(self) -> int:
-        """Telegram user id of the first admin user with a telegram_id."""
-        if self.telegram is None:
-            raise RuntimeError("telegram is not configured")
-        admins = [u for u in self.users.values() if u.role == "admin" and u.telegram_id is not None]
-        if not admins:
-            raise RuntimeError("no admin user with a telegram_id is configured")
-        return int(admins[0].telegram_id)
 
     def child_env(self) -> dict[str, str]:
         env = load_env_file(ENV_PATH)
@@ -320,9 +267,6 @@ class Config:
         candidates: list[str] = [self.llm.api_key]
         if self.web is not None and self.web.session_secret is not None:
             candidates.append(self.web.session_secret)
-        for user in self.users.values():
-            if user.password_hash is not None:
-                candidates.append(user.password_hash)
         if self.telegram is not None:
             candidates.append(self.telegram.bot_token)
         if self.voice is not None:
@@ -403,52 +347,6 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
     return agents
 
 
-def _parse_users(raw_users) -> dict[str, User]:
-    if not isinstance(raw_users, dict) or not raw_users:
-        raise ValueError("users must be a non-empty object")
-    users: dict[str, User] = {}
-    seen_names: set[str] = set()
-    seen_tg_ids: set[str] = set()
-    for name, raw_u in raw_users.items():
-        if not isinstance(name, str) or not name or name.strip() != name:
-            raise ValueError(f"invalid user name: {name!r}")
-        folded = name.casefold()
-        if folded in seen_names:
-            raise ValueError(f"duplicate user name: {name!r}")
-        seen_names.add(folded)
-        if not isinstance(raw_u, dict):
-            raise ValueError(f"users.{name} must be an object")
-        role = raw_u["role"]
-        if not isinstance(role, str) or role not in USER_ROLES:
-            raise ValueError(f"users.{name}.role must be one of {', '.join(USER_ROLES)}, found {role!r}")
-        full_access = raw_u["full_access"]
-        if not isinstance(full_access, bool):
-            raise ValueError(f"users.{name}.full_access must be a bool, found {full_access!r}")
-        # telegram_id is optional by design: a user may have no Telegram account.
-        telegram_id = raw_u["telegram_id"] if "telegram_id" in raw_u else None
-        if telegram_id is not None:
-            if not isinstance(telegram_id, str) or re.fullmatch(r"[0-9]+", telegram_id) is None:
-                raise ValueError(f"users.{name}.telegram_id must be a numeric string, found {telegram_id!r}")
-            if telegram_id in seen_tg_ids:
-                raise ValueError(f"duplicate users.*.telegram_id: {telegram_id!r}")
-            seen_tg_ids.add(telegram_id)
-        # password_hash is optional by design on admin users (unset until `pris passwd`).
-        password_hash = raw_u["password_hash"] if "password_hash" in raw_u else None
-        if password_hash is not None:
-            if role != "admin":
-                raise ValueError(f"users.{name}.password_hash is only allowed on admin users")
-            if not isinstance(password_hash, str) or not password_hash.startswith("scrypt$"):
-                raise ValueError(f"users.{name}.password_hash must be a non-empty string starting with 'scrypt$'")
-        users[name] = User(
-            name=name,
-            role=role,
-            telegram_id=telegram_id,
-            password_hash=password_hash,
-            full_access=full_access,
-        )
-    return users
-
-
 def _parse_web(raw_web: dict) -> WebConfig:
     # session_secret is optional by design (None until `pris init` or `pris passwd` generates it).
     session_secret = raw_web["session_secret"] if "session_secret" in raw_web else None
@@ -527,7 +425,7 @@ def _parse_voice(raw_voice: dict) -> VoiceConfig:
     )
 
 
-def _parse_webhook(raw_wh: dict, users: dict[str, User], telegram: TelegramConfig | None) -> WebhookConfig:
+def _parse_webhook(raw_wh: dict, telegram: TelegramConfig | None) -> WebhookConfig:
     if not isinstance(raw_wh["hooks"], dict) or not raw_wh["hooks"]:
         raise ValueError("webhook.hooks must be a non-empty object")
     hooks: dict[str, WebhookHookConfig] = {}
@@ -537,11 +435,12 @@ def _parse_webhook(raw_wh: dict, users: dict[str, User], telegram: TelegramConfi
             raise ValueError(f"{path}: hook name must match [A-Za-z0-9_-]+")
         if not isinstance(raw_hook["token"], str) or not raw_hook["token"]:
             raise ValueError(f"{path}.token must be a non-empty string")
-        if raw_hook["user"] not in users:
-            raise ValueError(f"{path}.user {raw_hook['user']!r} is not in users")
-        for flag in ("full_access", "announce_to_telegram"):
-            if not isinstance(raw_hook[flag], bool):
-                raise ValueError(f"{path}.{flag} must be a bool")
+        if not isinstance(raw_hook["user"], str) or not raw_hook["user"]:
+            raise ValueError(f"{path}.user must be a non-empty string")
+        if "full_access" in raw_hook:
+            raise ValueError(f"{path}.full_access is gone: the hook runs with its user's permissions")
+        if not isinstance(raw_hook["announce_to_telegram"], bool):
+            raise ValueError(f"{path}.announce_to_telegram must be a bool")
         if not isinstance(raw_hook["prompt_template"], str) or not raw_hook["prompt_template"]:
             raise ValueError(f"{path}.prompt_template must be a non-empty string")
         if raw_hook["announce_to_telegram"] and telegram is None:
@@ -550,7 +449,6 @@ def _parse_webhook(raw_wh: dict, users: dict[str, User], telegram: TelegramConfi
             name=name,
             token=raw_hook["token"],
             user=raw_hook["user"],
-            full_access=raw_hook["full_access"],
             prompt_template=raw_hook["prompt_template"],
             announce_to_telegram=raw_hook["announce_to_telegram"],
         )
@@ -626,7 +524,8 @@ def _parse_config(raw: dict) -> Config:
         if idle_minutes < 1:
             raise ValueError(f"session_reset.idle_minutes must be >= 1, found {idle_minutes}")
         session_reset = SessionResetConfig(at_hour=at_hour, idle_minutes=idle_minutes)
-    users = _parse_users(raw["users"])
+    if "users" in raw:
+        raise ValueError("config.json 'users' is gone: accounts live in the database (python -m pris useradd)")
     # Channel and integration sections are optional by design: omitting one disables that channel/tool.
     raw_web = raw["web"] if "web" in raw else None
     raw_tg = raw["telegram"] if "telegram" in raw else None
@@ -640,8 +539,6 @@ def _parse_config(raw: dict) -> Config:
     raw_mcp = raw["mcp_servers"] if "mcp_servers" in raw else None
 
     web = None if raw_web is None else _parse_web(raw_web)
-    if web is not None and web.username not in users:
-        raise ValueError(f"web.username {web.username!r} is not in users")
 
     mcp_servers: dict[str, dict] = {}
     if raw_mcp is not None:
@@ -654,8 +551,18 @@ def _parse_config(raw: dict) -> Config:
                 raise ValueError(f"mcp_servers.{name} must be an object")
             if "subagent" in spec and not isinstance(spec["subagent"], bool):
                 raise ValueError(f"mcp_servers.{name}.subagent must be a bool, found {spec['subagent']!r}")
-            if "restricted" in spec and not isinstance(spec["restricted"], bool):
-                raise ValueError(f"mcp_servers.{name}.restricted must be a bool, found {spec['restricted']!r}")
+            if "restricted" in spec:
+                raise ValueError(f'mcp_servers.{name}.restricted is gone: set "permission" instead')
+            # "permission" is an optional Pris-only key: the bool permission somebody needs for this server.
+            # Without it the server needs shell.
+            if "permission" in spec:
+                value = spec["permission"]
+                if (
+                    not isinstance(value, str)
+                    or value not in permissions.BY_KEY
+                    or permissions.BY_KEY[value].type != "bool"
+                ):
+                    raise ValueError(f"mcp_servers.{name}.permission must be a bool permission key, found {value!r}")
             mcp_servers[str(name)] = dict(spec)
 
     telegram = None if raw_tg is None else _parse_telegram(raw_tg)
@@ -665,11 +572,10 @@ def _parse_config(raw: dict) -> Config:
         llm=_parse_llm(raw["llm"]),
         agents=_parse_agents(raw["agents"]),
         session_reset=session_reset,
-        users=users,
         web=web,
         telegram=telegram,
         voice=None if raw_voice is None else _parse_voice(raw_voice),
-        webhook=None if raw_webhook is None else _parse_webhook(raw_webhook, users, telegram),
+        webhook=None if raw_webhook is None else _parse_webhook(raw_webhook, telegram),
         browser=None if raw_browser is None else _parse_browser(raw_browser),
         cron_enabled=False if raw_cron is None else bool(raw_cron["enabled"]),
         reflection=None if raw_reflection is None else _parse_reflection(raw_reflection),
@@ -798,22 +704,6 @@ async def fetch_models(cfg: Config) -> list[str]:
     return [m["id"] for m in r.json()["data"]]
 
 
-def resolve_cron_deliver_target(cfg: Config, deliver_chat_id: str | None) -> str:
-    """Resolves a cron job delivery target (None -> cfg.telegram.home_channel when Telegram is
-    configured; else cfg.resolve_telegram_target -> '<chat_id>' or '<chat_id>:<topic_id>').
-    When cfg.telegram is None: requires non-None deliver_chat_id and returns it directly.
-    Shared by pris.tools.cron and /api/admin/cron."""
-    # telegram is optional by design: validate and default against it when configured, else store target directly.
-    if cfg.telegram is not None:
-        if deliver_chat_id is None:
-            return cfg.telegram.home_channel
-        chat_id, topic_id = cfg.resolve_telegram_target(deliver_chat_id)
-        return str(chat_id) if topic_id is None else f"{chat_id}:{topic_id}"
-    if deliver_chat_id is None:
-        raise ValueError("deliver_chat_id is required when telegram is not configured")
-    return deliver_chat_id
-
-
 def update_agents(agents: dict[str, dict]) -> Config:
     """Replaces config.json['agents'], validates via save_config(), and returns the new Config."""
     if not isinstance(agents, dict):
@@ -825,7 +715,7 @@ def update_agents(agents: dict[str, dict]) -> Config:
 
 
 def masked_config_view(cfg: Config) -> dict:
-    """Returns a JSON-serializable view of known config sections (excluding users and agents) with
+    """Returns a JSON-serializable view of known config sections (excluding agents) with
     every secret masked as SECRET_MASK and web.session_secret omitted (replaced by bool
     'has_session_secret'). Unknown top-level sidecar sections are never included."""
     web_view = (
@@ -886,7 +776,6 @@ def masked_config_view(cfg: Config) -> dict:
                 name: {
                     "token": SECRET_MASK,
                     "user": hook.user,
-                    "full_access": hook.full_access,
                     "prompt_template": hook.prompt_template,
                     "announce_to_telegram": hook.announce_to_telegram,
                 }
@@ -1177,7 +1066,7 @@ def update_config_sections(patch: dict) -> Config:
                 path = f"webhook.hooks.{name}"
                 if not isinstance(hook, dict):
                     raise ValueError(f"{path} must be an object")
-                for field in ("token", "user", "full_access", "prompt_template", "announce_to_telegram"):
+                for field in ("token", "user", "prompt_template", "announce_to_telegram"):
                     if field not in hook:
                         raise ValueError(f"{path}.{field} is required")
                 token = hook["token"]
@@ -1188,7 +1077,6 @@ def update_config_sections(patch: dict) -> Config:
                 new_hooks[name] = {
                     "token": token,
                     "user": hook["user"],
-                    "full_access": hook["full_access"],
                     "prompt_template": hook["prompt_template"],
                     "announce_to_telegram": hook["announce_to_telegram"],
                 }

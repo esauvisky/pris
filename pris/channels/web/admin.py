@@ -25,7 +25,6 @@ from pris.core.config import (
     list_env_masked,
     load_config,
     masked_config_view,
-    resolve_cron_deliver_target,
     set_env_var,
     update_agents,
     update_config_sections,
@@ -568,14 +567,19 @@ def install_admin_routes(app: FastAPI) -> None:
         facets = db.list_conversation_facets()
         if query:
             rows = db.search_conversations(query, source=source_filter, user_id=user_filter, limit=limit)
-            conversations = [{**row, "running": runtime.is_running(row["id"])} for row in rows]
         else:
-            rows = db.list_conversations(limit=limit, source=source_filter, user_id=user_filter, offset=offset)
-            conversations = [{**row, "running": runtime.is_running(row["id"]), "snippet": None} for row in rows]
+            rows = [
+                row | {"snippet": None}
+                for row in db.list_conversations(limit=limit, source=source_filter, user_id=user_filter, offset=offset)
+            ]
         return {
             "sources": facets["sources"],
-            "users": facets["users"],
-            "conversations": conversations,
+            # A stored user id is a users.id, a system id, or an id nobody has any more: display_name covers all.
+            "users": [{"id": user_id, "name": users.display_name(user_id)} for user_id in facets["users"]],
+            "conversations": [
+                {**row, "user_name": users.display_name(row["user_id"]), "running": runtime.is_running(row["id"])}
+                for row in rows
+            ],
         }
 
     @app.get("/api/admin/history/{conversation_id}")
@@ -585,7 +589,7 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, "conversation not found")
         # json.dumps escapes lone surrogates (tool output can carry one); FastAPI's UTF-8 serializer raises on them.
         body = {
-            "conversation": conv,
+            "conversation": conv | {"user_name": users.display_name(conv["user_id"])},
             "events": db.conversation_events(conversation_id),
             "running": runtime.is_running(conversation_id),
         }
@@ -612,7 +616,7 @@ def install_admin_routes(app: FastAPI) -> None:
         try:
             # Blank form fields mean unset (use default target / unused schedule field).
             raw_target = body.deliver_chat_id if body.deliver_chat_id else None
-            target = resolve_cron_deliver_target(load_config(), raw_target)
+            target = users.resolve_cron_deliver_target(load_config(), raw_target)
             job = db.add_cron_job(
                 name=body.name.strip(),
                 kind=body.kind,
@@ -640,7 +644,7 @@ def install_admin_routes(app: FastAPI) -> None:
             if body.deliver_chat_id is not None:
                 # Empty string resets to default target (home_channel); None leaves existing target unchanged.
                 raw_target = body.deliver_chat_id if body.deliver_chat_id else None
-                target = resolve_cron_deliver_target(load_config(), raw_target)
+                target = users.resolve_cron_deliver_target(load_config(), raw_target)
             job = db.update_cron_job(
                 job_id,
                 name=name,

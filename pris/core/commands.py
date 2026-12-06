@@ -5,10 +5,11 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from pris.core import brain, db, restart
+from pris.core import brain, db, permissions, restart
 from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config, fetch_models
 from pris.core.runtime import RUNS, is_running, stop_turn
 from pris.core.speculation import READ_ONLY_TOOLS
+from pris.core.users import Actor
 
 # Matches "/cmd", "/cmd@bot", "/cmd args" without matching filesystem paths like "/root/pris/config.json".
 COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]+)(?:@\S+)?(?:\s+(.*))?$", re.DOTALL)
@@ -148,7 +149,7 @@ async def execute_command(
     *,
     chat_key: str,
     active_conversation_id: str | None,
-    user_name: str,
+    actor: Actor,
 ) -> CommandResult:
     """Executes a slash command shared across integrations (Telegram, Web UI, etc.)."""
     # Slash commands exist only on web and Telegram, and both run the chat agent.
@@ -291,13 +292,12 @@ async def execute_command(
         return CommandResult(reply=reply)
 
     if cmd == "restart":
-        user = cfg.users[user_name]
-        if user.role != "admin":
-            return CommandResult(reply="admin only.", ok=False)
+        if not permissions.allows(actor.permissions, "restart"):
+            return CommandResult(reply="not allowed.", ok=False)
         busy = bool(RUNS)
         try:
             restart.request_restart(
-                requested_by=user_name,
+                requested_by=actor.name,
                 conversation_id=None,
                 continue_prompt=None,
             )

@@ -10,6 +10,8 @@ from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import SendDocument, SendMessage, TelegramMethod
 from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, LinkPreviewOptions, Message
 
+from pris.core import users
+
 log = logging.getLogger("pris.telegram.format")
 
 # Bot API: a message text is "1-4096 characters after entities parsing".
@@ -140,6 +142,17 @@ async def send_brain_notice(bot: Bot, chat_id: int, topic_id: int | None, event:
         parse_mode="HTML",
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     ))
+
+
+async def send_admin_notices(bot: Bot, brain_events: list[dict], notices: list[str]) -> None:
+    """Sends what a turn without a chat of its own has to report (brain commits, then plain notices) to the
+    DM of every admin with a Telegram id. RuntimeError when there is no such admin."""
+    for chat_id in users.admin_telegram_ids():
+        for event in brain_events:
+            await send_brain_notice(bot, chat_id, None, event)
+        for text in notices:
+            for piece in pieces(text, str):
+                await send_api(bot, SendMessage(chat_id=chat_id, text=piece))
 
 
 async def reply_plain(

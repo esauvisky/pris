@@ -9,6 +9,7 @@ from pathlib import Path
 from pris.core import brain, db, restart
 from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
+from pris.core.users import Actor
 
 log = logging.getLogger("pris.runtime")
 
@@ -197,10 +198,10 @@ def list_running_turns() -> list[dict]:
         out.append({
             "conversation_id": conversation_id,
             "source": turn.channel,
-            "user_id": turn.user_name,
+            "user_id": turn.actor.user_id,
+            "user_name": turn.actor.name,
             "model": turn.profile.model,
             "effort": turn.profile.effort,
-            "full_access": turn.full_access,
             "started_at": turn.started_at,
             "interrupting": turn.interrupting or run.stop_requested,
             "active_tasks": [
@@ -265,7 +266,7 @@ def _insert_usage_delta(conversation_id: str, run: Run, usage: dict, cost: float
     db.insert_usage(
         conversation_id,
         run.turn.channel,
-        run.turn.user_name,
+        run.turn.actor.user_id,
         run.turn.profile.model,
         delta("input_tokens"),
         delta("output_tokens"),
@@ -346,7 +347,7 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                                 conversation_id,
                                 {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"},
                             )
-                    committed = brain.commit_turn(BRAIN_DIR, run.turn.channel, run.turn.user_name, title)
+                    committed = brain.commit_turn(BRAIN_DIR, run.turn.channel, run.turn.actor.name, title)
                     if committed is not None:
                         db.append_event(conversation_id, committed.to_event())
                 run.notify()
@@ -423,8 +424,7 @@ async def start_or_steer(
     conversation_id: str,
     *,
     source: str,
-    user_name: str,
-    full_access: bool,
+    actor: Actor,
     prompt: str,
     images: list[dict],
     user_event: dict,
@@ -445,24 +445,23 @@ async def start_or_steer(
         db.create_conversation(
             conversation_id,
             source=source,
-            user_id=user_name,
+            user_id=actor.user_id,
             title=(user_event["text"] if title is None else title)[:120],
             model=profile.model,
         )
     else:
         db.touch_conversation(conversation_id, profile.model)
 
-    # A finished or failing turn keeps its entry while the CLI closes. Never steer across access levels
-    # or between different restricted users: a steered message shares the running CLI process, its tool
-    # set, and its pris MCP server's PRIS_USER. RUNS is read again after each wait, and nothing below
-    # awaits before the new run is registered, so of two compatible messages waiting here the second
-    # steers the turn the first one started.
+    # A finished or failing turn keeps its entry while the CLI closes. Never steer across people: a steered
+    # message shares the running CLI process, its tool set, its system prompt and its pris MCP server's
+    # permissions, so a message of another actor waits for the running turn to end. RUNS is read again after
+    # each wait, and nothing below awaits before the new run is registered, so of two messages of one actor
+    # waiting here the second steers the turn the first one started.
     while (run := RUNS.get(conversation_id)) is not None and (
         run.turn.finished
         or run.turn.failed is not None
         or run.stop_requested
-        or run.turn.full_access != full_access
-        or (not full_access and run.turn.user_name != user_name)
+        or run.turn.actor != actor
     ):
         await asyncio.wait({run.task})
 
@@ -486,8 +485,7 @@ async def start_or_steer(
         conversation_id=conversation_id,
         session_id=conv["session_id"],
         resume_at=conv["resume_at"],
-        user_name=user_name,
-        full_access=full_access,
+        actor=actor,
         channel=source,
         profile=profile,
         prompt=prompt,

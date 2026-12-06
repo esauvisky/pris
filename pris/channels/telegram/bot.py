@@ -35,7 +35,7 @@ from pris.channels.telegram.format import (
     tg_len,
 )
 from pris.channels.telegram.progress import Progress
-from pris.core import db
+from pris.core import db, users
 from pris.core.commands import (
     COMMAND_RE,
     KNOWN_COMMANDS,
@@ -44,7 +44,8 @@ from pris.core.commands import (
     execute_command,
     parse_command,
 )
-from pris.core.config import Config, User, load_config, load_prompt
+from pris.core.config import Config, load_config, load_prompt
+from pris.core.users import Actor, User
 from pris.core.runtime import (
     Started,
     collect_turn_output,
@@ -159,12 +160,12 @@ def _chat_key(msg: Message) -> str:
     return f"{msg.chat.id}:{tid}" if tid else str(msg.chat.id)
 
 
-def _allowed_user(cfg: Config, user: TgUser | None) -> User | None:
-    """The configured user matching this Telegram sender; None for anybody else."""
+def _allowed_user(tg_user: TgUser | None) -> User | None:
+    """The account of this Telegram sender; None for anybody else."""
     # The Bot API leaves the sender out of messages sent on behalf of a channel.
-    if user is None:
+    if tg_user is None:
         return None
-    return cfg.user_by_telegram_id(user.id)
+    return users.user_by_telegram_id(tg_user.id)
 
 
 async def deliver_turn_to_chat(
@@ -277,7 +278,7 @@ async def run_continuation(
     cfg: Config,
     chat_key: str,
     conversation_id: str,
-    user: User,
+    actor: Actor,
     prompt: str,
 ) -> None:
     match = re.fullmatch(r"(-?\d+)(?::(\d+))?", chat_key)
@@ -293,8 +294,7 @@ async def run_continuation(
         cfg,
         conversation_id,
         source="telegram",
-        user_name=user.name,
-        full_access=user.full_access,
+        actor=actor,
         prompt=prompt,
         images=[],
         user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
@@ -348,11 +348,11 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
-    async def _exec_command(cur_cfg: Config, ck: str, cmd: str, args: str, user_name: str) -> CommandResult:
+    async def _exec_command(cur_cfg: Config, ck: str, cmd: str, args: str, actor: Actor) -> CommandResult:
         st = db.get_chat_state(ck)
         conv_id = None if st is None else st["active_conversation_id"]
         return await execute_command(
-            cur_cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id, user_name=user_name
+            cur_cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id, actor=actor
         )
 
     async def _deliver_turn(cur_cfg: Config, msg: Message, tid: int | None, started: Started) -> None:
@@ -364,22 +364,21 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     @dp.errors()
     async def on_error(event: ErrorEvent) -> None:
         log.error("Telegram handler failed", exc_info=event.exception)
-        cur_cfg = load_config()
         if event.update.message is not None:
             msg = event.update.message
-            if _allowed_user(cur_cfg, msg.from_user) is None:
+            if _allowed_user(msg.from_user) is None:
                 return
             await reply_plain(bot, msg, f"error: {type(event.exception).__name__}: {event.exception}")
         elif event.update.callback_query is not None:
             cb = event.update.callback_query
-            if _allowed_user(cur_cfg, cb.from_user) is None:
+            if _allowed_user(cb.from_user) is None:
                 return
             await cb.answer(clip(f"error: {type(event.exception).__name__}: {event.exception}", 200), show_alert=True)
 
     @dp.message(F.text.regexp(COMMAND_RE))
     async def handle_command(msg: Message) -> None:
         cur_cfg = load_config()
-        user = _allowed_user(cur_cfg, msg.from_user)
+        user = _allowed_user(msg.from_user)
         if user is None:
             return
         cmd, args = parse_command(msg.text)
@@ -388,7 +387,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         if cmd in ("new", "undo", "retry"):
             started: Started | None = None
             async with chat_locks.setdefault(ck, asyncio.Lock()):
-                res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
+                res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
                 if res.retry is not None:
                     if res.reply:
                         await reply_plain(bot, msg, res.reply)
@@ -402,8 +401,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         cur_cfg,
                         res.retry.conversation_id,
                         source="telegram",
-                        user_name=user.name,
-                        full_access=user.full_access,
+                        actor=users.actor_for_user(user),
                         prompt=res.retry.prompt,
                         images=res.retry.images,
                         user_event=res.retry.user_event,
@@ -415,15 +413,14 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 await _deliver_turn(cur_cfg, msg, tid, started)
                 return
         else:
-            res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
+            res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         await reply_plain(bot, msg, res.reply, reply_markup=_choices_markup(res.choices))
         if res.brain is not None:
             await send_brain_notice(bot, msg.chat.id, tid, res.brain)
 
     @dp.callback_query(F.data.startswith("ans:"))
     async def handle_question_callback(callback: CallbackQuery) -> None:
-        cur_cfg = load_config()
-        if _allowed_user(cur_cfg, callback.from_user) is None:
+        if _allowed_user(callback.from_user) is None:
             await callback.answer()
             return
         parts = callback.data.split(":")
@@ -457,7 +454,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     @dp.callback_query(F.data.startswith("cmd:"))
     async def handle_callback(callback: CallbackQuery) -> None:
         cur_cfg = load_config()
-        user = _allowed_user(cur_cfg, callback.from_user)
+        user = _allowed_user(callback.from_user)
         if user is None:
             await callback.answer()
             return
@@ -477,9 +474,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         ck = _chat_key(msg)
         if cmd in ("new", "undo", "retry"):
             async with chat_locks.setdefault(ck, asyncio.Lock()):
-                res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
+                res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         else:
-            res = await _exec_command(cur_cfg, ck, cmd, args, user.name)
+            res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         markup = _choices_markup(res.choices)
         if tg_len(res.reply) <= MAX_TG_LEN:
             if res.reply != msg.text or markup != msg.reply_markup:
@@ -507,7 +504,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     @dp.message(F.text | F.caption | F.photo | F.voice | F.audio | F.document)
     async def handle_message(msg: Message) -> None:
         cur_cfg = load_config()
-        user = _allowed_user(cur_cfg, msg.from_user)
+        user = _allowed_user(msg.from_user)
         if user is None:
             return
 
@@ -646,8 +643,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 cur_cfg,
                 conversation_id,
                 source="telegram",
-                user_name=user.name,
-                full_access=user.full_access,
+                actor=users.actor_for_user(user),
                 prompt=prompt,
                 images=images,
                 user_event={"type": "user", "text": text, "images": image_names, "files": event_files, "at": time.time()},

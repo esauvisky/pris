@@ -15,8 +15,8 @@ from aiogram import Bot
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from pris.channels.telegram.format import send_brain_notice
-from pris.core import db, speculation, status
+from pris.channels.telegram.format import send_admin_notices
+from pris.core import db, speculation, status, users
 from pris.core.config import Config, VoiceConfig, load_config
 from pris.core.runtime import (
     Started,
@@ -86,9 +86,7 @@ async def _collect_and_notify(cfg: Config, started: Started) -> TurnOutput:
     if out.brain and cfg.telegram is not None:
         if _bot is None:
             raise RuntimeError("voice channel has no Telegram bot for brain diff notices")
-        admin_id = cfg.admin_telegram_id()
-        for ev in out.brain:
-            await send_brain_notice(_bot, admin_id, None, ev)
+        await send_admin_notices(_bot, out.brain, [])
     return out
 
 
@@ -230,9 +228,8 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             cfg,
             conv_id,
             source="voice",
-            user_name="voice",
-            # Voice is a system channel authenticated by API key and runs with full access.
-            full_access=True,
+            # Voice is a system channel authenticated by API key: it runs with every permission.
+            actor=users.system_actor("voice"),
             prompt=prompt,
             images=[],
             user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},

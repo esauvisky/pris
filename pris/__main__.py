@@ -14,7 +14,7 @@ async def main() -> None:
     import uvicorn
 
     from pris.channels.cron import reflection_loop
-    from pris.core import brain, db, restart, status
+    from pris.core import brain, db, restart, status, users
     from pris.core.config import CHANNEL_AGENT, load_config
     from pris.core.runtime import RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer
 
@@ -218,6 +218,8 @@ async def main() -> None:
             if conv is None:
                 log.error("Post-restart continuation skipped: conversation %s not found", req.conversation_id)
                 return
+            # KeyError for an account deleted before the restart: the handler at the end logs it, nothing runs.
+            actor = users.actor_for_id(conv["user_id"])
             source = req.source
             if source == "web":
                 cur_cfg = load_config()
@@ -238,17 +240,12 @@ async def main() -> None:
                 if cur_cfg.web is None:
                     log.error("Post-restart continuation skipped: web channel is disabled")
                     return
-                user = cur_cfg.user_by_name(conv["user_id"])
-                if user is None:
-                    log.error("Post-restart continuation skipped: user %r not found", conv["user_id"])
-                    return
                 st = db.get_chat_state("web")
                 started = await start_or_steer(
                     cur_cfg,
                     req.conversation_id,
                     source="web",
-                    user_name=user.name,
-                    full_access=user.full_access,
+                    actor=actor,
                     prompt=req.continue_prompt,
                     images=[],
                     user_event={
@@ -283,10 +280,6 @@ async def main() -> None:
                 if req.telegram_chat_key is None:
                     log.error("Post-restart continuation skipped: missing telegram_chat_key for %s", req.conversation_id)
                     return
-                user = cur_cfg.user_by_name(conv["user_id"])
-                if user is None:
-                    log.error("Post-restart continuation skipped: user %r not found", conv["user_id"])
-                    return
                 from pris.channels.telegram.bot import run_continuation
 
                 await run_continuation(
@@ -294,7 +287,7 @@ async def main() -> None:
                     cur_cfg,
                     req.telegram_chat_key,
                     req.conversation_id,
-                    user,
+                    actor,
                     req.continue_prompt,
                 )
                 return
@@ -306,8 +299,7 @@ async def main() -> None:
                 cur_cfg,
                 req.conversation_id,
                 source=source,
-                user_name=conv["user_id"],
-                full_access=True,
+                actor=actor,
                 prompt=req.continue_prompt,
                 images=[],
                 user_event={
@@ -324,18 +316,14 @@ async def main() -> None:
             if out.error is not None:
                 log.error("Post-restart %s continuation failed in %s: %s", source, req.conversation_id, out.error)
             if bot is not None and cur_cfg.telegram is not None and (out.error is not None or out.text.strip() or out.brain):
-                from pris.channels.telegram.format import send_answer, send_brain_notice
+                from pris.channels.telegram.format import send_admin_notices, send_answer
 
-                admin_id = cur_cfg.admin_telegram_id()
-                if out.error is not None:
-                    await bot.send_message(
-                        chat_id=admin_id,
-                        text=f"continuation ({source}) failed: {out.error}"[:4000],
-                    )
-                elif out.text.strip():
-                    await send_answer(bot, admin_id, None, out.text)
-                for ev in out.brain:
-                    await send_brain_notice(bot, admin_id, None, ev)
+                # A turn with no chat of its own (voice, cron, webhook) reports to the admins.
+                if out.error is None and out.text.strip():
+                    for admin_id in users.admin_telegram_ids():
+                        await send_answer(bot, admin_id, None, out.text)
+                reports = [] if out.error is None else [f"continuation ({source}) failed: {out.error}"]
+                await send_admin_notices(bot, out.brain, reports)
         except asyncio.CancelledError:
             raise
         except Exception:

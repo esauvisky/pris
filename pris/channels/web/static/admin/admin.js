@@ -499,7 +499,8 @@ async function renderStatus(seq) {
   // MCP servers table
   const mcpRows = data.mcp_servers.map((srv) => {
     const flags = [];
-    if (srv.restricted) flags.push(badge("restricted", "accent"));
+    // null: the built-in pris server, which everybody gets.
+    if (srv.permission !== null) flags.push(badge(srv.permission, "accent"));
     if (srv.subagent) flags.push(badge("subagent", "muted"));
     return el(
       "tr",
@@ -588,9 +589,8 @@ async function renderStatus(seq) {
         null,
         el("td", null, el("a", { href: `#history/${encodeURIComponent(turn.conversation_id)}`, className: "mono", textContent: turn.conversation_id.slice(0, 12) })),
         el("td", null, badge(turn.source, "muted")),
-        el("td", { textContent: turn.user_id }),
+        el("td", { textContent: turn.user_name }),
         el("td", { className: "mono", textContent: `${turn.model} · ${turn.effort}` }),
-        el("td", null, turn.full_access ? badge("full", "ok") : badge("restricted", "warn")),
         el("td", null, tasksCellContent),
         elapsedCell,
         el("td", { className: "actions" }, stopBtn),
@@ -612,7 +612,6 @@ async function renderStatus(seq) {
             el("th", { textContent: "Channel" }),
             el("th", { textContent: "User" }),
             el("th", { textContent: "Model / Effort" }),
-            el("th", { textContent: "Access" }),
             el("th", { textContent: "Active tasks" }),
             el("th", { textContent: "Elapsed" }),
             el("th", { className: "actions", textContent: "Action" }),
@@ -2527,7 +2526,7 @@ async function renderHistory(seq, selectedId) {
           "div",
           { className: "list-btn-meta" },
           badge(c.source, "muted"),
-          el("span", { textContent: c.user_id }),
+          el("span", { textContent: c.user_name }),
           el("span", { textContent: "·" }),
           timeEl(c.last_activity_at),
         ),
@@ -2564,7 +2563,11 @@ async function renderHistory(seq, selectedId) {
     if (seq !== renderSeq) return;
     if (!facetsLoaded) {
       syncSelectOptions(sourceSelect, "All channels", data.sources, sourceFilter);
-      syncSelectOptions(userSelect, "All users", data.users, userFilter);
+      userSelect.replaceChildren(
+        el("option", { value: "", textContent: "All users" }),
+        ...data.users.map((u) => el("option", { value: u.id, textContent: u.name })),
+      );
+      userSelect.value = userFilter;
       facetsLoaded = true;
     }
     conversations = append ? conversations.concat(data.conversations) : data.conversations;
@@ -2609,7 +2612,7 @@ async function renderHistory(seq, selectedId) {
                 "div",
                 { className: "badge-row", style: "margin-top:6px" },
                 badge(c.source, "accent"),
-                badge(c.user_id, "muted"),
+                badge(c.user_name, "muted"),
                 badge(c.model, "muted"),
                 data.running ? badge("running", "warn") : null,
                 el("span", { className: "muted mono", style: "font-size:.76rem", textContent: fmtTime(c.created_at) }),
@@ -3277,7 +3280,12 @@ async function renderSkills(seq) {
 // ============================================================
 
 async function renderConfig(seq) {
-  let [cfg, envData, usersData] = await Promise.all([api("/api/admin/config"), api("/api/admin/env"), api("/api/admin/user-names")]);
+  let [cfg, envData, usersData, catalog] = await Promise.all([
+    api("/api/admin/config"),
+    api("/api/admin/env"),
+    api("/api/admin/user-names"),
+    api("/api/admin/permissions"),
+  ]);
   if (seq !== renderSeq) return;
 
   // --- General card (timezone, session_reset, llm) ---
@@ -3627,7 +3635,6 @@ async function renderConfig(seq) {
       null,
       usersData.users.map((u) => el("option", { value: u.name, textContent: u.name, selected: u.name === hook.user })),
     );
-    const fullAccess = el("input", { type: "checkbox", checked: hook.full_access });
     const tpl = el("textarea", { className: "mono", value: hook.prompt_template });
     const toTg = el("input", { type: "checkbox", checked: hook.announce_to_telegram });
     const block = el(
@@ -3636,7 +3643,6 @@ async function renderConfig(seq) {
       el("div", { className: "field" }, el("label", { textContent: "Name" }), nameInput, pathHint),
       el("div", { className: "field" }, el("label", { textContent: "Bearer token" }), token),
       el("div", { className: "field" }, el("label", { textContent: "User" }), userSel),
-      el("div", { className: "field" }, el("label", { className: "check-field" }, fullAccess, el("span", { textContent: "Full access" }))),
       el("div", { className: "field full" }, el("label", { textContent: "Prompt template ({{body}} = JSON request body)" }), tpl),
       el("div", { className: "field" }, el("label", { className: "check-field" }, toTg, el("span", { textContent: "Announce reply to Telegram admin" }))),
       el("div", { className: "field" }, el("button", {
@@ -3649,7 +3655,7 @@ async function renderConfig(seq) {
         },
       })),
     );
-    const row = { block, nameInput, token, userSel, fullAccess, tpl, toTg };
+    const row = { block, nameInput, token, userSel, tpl, toTg };
     hookRows.push(row);
     whHooksHost.append(block);
   }
@@ -3658,7 +3664,7 @@ async function renderConfig(seq) {
     type: "button",
     className: "btn btn-ghost btn-sm",
     textContent: "Add hook",
-    onClick: () => addHook("", { token: "", user: usersData.users[0].name, full_access: false, prompt_template: "{{body}}", announce_to_telegram: false }),
+    onClick: () => addHook("", { token: "", user: usersData.users[0].name, prompt_template: "{{body}}", announce_to_telegram: false }),
   });
   const whFields = el(
     "div",
@@ -3702,7 +3708,6 @@ async function renderConfig(seq) {
               hooks[r.nameInput.value.trim()] = {
                 token: r.token.value,
                 user: r.userSel.value,
-                full_access: r.fullAccess.checked,
                 prompt_template: r.tpl.value,
                 announce_to_telegram: r.toTg.checked,
               };
@@ -3864,7 +3869,13 @@ async function renderConfig(seq) {
       addLabel: "Add header",
     });
 
-    const restrictedCheck = el("input", { type: "checkbox", checked: Boolean(spec.restricted) });
+    // The permission somebody needs for this server. Without the key a server needs shell.
+    const permissionSelect = el(
+      "select",
+      null,
+      catalog.permissions.filter((p) => p.type === "bool").map((p) => el("option", { value: p.key, textContent: `${p.label} (${p.key})` })),
+    );
+    permissionSelect.value = "permission" in spec ? spec.permission : "shell";
     // subagent defaults to true when omitted (matching pris/core/agent.py and pris/core/status.py).
     const subagentCheck = el("input", { type: "checkbox", checked: spec.subagent !== false });
 
@@ -3903,7 +3914,7 @@ async function renderConfig(seq) {
             if (srvName === "" || srvName === "pris") throw new Error("Invalid MCP server name.");
             const nextSpec = {};
             if (isEdit) {
-              const managed = new Set(["command", "args", "env", "type", "url", "headers", "restricted", "subagent"]);
+              const managed = new Set(["command", "args", "env", "type", "url", "headers", "permission", "subagent"]);
               for (const [k, v] of Object.entries(spec)) {
                 if (!managed.has(k)) nextSpec[k] = v;
               }
@@ -3924,7 +3935,7 @@ async function renderConfig(seq) {
               const hdrMap = headersEditor.readMap();
               if (Object.keys(hdrMap).length > 0) nextSpec.headers = hdrMap;
             }
-            nextSpec.restricted = restrictedCheck.checked;
+            nextSpec.permission = permissionSelect.value;
             nextSpec.subagent = subagentCheck.checked;
 
             const map = rawMcpMap();
@@ -3944,7 +3955,7 @@ async function renderConfig(seq) {
         el("div", { className: "field" }, el("label", { textContent: "Transport" }), transportSelect),
         stdioBox,
         remoteBox,
-        el("div", { className: "field" }, el("label", { className: "check-field" }, restrictedCheck, el("span", { textContent: "Available to restricted users" }))),
+        el("div", { className: "field" }, el("label", { textContent: "Needed permission" }), permissionSelect),
         el("div", { className: "field" }, el("label", { className: "check-field" }, subagentCheck, el("span", { textContent: "Available to subagent" }))),
       ),
       el(
@@ -3969,7 +3980,7 @@ async function renderConfig(seq) {
       const transport = "command" in spec ? "stdio" : ("type" in spec ? spec.type : "unknown");
       const endpoint = "command" in spec ? spec.command : ("url" in spec ? spec.url : "—");
       const flags = [];
-      if (spec.restricted) flags.push(badge("restricted", "accent"));
+      flags.push(badge("permission" in spec ? spec.permission : "shell", "accent"));
       if (spec.subagent !== false) flags.push(badge("subagent", "muted"));
 
       const delBtn = el("button", {

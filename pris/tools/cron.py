@@ -3,8 +3,8 @@ import json
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from pris.core import db
-from pris.core.config import Config, load_config, load_prompt, resolve_cron_deliver_target
+from pris.core import db, users
+from pris.core.config import Config, load_config, load_prompt
 
 
 def register(mcp: MCPServer, cfg: Config) -> None:
@@ -24,7 +24,7 @@ def register(mcp: MCPServer, cfg: Config) -> None:
     ) -> str:
         current = load_config()
         try:
-            target = resolve_cron_deliver_target(current, deliver_chat_id)
+            target = users.resolve_cron_deliver_target(current, deliver_chat_id)
             job = db.add_cron_job(
                 name=name,
                 kind=kind,
@@ -54,7 +54,7 @@ def register(mcp: MCPServer, cfg: Config) -> None:
             # An omitted field (None) leaves the stored value unchanged.
             target = None
             if deliver_chat_id is not None:
-                target = resolve_cron_deliver_target(load_config(), deliver_chat_id)
+                target = users.resolve_cron_deliver_target(load_config(), deliver_chat_id)
             job = db.update_cron_job(
                 job_id,
                 name=name,
