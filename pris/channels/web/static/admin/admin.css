@@ -1010,3 +1010,9 @@
 @media (hover: hover) {
   .user-back:hover { color: var(--ink); }
 }
+.tier-group { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); display: grid; gap: 6px; justify-items: start; }
+.tier-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.tier-group-title { margin: 0; font-size: .84rem; font-weight: 600; color: var(--accent); }
+.tier-needs { font-size: .76rem; color: var(--warn-ink); }
+.tier-empty, .tier-save-note { font-size: .8rem; }
+.tier-save-note { margin-top: 14px; }

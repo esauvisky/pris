@@ -1053,9 +1053,10 @@ async function renderUsers(seq, param) {
 }
 
 async function renderUserDetail(seq, userId) {
-  const [user, catalog] = await Promise.all([
+  const [user, catalog, skillData] = await Promise.all([
     api(`/api/admin/users/${encodeURIComponent(userId)}`),
     api("/api/admin/permissions"),
+    api("/api/admin/skills"),
   ]);
   if (seq !== renderSeq) return;
 
@@ -1331,6 +1332,77 @@ async function renderUserDetail(seq, userId) {
     groupSections,
     el("div", { className: "card-foot" }, skillsNote, saveBtn),
   );
+
+  // --- skills card ---
+  // The checklist behind draftSkills: "all", or the names of the approved and learned skills this person may
+  // load. Shipped skills load for everybody. Saved by Save permissions, together with the toggles.
+  const allSkills = el("input", { type: "checkbox", id: "user-skills-all" });
+  const learnedNeeds = el("span", { className: "tier-needs", hidden: true, textContent: `needs ${labelOf.learned_skills}` });
+  const skillBoxes = []; // { name, box } of every approved and learned skill
+  const skillGroups = [
+    ["shipped", "Shipped", el("span", { className: "muted", textContent: "always loaded" })],
+    ["approved", "Approved", null],
+    ["learned", "Learned", learnedNeeds],
+  ].map(([tier, title, hint]) => {
+    const items = skillData.skills.filter((s) => s.tier === tier);
+    return el(
+      "div",
+      { className: "tier-group", "data-tier": tier },
+      el("div", { className: "tier-group-head" }, el("h3", { className: "tier-group-title", textContent: title }), hint),
+      items.length === 0 ? el("div", { className: "muted tier-empty", textContent: "None." }) : null,
+      items.map((s) => {
+        const fixed = tier === "shipped";
+        const box = el("input", { type: "checkbox", "data-skill": s.name, checked: fixed, disabled: fixed });
+        if (!fixed) {
+          skillBoxes.push({ name: s.name, box });
+          box.addEventListener("change", () => {
+            draftSkills = skillBoxes.filter((entry) => entry.box.checked).map((entry) => entry.name).sort();
+            syncAll();
+          });
+        }
+        return el(
+          "label",
+          { className: "check-field", title: s.description },
+          box,
+          el("span", { className: "mono", textContent: s.name }),
+          s.enabled ? null : badge("off", "muted"),
+        );
+      }),
+    );
+  });
+  allSkills.addEventListener("change", () => {
+    // Leaving "all" starts from every skill there is now, so nothing changes until a box is cleared.
+    draftSkills = allSkills.checked ? "all" : skillBoxes.map((entry) => entry.name).sort();
+    syncAll();
+  });
+  syncFns.push(() => {
+    const all = draftSkills === "all";
+    allSkills.checked = all;
+    for (const entry of skillBoxes) {
+      entry.box.checked = all || draftSkills.includes(entry.name);
+      // "all" also covers skills created later, so the single boxes are fixed while it is on.
+      entry.box.disabled = all;
+    }
+    // Learned skills load only with the learned_skills permission, whatever the checklist says.
+    learnedNeeds.hidden = draft.learned_skills;
+  });
+  const skillsCard = el(
+    "section",
+    { className: "card", id: "user-skills" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: "Skills" }),
+      el("span", { className: "badge badge-ok", title: "Lock: the harness enforces it", textContent: "lock" }),
+    ),
+    el(
+      "div",
+      { className: "card-body" },
+      el("label", { className: "check-field" }, allSkills, el("span", { textContent: "All skills, also the ones created later" })),
+      skillGroups,
+      el("div", { className: "muted tier-save-note", textContent: "Saved with Save permissions." }),
+    ),
+  );
   syncAll();
 
   const head = el(
@@ -1420,7 +1492,7 @@ async function renderUserDetail(seq, userId) {
       ),
   );
 
-  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard, profileCard, devicesCard));
+  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard, skillsCard, profileCard, devicesCard));
 }
 
 async function renderUserProfile(seq, userId) {
