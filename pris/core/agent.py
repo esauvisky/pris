@@ -207,6 +207,11 @@ def _options(
         extra_tools=extra_tools,
     ))
     if channel == "voice":
+        # Empty as shipped: a deployment fills brain/prompts/voice-context.md with reference context for spoken
+        # requests, such as a generated device map, so the agent does not have to look it up on every turn.
+        voice_context = load_prompt("voice-context")
+        if voice_context:
+            parts.append(voice_context)
         parts.append(load_prompt("voice"))
     sys_prompt = "\n\n---\n\n".join(parts)
     prompt_path = conversation / "system_prompt.md"

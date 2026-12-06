@@ -136,6 +136,7 @@ Never hardcode model-facing prompts, system instructions, message wrappers, or M
 
 - Shipped English defaults live in `src/prompts/<name>.md`.
 - User overrides live in `$PRIS_ROOT/brain/prompts/<name>.md` and take precedence per file.
+- `voice-context` is empty as shipped. A deployment fills `brain/prompts/voice-context.md` with reference context (for example a generated device map), which is added to the voice system prompt before `voice`.
 - Always load prompts through `pris.core.config.load_prompt(name, **values)`. Missing prompts or markers must raise loudly.
 
 ## Generic External Integrations
