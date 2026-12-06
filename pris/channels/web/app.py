@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field
 
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import install_admin_auth
-from pris.core import db, status, users
-from pris.core.commands import KNOWN_COMMANDS, execute_command, parse_command
+from pris.core import db, permissions, status, users
+from pris.core.commands import commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, Config, load_config, load_prompt
 from pris.core.users import Actor
 from pris.core.runtime import (
@@ -132,7 +132,8 @@ def meta() -> dict:
 
 @web_app.get("/api/commands")
 def commands() -> list[dict]:
-    return [{"name": name, "description": description} for name, description in KNOWN_COMMANDS]
+    actor = _web_actor(load_config())
+    return [{"name": name, "description": description} for name, description in commands_for(actor)]
 
 
 @web_app.get("/api/conversations")
@@ -209,6 +210,10 @@ async def chat(body: ChatIn) -> StreamingResponse:
     if cfg.web is None:
         raise RuntimeError("web is not configured")
     actor = _web_actor(cfg)
+    if not permissions.allows(actor.permissions, "web_chat"):
+        raise HTTPException(403, "web chat is not allowed")
+    if (body.images or body.files) and not permissions.allows(actor.permissions, "uploads"):
+        raise HTTPException(403, "uploads are not allowed")
     if body.conversation_id is not None and db.get_conversation(body.conversation_id) is None:
         raise HTTPException(404, "conversation not found")
 

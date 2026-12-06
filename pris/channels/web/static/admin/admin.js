@@ -366,7 +366,7 @@ async function renderStatus(seq) {
     textContent: "Refresh",
     onClick: () => navigate(),
   });
-  const restartBtn = data.restart === null
+  const restartBtn = me.permissions.restart && data.restart === null
     ? el("button", {
         type: "button",
         className: "btn btn-danger",
@@ -387,7 +387,7 @@ async function renderStatus(seq) {
   let restartCard = null;
   if (data.restart !== null) {
     const req = data.restart;
-    const cancelBtn = req.status === "pending"
+    const cancelBtn = me.permissions.restart && req.status === "pending"
       ? el("button", {
           type: "button",
           className: "btn btn-ghost btn-sm",
@@ -4632,8 +4632,13 @@ async function boot() {
   adminUserEl.textContent = `Signed in as ${me.name}`;
   // The Users page and its API need manage_users on top of admin_panel.
   nav.querySelector('a[data-route="users"]').hidden = !me.permissions.manage_users;
-  const browserInfo = await api("/api/admin/browser");
-  nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
+  // #browser and its API need logged_in_browser on top of admin_panel.
+  if (me.permissions.logged_in_browser) {
+    const browserInfo = await api("/api/admin/browser");
+    nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
+  } else {
+    nav.querySelector('a[data-route="browser"]').hidden = true;
+  }
   window.addEventListener("hashchange", navigate);
   await navigate();
 }

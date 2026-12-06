@@ -224,7 +224,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return db.usage_report(days)
 
     @app.get("/api/admin/browser")
-    def admin_browser(admin: User = Depends(require_admin)) -> dict:
+    def admin_browser(admin: User = Depends(require_permission("logged_in_browser"))) -> dict:
         browser = load_config().browser
         if browser is None:
             return {"configured": False}
@@ -273,7 +273,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return Response(status_code=204)
 
     @app.post("/api/admin/restart", status_code=202)
-    async def admin_restart(admin: User = Depends(require_admin)) -> dict:
+    async def admin_restart(admin: User = Depends(require_permission("restart"))) -> dict:
         try:
             restart.request_restart(requested_by=admin.name)
         except FileExistsError as e:
@@ -285,7 +285,7 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @app.delete("/api/admin/restart")
-    async def admin_cancel_restart(admin: User = Depends(require_admin)) -> dict:
+    async def admin_cancel_restart(admin: User = Depends(require_permission("restart"))) -> dict:
         try:
             cancelled = restart.cancel_request()
         except RuntimeError as e:

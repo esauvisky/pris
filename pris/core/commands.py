@@ -142,6 +142,18 @@ def parse_command(text: str) -> tuple[str, str] | None:
     return name, args
 
 
+def commands_for(actor: Actor) -> tuple[tuple[str, str], ...]:
+    """The slash commands this person may run: for the command menu, the "available" list and the lock."""
+    hidden: set[str] = set()
+    if not permissions.allows(actor.permissions, "choose_model"):
+        hidden |= {"model", "effort"}
+    if not permissions.allows(actor.permissions, "restart"):
+        hidden.add("restart")
+    if not permissions.allows(actor.permissions, "reminders_own"):
+        hidden.add("cron")
+    return tuple((name, description) for name, description in KNOWN_COMMANDS if name not in hidden)
+
+
 async def execute_command(
     cfg: Config,
     cmd: str,
@@ -154,6 +166,12 @@ async def execute_command(
     """Executes a slash command shared across integrations (Telegram, Web UI, etc.)."""
     # Slash commands exist only on web and Telegram, and both run the chat agent.
     profile = cfg.agents["chat"]
+
+    # A command this person may not run is refused before it does anything. A /model or /effort override
+    # stored before the permission was taken away keeps applying.
+    allowed = {name for name, _ in commands_for(actor)}
+    if cmd not in allowed and any(cmd == name for name, _ in KNOWN_COMMANDS):
+        return CommandResult(reply="not allowed.", ok=False)
 
     if cmd == "new":
         if active_conversation_id is not None:
@@ -292,8 +310,6 @@ async def execute_command(
         return CommandResult(reply=reply)
 
     if cmd == "restart":
-        if not permissions.allows(actor.permissions, "restart"):
-            return CommandResult(reply="not allowed.", ok=False)
         busy = bool(RUNS)
         try:
             restart.request_restart(
@@ -305,7 +321,7 @@ async def execute_command(
             return CommandResult(reply="restart already pending.", ok=False)
         return CommandResult(reply="restarting when idle." if busy else "restarting now.")
 
-    available = ", ".join(f"/{name}" for name, _ in KNOWN_COMMANDS)
+    available = ", ".join(f"/{name}" for name, _ in commands_for(actor))
     return CommandResult(
         reply=f"unknown command: /{cmd}\navailable: {available}",
         ok=False,

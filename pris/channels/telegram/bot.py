@@ -35,7 +35,7 @@ from pris.channels.telegram.format import (
     tg_len,
 )
 from pris.channels.telegram.progress import Progress
-from pris.core import db, users
+from pris.core import db, permissions, users
 from pris.core.commands import (
     COMMAND_RE,
     KNOWN_COMMANDS,
@@ -161,11 +161,15 @@ def _chat_key(msg: Message) -> str:
 
 
 def _allowed_user(tg_user: TgUser | None) -> User | None:
-    """The account of this Telegram sender; None for anybody else."""
+    """The account of this Telegram sender when it may chat on Telegram; None for anybody else."""
     # The Bot API leaves the sender out of messages sent on behalf of a channel.
     if tg_user is None:
         return None
-    return users.user_by_telegram_id(tg_user.id)
+    user = users.user_by_telegram_id(tg_user.id)
+    # Somebody without an account and an account without telegram_chat are ignored alike.
+    if user is None or not permissions.allows(user.permissions, "telegram_chat"):
+        return None
+    return user
 
 
 async def deliver_turn_to_chat(
@@ -506,6 +510,11 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         cur_cfg = load_config()
         user = _allowed_user(msg.from_user)
         if user is None:
+            return
+        # A voice note is speech. A photo, a document or an audio file is an upload and needs the permission.
+        is_upload = bool(msg.photo) or msg.document is not None or msg.audio is not None
+        if is_upload and not permissions.allows(user.permissions, "uploads"):
+            await send_api(bot, msg.answer("uploads are not allowed."))
             return
 
         ck = _chat_key(msg)
