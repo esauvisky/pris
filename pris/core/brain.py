@@ -777,6 +777,9 @@ def is_reflect_allowed(rel_path: str, *, shipped_skills: frozenset[str] | None =
     if not rel_path.startswith(REFLECT_ALLOWED_PREFIXES):
         return False
     if rel_path.startswith("skills/"):
+        # tiers.json is written by the admin panel only.
+        if rel_path == "skills/tiers.json":
+            return False
         parts = rel_path.split("/")
         shipped = shipped_skill_names() if shipped_skills is None else shipped_skills
         return bool(parts[1]) and parts[1] not in shipped

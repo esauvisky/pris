@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin, require_permission, set_admin_cookie
-from pris.core import brain, db, permissions, restart, runtime, status, users, websessions
+from pris.core import brain, db, permissions, restart, runtime, skills, status, users, websessions
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
     AGENT_NAMES,
@@ -186,6 +186,11 @@ def _config_view(cfg: Config) -> dict:
         }
     view["mcp_servers"] = mcp_view
     return view
+
+
+def _skill_view(item: dict, origin: dict | None) -> dict:
+    """SkillView: a brain.list_skills or brain.get_skill item plus its tier and origin."""
+    return {**item, "tier": skills.tier(item["name"]), "origin": origin}
 
 
 def install_admin_routes(app: FastAPI) -> None:
@@ -797,16 +802,34 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.get("/api/admin/skills")
     def admin_skills(admin: User = Depends(require_admin)) -> dict:
-        return {"skills": brain.list_skills(db.skill_usage())}
+        origins = skills.origins()
+        return {
+            "skills": [
+                # A skill that was never committed has no origin.
+                _skill_view(item, origins[item["name"]] if item["name"] in origins else None)
+                for item in brain.list_skills(db.skill_usage())
+            ],
+        }
 
     @app.get("/api/admin/skills/{name}")
     def admin_get_skill(name: str, admin: User = Depends(require_admin)) -> dict:
         try:
-            return brain.get_skill(name, db.skill_usage())
+            return _skill_view(brain.get_skill(name, db.skill_usage()), skills.origin(name))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
             raise HTTPException(404, _key_detail(e)) from e
+
+    @app.post("/api/admin/skills/{name}/approve")
+    def admin_approve_skill(name: str, admin: User = Depends(require_permission("edit_skills"))) -> dict:
+        try:
+            committed = skills.approve(name)
+            skill = _skill_view(brain.get_skill(name, db.skill_usage()), skills.origin(name))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {"skill": skill, "commit": committed.commit}
 
     @app.put("/api/admin/skills/{name}")
     def admin_save_skill(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:

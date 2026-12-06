@@ -15,7 +15,7 @@ src/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <preset> [telegram_id], passwd <user>
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # account CLI: add an account (`useradd`), set an admin panel password (`passwd`)
-    ├── core/               # config, permissions, users, db, agent, runtime, commands, speculation, speech, brain, status, restart, websessions
+    ├── core/               # config, permissions, users, db, agent, runtime, commands, speculation, speech, brain, status, restart, websessions, skills
     ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
     └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system)
 ```
@@ -140,6 +140,12 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Shipped skills live under `src/skills/<name>/SKILL.md` (including `pris-development`) and are symlinked into `$PRIS_ROOT/brain/skills/` at startup by `brain.sync_shipped_skills()`.
 - A non-symlink brain skill with the same name raises `FileExistsError` and stops startup for manual resolution.
 - Shipped skills are read-only in the admin panel and excluded from nightly reflection edits.
+
+## Skill Tiers
+
+- `pris/core/skills.py` sorts the skills in `brain/skills/` into three tiers: shipped (a link from `src/skills/`), approved (named in `brain/skills/tiers.json`) and learned (every other one). A new skill is learned.
+- Only the admin panel writes `tiers.json` (`POST /api/admin/skills/{name}/approve`, needs `edit_skills`). A turn's or reflection's change to that file is reverted.
+- `#skills` shows each skill's tier and origin (the oldest brain commit under its directory) next to its use count and last use.
 
 ## Terse English Defaults
 

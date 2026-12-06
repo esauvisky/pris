@@ -3212,6 +3212,8 @@ async function renderBrain(seq, initialSha) {
 // Section 8: #skills
 // ============================================================
 
+const TIER_VARIANT = { shipped: "accent", approved: "ok", learned: "muted" };
+
 async function renderSkills(seq) {
   let skills = (await api("/api/admin/skills")).skills;
   if (seq !== renderSeq) return;
@@ -3238,7 +3240,7 @@ async function renderSkills(seq) {
     }
     for (const s of visible) {
       const badges = [];
-      if (s.shipped) badges.push(badge("shipped", "accent"));
+      badges.push(badge(s.tier, TIER_VARIANT[s.tier]));
       if (!s.enabled) badges.push(badge("disabled", "muted"));
       if (s.model !== null) badges.push(badge(`model: ${s.model}`, "muted"));
       if (s.effort !== null) badges.push(badge(`effort: ${s.effort}`, "muted"));
@@ -3305,11 +3307,28 @@ async function renderSkills(seq) {
         });
       },
     });
+    const approveBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost",
+      hidden: s.tier !== "learned",
+      disabled: !me.permissions.edit_skills,
+      title: me.permissions.edit_skills ? null : "Needs: Create and edit skills",
+      textContent: "Approve",
+      onClick: () => {
+        if (!wb.confirmDiscard()) return;
+        if (!confirm(`Approve "${s.name}"? From then on a change made in a chat or by reflection waits as a proposal.`)) return;
+        runAction(approveBtn, async () => {
+          const res = await api(`${url}/approve`, { method: "POST" });
+          showOk(`Approved ${s.name} (${res.commit.slice(0, 7)}).`);
+          await reload(s.name);
+        });
+      },
+    });
     await wb.open({
       title: s.name,
       badges: [
         s.enabled ? badge("enabled", "ok") : badge("disabled", "muted"),
-        s.shipped ? badge("shipped (read-only)", "accent") : null,
+        badge(s.shipped ? "shipped (read-only)" : s.tier, TIER_VARIANT[s.tier]),
         s.model !== null ? badge(`model: ${s.model}`, "muted") : null,
         s.effort !== null ? badge(`effort: ${s.effort}`, "muted") : null,
         el("span", {
@@ -3319,11 +3338,23 @@ async function renderSkills(seq) {
             : "Never used",
         }),
       ],
-      note: s.description !== null ? el("div", { className: "muted wb-note", textContent: s.description }) : null,
+      note: el(
+        "div",
+        { className: "muted wb-note" },
+        s.description !== null ? el("div", { textContent: s.description }) : null,
+        // null: a shipped skill lives in the source tree, and a directory newer than the last brain commit has none yet.
+        s.origin !== null
+          ? el("div", {
+              className: "tier-origin",
+              title: s.origin.commit,
+              textContent: `Origin: ${s.origin.subject} · ${fmtTime(s.origin.timestamp).slice(0, 16)}`,
+            })
+          : null,
+      ),
       content: s.content,
       readOnly: s.shipped,
       saveLabel: "Save SKILL.md",
-      actions: [toggleBtn],
+      actions: [approveBtn, toggleBtn],
       // A shipped skill is a link into the source tree: the brain holds no versions of it.
       history: s.shipped ? null : { kind: "skill", name: s.name },
       historyEmptyText: s.shipped ? "Shipped skill: read-only, no history here." : "No changes recorded yet.",
