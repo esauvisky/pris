@@ -16,6 +16,9 @@
 <button class="corner" id="history-btn" type="button" aria-label="History" aria-expanded="false" aria-controls="drawer">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4.5V8H7"/><path d="M12 7.5V12l3 2"/></svg>
 </button>
+<div id="identity">
+  <span id="who"></span>
+</div>
 <button class="corner" id="share-btn" type="button" aria-label="Copy conversation link" title="Copy link" hidden>
   <svg class="link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
   <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
@@ -67,12 +70,19 @@
     <button type="button" class="filter-chip" data-source="" aria-pressed="true">All</button>
     <button type="button" class="filter-chip" data-source="web" aria-pressed="false">Web</button>
     <button type="button" class="filter-chip" data-source="telegram" aria-pressed="false">Telegram</button>
-    <button type="button" class="filter-chip" data-source="voice" aria-pressed="false">Voice</button>
     <button type="button" class="filter-chip" data-source="cron" aria-pressed="false">Cron</button>
-    <button type="button" class="filter-chip" data-source="reflect" aria-pressed="false">Reflect</button>
   </div>
   <ol id="history"></ol>
 </aside>
+
+<dialog id="name-dialog" class="sheet" aria-labelledby="name-title">
+  <form id="name-form" class="sheet-body">
+    <h2 id="name-title">Who are you?</h2>
+    <input id="name-input" type="text" maxlength="40" autocomplete="nickname" placeholder="Your name" aria-label="Your name" required>
+    <p id="name-error" class="sheet-error" role="alert" hidden></p>
+    <button class="sheet-go" type="submit">Continue</button>
+  </form>
+</dialog>
 
 <template id="turn-tpl">
   <details class="turn" open>

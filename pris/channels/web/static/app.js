@@ -14,7 +14,11 @@ const historyBtn = document.getElementById("history-btn");
 const drawer = document.getElementById("drawer");
 const tpl = document.getElementById("turn-tpl");
 const shareBtn = document.getElementById("share-btn");
-const behindDrawer = [document.querySelector("main"), historyBtn, shareBtn, document.getElementById("new-btn")];
+const who = document.getElementById("who");
+const nameDialog = document.getElementById("name-dialog");
+const nameInput = document.getElementById("name-input");
+const nameError = document.getElementById("name-error");
+const behindDrawer = [document.querySelector("main"), historyBtn, document.getElementById("identity"), shareBtn, document.getElementById("new-btn")];
 
 let current = null;   // conversation id
 let busy = false;
@@ -25,6 +29,7 @@ let menu = [];        // commands the completion menu offers for the typed word;
 let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter in the history drawer; "" = all channels
+let me = null;        // {name, linked, uploads, browser} from /api/me; null until this browser has a session
 
 const MAX_IMAGES = 5;
 const MAX_FILES = 10;
@@ -174,6 +179,17 @@ async function errorDetail(r) {
     if (typeof data.detail === "string") return data.detail;
   }
   return text;
+}
+
+// Every request of a visitor who has a session. A 401 means the session is gone (an admin signed this
+// device out): the page starts over at the name prompt, and the caller never resumes.
+async function call(url, options) {
+  const r = await fetch(url, options);
+  if (r.status === 401) {
+    location.reload();
+    return new Promise(() => {});
+  }
+  return r;
 }
 
 // One question and its answer. Events stream in; only the latest step is visible until the result.
@@ -965,7 +981,7 @@ async function ask(question, images, files) {
   const controller = new AbortController();
   let r;
   try {
-    r = await fetch("/api/chat", {
+    r = await call("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_id: current, message: question, images, files }),
@@ -993,7 +1009,7 @@ async function steer(question, images, files) {
   const turn = stream.turn;
   turn.status("Steering");
   const controller = new AbortController();
-  const r = await fetch("/api/chat", {
+  const r = await call("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ conversation_id: current, message: question, images, files }),
@@ -1027,7 +1043,7 @@ async function command(question) {
   turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
   let r;
   try {
-    r = await fetch("/api/chat", {
+    r = await call("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_id: current, message: question, images: [], files: [] }),
@@ -1053,7 +1069,7 @@ async function submitQuestionAnswer(qid, rawAnswer, turn) {
   turn.setQuestionError(qid, "");
   let r;
   try {
-    r = await fetch(`/api/questions/${encodeURIComponent(qid)}/answer`, {
+    r = await call(`/api/questions/${encodeURIComponent(qid)}/answer`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ answer }),
@@ -1078,13 +1094,15 @@ async function stopTurn() {
   stream.turn.stopping = true;
   stream.turn.status(force ? "Force stopping" : "Stopping");
   setStopEscalated(true);
-  const r = await fetch(`/api/conversations/${current}/stop`, { method: "POST" });
+  const r = await call(`/api/conversations/${current}/stop`, { method: "POST" });
   if (r.status === 409) return; // the turn ended by itself before the stop arrived, and its stream has said so
   if (!r.ok) throw new Error(`stop: HTTP ${r.status} ${await r.text()}`);
 }
 
 async function openConversation(id) {
-  const r = await fetch(`/api/conversations/${id}`);
+  const r = await call(`/api/conversations/${id}`);
+  // 404: not this person's conversation (a link from somebody else, or one from before a sign-out).
+  if (r.status === 404) { reset(); return; }
   if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
   const { events, running } = await r.json();
   detach();
@@ -1112,7 +1130,7 @@ async function openConversation(id) {
   setBusy(true);
   stopBtn.hidden = false;
   const controller = new AbortController();
-  const tail = await fetch(`/api/conversations/${id}/events?after=${events.length}`, { signal: controller.signal });
+  const tail = await call(`/api/conversations/${id}/events?after=${events.length}`, { signal: controller.signal });
   if (!tail.ok) throw new Error(`conversation ${id} events: HTTP ${tail.status}`);
   await watch(tail, turn, controller);
 }
@@ -1165,6 +1183,7 @@ async function readFile(file) {
 }
 
 async function attach(files) {
+  if (!me.uploads) return; // the uploads permission is off for this person: the server would refuse the files
   const images = await Promise.all(files.filter((f) => RASTER.test(f.type)).map(prepare));
   const others = await Promise.all(files.filter((f) => !RASTER.test(f.type)).map(readFile));
   const imageRoom = MAX_IMAGES - attachments.filter((a) => a.kind === "image").length;
@@ -1248,7 +1267,7 @@ function complete(command) {
 }
 
 async function loadCommands() {
-  const r = await fetch("/api/commands");
+  const r = await call("/api/commands");
   if (!r.ok) throw new Error(`commands: HTTP ${r.status}`);
   commands = await r.json();
   syncMenu();
@@ -1267,7 +1286,7 @@ function when(ts) {
 async function loadHistory() {
   const source = historySource;
   const url = source ? `/api/conversations?source=${encodeURIComponent(source)}` : "/api/conversations";
-  const r = await fetch(url);
+  const r = await call(url);
   if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
   const items = await r.json();
   if (source !== historySource) return; // a newer filter click superseded this response
@@ -1377,7 +1396,7 @@ input.onpaste = (e) => {
 attachBtn.onclick = () => filesInput.click();
 filesInput.onchange = () => { attach([...filesInput.files]); filesInput.value = ""; };
 form.ondragover = (e) => {
-  if (!e.dataTransfer.types.includes("Files")) return;
+  if (!e.dataTransfer.types.includes("Files") || !me.uploads) return;
   e.preventDefault();
   form.classList.add("dropping");
 };
@@ -1438,8 +1457,55 @@ function route() {
 }
 window.addEventListener("popstate", route);
 
+// ---------- identity ----------
+
+function applyMe(data) {
+  me = data;
+  who.textContent = me.name;
+  attachBtn.hidden = !me.uploads;
+}
+
+// Runs once this browser has a session: on load with a cookie, or after the name prompt.
+function start(data) {
+  applyMe(data);
+  loadCommands();
+  route();
+  input.focus();
+}
+
+document.getElementById("name-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const r = await fetch("/api/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: nameInput.value.trim() }),
+  });
+  // 400: the server refuses this name and says why. The prompt stays open.
+  if (r.status === 400) {
+    nameError.textContent = await errorDetail(r);
+    nameError.hidden = false;
+    return;
+  }
+  // 409: another tab of this browser got its session a moment ago. This tab takes it over.
+  if (r.status === 409) { location.reload(); return; }
+  if (!r.ok) throw new Error(`session: HTTP ${r.status} ${await errorDetail(r)}`);
+  const data = await r.json();
+  me = data; // set before close(): the close listener reopens the prompt while there is no session
+  nameDialog.close();
+  start(data);
+};
+// Nothing works without a session, so Esc does not dismiss the prompt.
+nameDialog.addEventListener("cancel", (e) => e.preventDefault());
+nameDialog.addEventListener("close", () => { if (me === null) nameDialog.showModal(); });
+
+async function boot() {
+  const r = await fetch("/api/me");
+  // 401: a first visit, or a device an admin signed out.
+  if (r.status === 401) { nameDialog.showModal(); return; }
+  if (!r.ok) throw new Error(`me: HTTP ${r.status}`);
+  start(await r.json());
+}
+
 fitInput();
-input.focus();
 loadMeta();
-loadCommands();
-route();
+boot();
