@@ -923,6 +923,15 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/config")
     def admin_update_config(patch: dict[str, Any] = Body(...), admin: User = Depends(require_admin)) -> dict:
+        # A hook runs as its user, so the user has to exist when the hook is saved. Only a well-formed
+        # webhook patch is read here: update_config_sections rejects every other shape.
+        if "webhook" in patch and isinstance(patch["webhook"], dict) and "hooks" in patch["webhook"]:
+            hooks = patch["webhook"]["hooks"]
+            if isinstance(hooks, dict):
+                for name, hook in hooks.items():
+                    if isinstance(hook, dict) and "user" in hook:
+                        if not isinstance(hook["user"], str) or users.user_by_name(hook["user"]) is None:
+                            raise HTTPException(400, f"webhook.hooks.{name}.user {hook['user']!r} is not a user")
         try:
             cfg = update_config_sections(patch)
         except ValueError as e:

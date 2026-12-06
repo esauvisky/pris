@@ -89,6 +89,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Optional `config.json["webhook"]`: `host`, `port`, `hooks: {name: {token, user, prompt_template, announce_to_telegram}}`. Served on its own uvicorn port (like voice), not on the web app, which is open on the LAN.
 - `POST /hook/<name>` with `Authorization: Bearer <token>` (`hmac.compare_digest`; unknown name and wrong token both return 401). The JSON body replaces `{{body}}` in `prompt_template`; a new conversation with source `webhook` and the `chat` agent profile starts, and `{conversation_id}` returns with 202. The turn runs as the account or built-in user the hook's `user` names, with that user's permissions. With `announce_to_telegram` the reply goes to the DM of every admin; brain notices go there whenever Telegram is configured.
 - Hooks are edited in the admin `#config` webhook card; recent webhook conversations show in `#history`; the channel state shows in `#status`.
+- The admin panel refuses to save a hook whose user does not exist, and a user a hook names cannot be deleted or renamed until the hook is changed.
 
 ## Users & Access
 

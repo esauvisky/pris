@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pris.core import brain, db
 from pris.core import permissions as catalog
-from pris.core.config import BRAIN_DIR, Config, ensure_session_secret, hash_password
+from pris.core.config import BRAIN_DIR, Config, ensure_session_secret, hash_password, load_config
 from pris.core.permissions import Value
 
 VOICE_ID = "voice"
@@ -157,12 +157,18 @@ def update_user(user_id: str, *, permissions: dict, skills: str | list[str], act
 
 def rename_user(user_id: str, name: str) -> User:
     """Renames an account. A profile at users/<old name>.md moves to users/<new name>.md in one brain commit.
-    KeyError on an unknown id; ValueError on a bad name or a built-in; FileExistsError when the name or the
-    new profile path is taken."""
+    KeyError on an unknown id; ValueError on a bad name, a built-in, or when a webhook hook runs as the user;
+    FileExistsError when the name or the new profile path is taken."""
     user = get_user(user_id)
     if user.kind == "builtin":
         raise ValueError("a built-in user cannot be renamed")
     validate_name(name)
+    cfg = load_config()
+    # webhook is an optional config section. A hook names its user, so a rename would orphan the hook.
+    hooks = [] if cfg.webhook is None else sorted(
+        hook_name for hook_name, hook in cfg.webhook.hooks.items() if hook.user.casefold() == user.name.casefold())
+    if hooks and name.casefold() != user.name.casefold():
+        raise ValueError(f"webhook hook {', '.join(hooks)} runs as {user.name}: change the hook first")
     other = db.get_user_row_by_name_key(name.casefold())
     if other is not None and other["id"] != user_id:
         raise FileExistsError(f"user {name!r} already exists")
@@ -216,7 +222,8 @@ def set_password(user_id: str, password: str) -> bool:
 
 def delete_user(user_id: str, *, acting_user_id: str | None) -> None:
     """Deletes an account; its profile file stays in the brain. Their cron jobs lose the owner and are disabled.
-    KeyError on an unknown id; ValueError on a built-in, on the acting admin themselves, or on the last admin."""
+    KeyError on an unknown id; ValueError on a built-in, on the acting admin themselves, on the last admin,
+    or when a webhook hook runs as the user."""
     user = get_user(user_id)
     if user.kind == "builtin":
         raise ValueError("a built-in user cannot be deleted")
@@ -224,6 +231,12 @@ def delete_user(user_id: str, *, acting_user_id: str | None) -> None:
         raise ValueError("cannot delete the signed-in user")
     if _is_admin(user) and not any(_is_admin(u) for u in list_users() if u.id != user_id):
         raise ValueError("cannot delete the last admin")
+    cfg = load_config()
+    # webhook is an optional config section. A hook names its user, so the hook has to move first.
+    hooks = [] if cfg.webhook is None else sorted(
+        hook_name for hook_name, hook in cfg.webhook.hooks.items() if hook.user.casefold() == user.name.casefold())
+    if hooks:
+        raise ValueError(f"webhook hook {', '.join(hooks)} runs as {user.name}: change the hook first")
     # The jobs stay, disabled and with no owner, until an admin reassigns them on the Cron page.
     db.orphan_cron_jobs(user_id)
     db.delete_user_row(user_id)
