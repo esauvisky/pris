@@ -2,6 +2,7 @@ import json
 import os
 import re
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +241,8 @@ def install_admin_routes(app: FastAPI) -> None:
     @app.put("/api/admin/memory/{name:path}")
     def admin_memory_put(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
         path = _memory_path(name)
+        # Committed on its own, like prompt and skill saves, so the file's history shows this edit.
+        brain.commit_external(BRAIN_DIR)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".part")
         try:
@@ -251,7 +254,8 @@ def install_admin_routes(app: FastAPI) -> None:
         except BaseException:
             os.unlink(tmp)
             raise
-        return {"name": name, "size": path.stat().st_size}
+        committed = brain.commit_admin(BRAIN_DIR, f"update {name}")
+        return {"name": name, "size": path.stat().st_size, "commit": None if committed is None else committed.commit}
 
     @app.delete("/api/admin/memory/{name:path}", status_code=204)
     def admin_memory_delete(name: str, admin: User = Depends(require_admin)) -> Response:
@@ -390,6 +394,31 @@ def install_admin_routes(app: FastAPI) -> None:
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return _agents_view(cfg)
+
+    def _history_paths(kind: str, name: str) -> tuple[str, ...]:
+        # The client names a page and a file; the path inside the brain is derived here.
+        if kind == "memory":
+            _memory_path(name)
+            return (name,)
+        try:
+            return brain.history_paths(kind, name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+
+    @app.get("/api/admin/file-history")
+    def admin_file_history(kind: str, name: str, admin: User = Depends(require_admin)) -> dict:
+        return {"entries": [asdict(c) for c in brain.file_history(BRAIN_DIR, _history_paths(kind, name))]}
+
+    @app.get("/api/admin/file-history/{sha}")
+    def admin_file_change(sha: str, kind: str, name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return brain.file_change(BRAIN_DIR, _history_paths(kind, name), sha)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, f"unknown commit: {_key_detail(e)}") from e
 
     @app.get("/api/admin/prompts")
     def admin_prompts(admin: User = Depends(require_admin)) -> dict:

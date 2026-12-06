@@ -1090,6 +1090,495 @@ async function renderAgents(seq) {
 }
 
 // ============================================================
+// File workbench: resizable list | history | editor columns with a side-by-side change view
+// (shared by #prompts, #skills and #memory)
+// ============================================================
+
+const WB_COL_MIN = 180;
+const WB_COL_MAX = 640;
+// Above this many table cells the changed middle of a diff is shown as one block instead of being aligned.
+const DIFF_MAX_CELLS = 6000000;
+
+// Edit script between two arrays compared with ===:
+// [{ kind: "equal" | "insert" | "delete" | "replace", a0, a1, b0, b1 }], half-open ranges into a and b.
+function diffSequences(a, b) {
+  let start = 0;
+  const shortest = Math.min(a.length, b.length);
+  while (start < shortest && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+
+  const ops = [];
+  const change = (a0, a1, b0, b1) => {
+    if (a0 === a1 && b0 === b1) return;
+    ops.push({ kind: a0 === a1 ? "insert" : b0 === b1 ? "delete" : "replace", a0, a1, b0, b1 });
+  };
+  if (start > 0) ops.push({ kind: "equal", a0: 0, a1: start, b0: 0, b1: start });
+  const n = endA - start;
+  const m = endB - start;
+  if (n === 0 || m === 0 || n * m > DIFF_MAX_CELLS) {
+    change(start, endA, start, endB);
+  } else {
+    // Longest common subsequence lengths of the suffixes; a cell never exceeds min(n, m), which fits 16 bits.
+    const w = m + 1;
+    const table = new Uint16Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        table[i * w + j] = a[start + i] === b[start + j]
+          ? table[(i + 1) * w + j + 1] + 1
+          : Math.max(table[(i + 1) * w + j], table[i * w + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    let changeI = 0;
+    let changeJ = 0;
+    while (i < n && j < m) {
+      if (a[start + i] === b[start + j]) {
+        change(start + changeI, start + i, start + changeJ, start + j);
+        const equalI = i;
+        const equalJ = j;
+        while (i < n && j < m && a[start + i] === b[start + j]) {
+          i++;
+          j++;
+        }
+        ops.push({ kind: "equal", a0: start + equalI, a1: start + i, b0: start + equalJ, b1: start + j });
+        changeI = i;
+        changeJ = j;
+      } else if (table[(i + 1) * w + j] >= table[i * w + j + 1]) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+    change(start + changeI, endA, start + changeJ, endB);
+  }
+  if (endA < a.length) ops.push({ kind: "equal", a0: endA, a1: a.length, b0: endB, b1: b.length });
+  return ops;
+}
+
+// Words, whitespace runs and single punctuation marks: the units of the in-line highlight.
+function diffTokens(line) {
+  return line === "" ? [] : line.match(/\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu);
+}
+
+function diffSegments(tokens, wordOps, side) {
+  const segs = [];
+  for (const op of wordOps) {
+    const from = side === "a" ? op.a0 : op.b0;
+    const to = side === "a" ? op.a1 : op.b1;
+    if (from !== to) segs.push({ text: tokens.slice(from, to).join(""), changed: op.kind !== "equal" });
+  }
+  return segs;
+}
+
+// Per-line display state for both sides: cls colors the line, gap marks where the other side has extra lines,
+// segs splits a changed line into unchanged and changed runs.
+function buildDiffView(beforeText, afterText) {
+  const a = beforeText.split("\n");
+  const b = afterText.split("\n");
+  const ops = diffSequences(a, b);
+  const left = a.map(() => ({ cls: "", gap: false, segs: null }));
+  const right = b.map(() => ({ cls: "", gap: false, segs: null }));
+  for (const op of ops) {
+    if (op.kind === "equal") continue;
+    if (op.kind === "insert") {
+      for (let k = op.b0; k < op.b1; k++) right[k].cls = "dl-add";
+      if (op.a0 < left.length) left[op.a0].gap = true;
+      continue;
+    }
+    if (op.kind === "delete") {
+      for (let k = op.a0; k < op.a1; k++) left[k].cls = "dl-del";
+      if (op.b0 < right.length) right[op.b0].gap = true;
+      continue;
+    }
+    const pairs = Math.min(op.a1 - op.a0, op.b1 - op.b0);
+    for (let k = op.a0; k < op.a1; k++) left[k].cls = k - op.a0 < pairs ? "dl-chg" : "dl-del";
+    for (let k = op.b0; k < op.b1; k++) right[k].cls = k - op.b0 < pairs ? "dl-chg" : "dl-add";
+    for (let k = 0; k < pairs; k++) {
+      const tokensA = diffTokens(a[op.a0 + k]);
+      const tokensB = diffTokens(b[op.b0 + k]);
+      const wordOps = diffSequences(tokensA, tokensB);
+      left[op.a0 + k].segs = diffSegments(tokensA, wordOps, "a");
+      right[op.b0 + k].segs = diffSegments(tokensB, wordOps, "b");
+    }
+  }
+  return { a, b, ops, left, right };
+}
+
+function diffLineNode(text, info) {
+  const node = el("div", { className: `dl ${info.cls}${info.gap ? " dl-gap" : ""}` });
+  if (info.segs === null) {
+    node.textContent = text;
+  } else {
+    for (const seg of info.segs) {
+      node.append(seg.changed ? el("span", { className: "dw", textContent: seg.text }) : seg.text);
+    }
+  }
+  return node;
+}
+
+// Maps a vertical position through matching anchor lists (the tops of each diff block on both sides).
+function interpolateAnchors(y, from, to) {
+  let k = 0;
+  while (k < from.length - 2 && from[k + 1] <= y) k++;
+  const span = from[k + 1] - from[k];
+  if (span === 0) return to[k];
+  return to[k] + ((y - from[k]) / span) * (to[k + 1] - to[k]);
+}
+
+// Two panes: the "before" text read-only on the left, the "after" text editable on the right. Changed lines are
+// colored on both sides, the highlights follow typing, and the panes scroll together block by block.
+function createDiffView(beforeText, afterText, beforeLabel, afterLabel) {
+  const leftLines = el("div", { className: "diff-lines" });
+  const leftScroll = el("div", { className: "diff-scroll", tabindex: "0", "aria-label": beforeLabel }, leftLines);
+  // The textarea sits on top of a backdrop that holds the same text, invisible, in colored line boxes. Both wrap
+  // identically, so the colors line up with the text, and the backdrop's height sizes the textarea.
+  const backdrop = el("div", { className: "diff-lines diff-backdrop", "aria-hidden": "true" });
+  const editor = el("textarea", { className: "diff-edit", spellcheck: "false", "aria-label": afterLabel, value: afterText });
+  const rightScroll = el("div", { className: "diff-scroll" }, el("div", { className: "diff-edit-wrap" }, backdrop, editor));
+  const count = el("span", { className: "diff-count" });
+  const root = el(
+    "div",
+    { className: "diff-wrap" },
+    el("div", { className: "diff-pane diff-left" }, el("div", { className: "diff-pane-head" }, el("span", { textContent: beforeLabel }), count), leftScroll),
+    el("div", { className: "diff-pane diff-right" }, el("div", { className: "diff-pane-head" }, el("span", { textContent: afterLabel })), rightScroll),
+  );
+
+  let anchorsLeft = [0, 0];
+  let anchorsRight = [0, 0];
+  let firstChangeTop = null; // null: the two texts are equal
+  let frame = 0;
+
+  function render() {
+    frame = 0;
+    const diff = buildDiffView(beforeText, editor.value);
+    const leftFrag = document.createDocumentFragment();
+    diff.a.forEach((text, i) => leftFrag.append(diffLineNode(text, diff.left[i])));
+    leftLines.replaceChildren(leftFrag);
+    const rightFrag = document.createDocumentFragment();
+    diff.b.forEach((text, i) => rightFrag.append(diffLineNode(text, diff.right[i])));
+    backdrop.replaceChildren(rightFrag);
+    // A keystroke that adds a line scrolls the textarea inside its old height until the backdrop has grown.
+    editor.scrollTop = 0;
+
+    const leftTops = Array.from(leftLines.children, (node) => node.offsetTop);
+    const rightTops = Array.from(backdrop.children, (node) => node.offsetTop);
+    const leftEnd = leftLines.offsetHeight;
+    const rightEnd = backdrop.offsetHeight;
+    anchorsLeft = diff.ops.map((op) => (op.a0 < leftTops.length ? leftTops[op.a0] : leftEnd)).concat(leftEnd);
+    anchorsRight = diff.ops.map((op) => (op.b0 < rightTops.length ? rightTops[op.b0] : rightEnd)).concat(rightEnd);
+    const first = diff.ops.findIndex((op) => op.kind !== "equal");
+    firstChangeTop = first === -1 ? null : anchorsRight[first];
+    const changes = diff.ops.filter((op) => op.kind !== "equal").length;
+    count.textContent = changes === 0 ? "no differences" : `${changes} change${changes === 1 ? "" : "s"}`;
+  }
+
+  function schedule() {
+    if (frame === 0) frame = requestAnimationFrame(render);
+  }
+
+  // The pane being scrolled drives; the other follows until scrolling pauses. The synced point slides from the
+  // top edge to the bottom edge as the pane scrolls, so both panes reach their ends together.
+  let driver = null;
+  let release = 0;
+  function follow(src, dst, from, to) {
+    if (driver !== null && driver !== src) return;
+    driver = src;
+    clearTimeout(release);
+    release = setTimeout(() => { driver = null; }, 120);
+    const range = src.scrollHeight - src.clientHeight;
+    const fraction = range > 0 ? src.scrollTop / range : 0;
+    const y = src.scrollTop + src.clientHeight * fraction;
+    dst.scrollTop = interpolateAnchors(y, from, to) - dst.clientHeight * fraction;
+  }
+  leftScroll.addEventListener("scroll", () => follow(leftScroll, rightScroll, anchorsLeft, anchorsRight));
+  rightScroll.addEventListener("scroll", () => follow(rightScroll, leftScroll, anchorsRight, anchorsLeft));
+  editor.addEventListener("input", schedule);
+  // Lines wrap, so a width change (window, column divider) moves every line.
+  const observer = new ResizeObserver(schedule);
+
+  return {
+    root,
+    getText: () => editor.value,
+    // Called once the view is in the document: line positions can only be measured there.
+    layout() {
+      render();
+      observer.observe(leftScroll);
+      // Open on the first change; the left pane follows through the scroll sync.
+      if (firstChangeTop !== null) rightScroll.scrollTop = firstChangeTop - rightScroll.clientHeight / 4;
+    },
+    destroy() {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(release);
+    },
+  };
+}
+
+// listPanel: the page's own file list. Returns { root, open(doc), empty(text), confirmDiscard() }.
+// doc: {
+//   title, badges: Node[], note: Node | null, content: string, readOnly: boolean,
+//   saveLabel: string, actions: Node[],
+//   history: { kind, name } | null (null: the file has no history in the brain),
+//   historyEmptyText: string, base: { label, content } | null (a fixed version to compare the file with),
+//   save(content) -> Promise<string> (performs the save, resolves to the banner message),
+//   reload() -> Promise (reopens the file after a save),
+// }
+function createWorkbench(pageKey, listPanel) {
+  const storageKey = `pris.admin.workbench.${pageKey}`;
+  const stored = localStorage.getItem(storageKey);
+  // Nothing is stored until a divider is first moved.
+  const cols = stored === null ? { list: 300, hist: 250 } : JSON.parse(stored);
+
+  const histPanel = el("section", { className: "card wb-hist", "aria-label": "File history" });
+  const mainPanel = el("section", { className: "card wb-main" });
+  const root = el(
+    "div",
+    { className: "wb" },
+    listPanel,
+    divider("list", "Resize file list"),
+    histPanel,
+    divider("hist", "Resize history"),
+    mainPanel,
+  );
+  setCol("list", cols.list);
+  setCol("hist", cols.hist);
+
+  let doc = null;
+  let entries = [];
+  let selected = "current"; // "current" | "base" | commit sha
+  let isDirty = () => false;
+  let closeMain = () => {};
+  let openSeq = 0;
+
+  view.classList.add("view-wide");
+  registerTeardown(() => {
+    view.classList.remove("view-wide");
+    closeMain();
+  });
+
+  function setCol(key, px) {
+    cols[key] = Math.min(WB_COL_MAX, Math.max(WB_COL_MIN, Math.round(px)));
+    root.style.setProperty(`--wb-${key}`, `${cols[key]}px`);
+  }
+
+  function divider(key, label) {
+    const node = el("div", { className: "wb-divider", role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": label });
+    node.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      node.setPointerCapture(e.pointerId);
+      node.classList.add("dragging");
+      const startX = e.clientX;
+      const startWidth = cols[key];
+      const move = (ev) => setCol(key, startWidth + ev.clientX - startX);
+      const end = () => {
+        node.classList.remove("dragging");
+        node.removeEventListener("pointermove", move);
+        node.removeEventListener("pointerup", end);
+        node.removeEventListener("pointercancel", end);
+        localStorage.setItem(storageKey, JSON.stringify(cols));
+      };
+      node.addEventListener("pointermove", move);
+      node.addEventListener("pointerup", end);
+      node.addEventListener("pointercancel", end);
+    });
+    node.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      setCol(key, cols[key] + (e.key === "ArrowLeft" ? -16 : 16));
+      localStorage.setItem(storageKey, JSON.stringify(cols));
+    });
+    return node;
+  }
+
+  function confirmDiscard() {
+    return !isDirty() || confirm("Discard unsaved changes?");
+  }
+
+  function historyUrl(suffix) {
+    return `/api/admin/file-history${suffix}?kind=${doc.history.kind}&name=${encodeURIComponent(doc.history.name)}`;
+  }
+
+  function histButton(key, top, meta) {
+    return el(
+      "button",
+      {
+        type: "button",
+        className: "list-btn",
+        "aria-current": key === selected ? "true" : "false",
+        onClick: () => select(key),
+      },
+      el("div", { className: "list-btn-top" }, top),
+      meta,
+    );
+  }
+
+  function drawHistory(loading) {
+    const rows = el("div", { className: "list-scroll" });
+    rows.append(histButton("current", el("span", { className: "list-btn-title", textContent: "Current" }), null));
+    for (const e of entries) {
+      rows.append(
+        histButton(
+          e.commit,
+          [
+            el("span", { className: "list-btn-title mono", textContent: fmtTime(e.timestamp).slice(0, 16) }),
+            el(
+              "span",
+              { className: "hist-stats mono" },
+              el("span", { className: "stat-add", textContent: `+${e.added}` }),
+              el("span", { className: "stat-del", textContent: `−${e.removed}` }),
+            ),
+          ],
+          el("div", { className: "hist-subject", title: e.subject, textContent: e.subject }),
+        ),
+      );
+    }
+    if (doc.base !== null) {
+      rows.append(
+        histButton(
+          "base",
+          el("span", { className: "list-btn-title", textContent: doc.base.label }),
+          el("div", { className: "hist-subject", textContent: "Compare with the current file" }),
+        ),
+      );
+    }
+    if (loading) rows.append(el("div", { className: "hist-empty", textContent: "Loading..." }));
+    else if (entries.length === 0) rows.append(el("div", { className: "hist-empty", textContent: doc.historyEmptyText }));
+    histPanel.replaceChildren(el("div", { className: "wb-panel-title", textContent: "History" }), rows);
+  }
+
+  function setMain(actions, sub, body) {
+    closeMain();
+    closeMain = () => {};
+    mainPanel.replaceChildren(
+      el(
+        "div",
+        { className: "card-head" },
+        el(
+          "div",
+          { className: "wb-title" },
+          el("div", { className: "badge-row" }, el("h2", { className: "mono", textContent: doc.title }), doc.badges),
+          sub,
+        ),
+        el("div", { className: "head-actions" }, actions),
+      ),
+      el("div", { className: "wb-body" }, body),
+    );
+  }
+
+  function saveButton(label, getText) {
+    const btn = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      textContent: label,
+      disabled: doc.readOnly,
+      onClick: () => runAction(btn, async () => {
+        const message = await doc.save(getText());
+        isDirty = () => false;
+        showOk(message);
+        await doc.reload();
+      }),
+    });
+    return btn;
+  }
+
+  function showCurrent() {
+    const editor = el("textarea", { className: "wb-editor", spellcheck: "false", "aria-label": doc.title, value: doc.content, readOnly: doc.readOnly });
+    isDirty = () => editor.value !== doc.content;
+    setMain([doc.actions, saveButton(doc.saveLabel, () => editor.value)], null, [doc.note, editor]);
+  }
+
+  // d: { before, after, beforeLabel, afterLabel, info, newer (changes made after this one) }
+  function showDiff(d) {
+    const diff = createDiffView(d.before, d.after, d.beforeLabel, `${d.afterLabel} (editable)`);
+    isDirty = () => diff.getText() !== d.after;
+    const back = el("button", { type: "button", className: "btn btn-ghost", textContent: "Back to current", onClick: () => select("current") });
+    const notice = d.newer > 0
+      ? el("div", {
+          className: "inline-notice",
+          textContent: `${d.newer} newer change${d.newer === 1 ? " exists" : "s exist"}. Saving makes this version the current file; newer changes stay in the history.`,
+        })
+      : null;
+    setMain(
+      [back, saveButton(d.newer > 0 ? "Save as current" : doc.saveLabel, diff.getText)],
+      el("div", { className: "wb-sub", title: d.info, textContent: d.info }),
+      [notice, diff.root],
+    );
+    closeMain = diff.destroy;
+    diff.layout();
+  }
+
+  async function select(key) {
+    if (key === selected || !confirmDiscard()) return;
+    selected = key;
+    drawHistory(false);
+    try {
+      if (key === "current") {
+        showCurrent();
+      } else if (key === "base") {
+        showDiff({
+          before: doc.base.content,
+          after: doc.content,
+          beforeLabel: doc.base.label,
+          afterLabel: "Current",
+          info: `${doc.base.label} compared with the current file`,
+          newer: 0,
+        });
+      } else {
+        const seq = openSeq;
+        const change = await api(historyUrl(`/${key}`));
+        if (seq !== openSeq || selected !== key) return;
+        const index = entries.findIndex((e) => e.commit === key);
+        const entry = entries[index];
+        // null: the file did not exist on that side of the commit.
+        showDiff({
+          before: change.before === null ? "" : change.before,
+          after: change.after === null ? "" : change.after,
+          beforeLabel: change.before === null ? "Before (file did not exist)" : "Before",
+          afterLabel: change.after === null ? "After (file removed)" : "After",
+          info: `${fmtTime(entry.timestamp).slice(0, 16)} · +${entry.added} −${entry.removed} · ${entry.subject}`,
+          newer: index,
+        });
+      }
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function open(nextDoc) {
+    const seq = ++openSeq;
+    doc = nextDoc;
+    selected = "current";
+    entries = [];
+    showCurrent();
+    drawHistory(doc.history !== null);
+    if (doc.history === null) return;
+    const res = await api(historyUrl(""));
+    if (seq !== openSeq) return;
+    entries = res.entries;
+    drawHistory(false);
+  }
+
+  function empty(text) {
+    openSeq++;
+    doc = null;
+    isDirty = () => false;
+    closeMain();
+    closeMain = () => {};
+    histPanel.replaceChildren(el("div", { className: "wb-panel-title", textContent: "History" }));
+    mainPanel.replaceChildren(el("div", { className: "empty-state", textContent: text }));
+  }
+
+  empty("Select a file.");
+  return { root, open, empty, confirmDiscard };
+}
+
+// ============================================================
 // Section 4: #prompts
 // ============================================================
 
@@ -1102,7 +1591,7 @@ async function renderPrompts(seq) {
   else if (listing.prompts.length > 0) selected = { kind: "prompt", name: listing.prompts[0].name };
 
   const listScroll = el("div", { className: "list-scroll" });
-  const detailHost = el("div");
+  const wb = createWorkbench("prompts", el("section", { className: "card list-panel" }, listScroll));
 
   function drawList() {
     listScroll.replaceChildren();
@@ -1151,67 +1640,55 @@ async function renderPrompts(seq) {
   }
 
   async function selectItem(kind, name) {
-    selected = { kind, name };
-    drawList();
-    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading..." }));
+    if (!wb.confirmDiscard()) return;
     try {
-      if (kind === "persona") await loadPersona(name);
-      else await loadPrompt(name);
+      await openItem(kind, name);
     } catch (err) {
       showError(err);
     }
   }
 
-  async function refreshListing() {
-    listing = await api("/api/admin/prompts");
+  async function openItem(kind, name) {
+    selected = { kind, name };
     drawList();
+    const doc = kind === "persona" ? await personaDoc(name) : await promptDoc(name);
+    if (seq !== renderSeq) return;
+    await wb.open(doc);
   }
 
-  async function loadPersona(name) {
-    const p = await api(`/api/admin/persona/${encodeURIComponent(name)}`);
-    if (seq !== renderSeq) return;
-    const editor = el("textarea", { className: "code-editor", value: p.content });
-    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save" });
+  async function reload(kind, name) {
+    listing = await api("/api/admin/prompts");
+    await openItem(kind, name);
+  }
+
+  async function personaDoc(name) {
+    const url = `/api/admin/persona/${encodeURIComponent(name)}`;
+    const p = await api(url);
     const badges = [];
     if (p.required) badges.push(badge("required", "accent"));
     if (!p.exists) badges.push(badge("not created yet", "warn"));
-
-    const form = el(
-      "form",
-      {
-        className: "card",
-        onSubmit: (e) => {
-          e.preventDefault();
-          runAction(saveBtn, async () => {
-            const res = await api(`/api/admin/persona/${encodeURIComponent(name)}`, {
-              method: "PUT",
-              body: { content: editor.value },
-            });
-            showOk(res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`);
-            await refreshListing();
-            await loadPersona(name);
-          });
-        },
+    return {
+      title: p.name,
+      badges,
+      note: null,
+      content: p.content,
+      readOnly: false,
+      saveLabel: "Save",
+      actions: [],
+      history: { kind: "persona", name },
+      historyEmptyText: "No changes recorded yet.",
+      base: null,
+      save: async (content) => {
+        const res = await api(url, { method: "PUT", body: { content } });
+        return res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
       },
-      el(
-        "div",
-        { className: "card-head" },
-        el("div", { className: "badge-row" }, el("h2", { className: "mono", textContent: p.name }), badges),
-        saveBtn,
-      ),
-      el("div", { className: "card-body field" }, editor),
-    );
-    detailHost.replaceChildren(form);
+      reload: () => reload("persona", name),
+    };
   }
 
-  async function loadPrompt(name) {
-    const pr = await api(`/api/admin/prompts/${encodeURIComponent(name)}`);
-    if (seq !== renderSeq) return;
-
-    // When no override exists yet, prefill the editor with the shipped default so editing starts from it.
-    const initialOverride = pr.override !== null ? pr.override : (pr.shipped !== null ? pr.shipped : "");
-    const editor = el("textarea", { className: "code-editor", value: initialOverride });
-    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save override" });
+  async function promptDoc(name) {
+    const url = `/api/admin/prompts/${encodeURIComponent(name)}`;
+    const pr = await api(url);
     const resetBtn = el("button", {
       type: "button",
       className: "btn btn-danger",
@@ -1220,14 +1697,12 @@ async function renderPrompts(seq) {
       onClick: () => {
         if (!confirm(`Remove override for "${name}" and restore shipped default?`)) return;
         runAction(resetBtn, async () => {
-          const res = await api(`/api/admin/prompts/${encodeURIComponent(name)}`, { method: "DELETE" });
+          const res = await api(url, { method: "DELETE" });
           showOk(res.commit !== null ? `Reset ${name} to default (${res.commit.slice(0, 7)}).` : `Reset ${name} to default.`);
-          await refreshListing();
-          await loadPrompt(name);
+          await reload("prompt", name);
         });
       },
     });
-
     const placeholderRow = pr.placeholders.length > 0
       ? el(
           "div",
@@ -1236,69 +1711,33 @@ async function renderPrompts(seq) {
           pr.placeholders.map((ph) => badge(`{{${ph}}}`, "muted")),
         )
       : null;
-
-    const shippedPane = el(
-      "div",
-      { className: "field" },
-      el("label", { textContent: "Shipped default (read-only)" }),
-      pr.shipped !== null
-        ? el("pre", { className: "readonly-pre", textContent: pr.shipped })
-        : el("div", { className: "readonly-pre muted", textContent: "No shipped default (custom override only)." }),
-    );
-    const overridePane = el(
-      "div",
-      { className: "field" },
-      el("label", { textContent: pr.has_override ? `Override (brain/prompts/${name}.md)` : "Override (unsaved)" }),
-      editor,
-    );
-
-    const form = el(
-      "form",
-      {
-        className: "card",
-        onSubmit: (e) => {
-          e.preventDefault();
-          runAction(saveBtn, async () => {
-            const res = await api(`/api/admin/prompts/${encodeURIComponent(name)}`, {
-              method: "PUT",
-              body: { content: editor.value },
-            });
-            showOk(res.commit !== null ? `Saved prompt ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`);
-            await refreshListing();
-            await loadPrompt(name);
-          });
-        },
+    return {
+      title: pr.name,
+      badges: [pr.has_override ? badge(pr.shipped !== null ? "override" : "custom", "accent") : badge("default", "muted")],
+      note: placeholderRow,
+      // Without an override the editor starts from the shipped default, so editing begins from it.
+      content: pr.override !== null ? pr.override : (pr.shipped !== null ? pr.shipped : ""),
+      readOnly: false,
+      saveLabel: "Save override",
+      actions: [resetBtn],
+      history: { kind: "prompt", name },
+      historyEmptyText: pr.has_override ? "No changes recorded yet." : "No override yet: this prompt uses the shipped default.",
+      base: pr.shipped !== null ? { label: "Shipped default", content: pr.shipped } : null,
+      save: async (content) => {
+        const res = await api(url, { method: "PUT", body: { content } });
+        return res.commit !== null ? `Saved prompt ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
       },
-      el(
-        "div",
-        { className: "card-head" },
-        el(
-          "div",
-          { className: "badge-row" },
-          el("h2", { className: "mono", textContent: pr.name }),
-          pr.has_override ? badge("override", "accent") : badge("default", "muted"),
-        ),
-        el("div", { className: "head-actions" }, resetBtn, saveBtn),
-      ),
-      el("div", { className: "card-body" }, placeholderRow, el("div", { className: "prompt-compare" }, shippedPane, overridePane)),
-    );
-    detailHost.replaceChildren(form);
+      reload: () => reload("prompt", name),
+    };
   }
 
   view.replaceChildren(
     el("div", { className: "page-head" }, el("h1", { textContent: "Prompts & Persona" })),
-    el(
-      "div",
-      { className: "split" },
-      el("section", { className: "card list-panel" }, listScroll),
-      detailHost,
-    ),
+    wb.root,
   );
 
   drawList();
-  if (selected !== null) {
-    await selectItem(selected.kind, selected.name);
-  }
+  if (selected !== null) await openItem(selected.kind, selected.name);
 }
 
 // ============================================================
@@ -2293,7 +2732,10 @@ async function renderSkills(seq) {
 
   const filterInput = el("input", { type: "search", placeholder: "Filter skills..." });
   const listScroll = el("div", { className: "list-scroll" });
-  const detailHost = el("div");
+  const wb = createWorkbench(
+    "skills",
+    el("section", { className: "card list-panel" }, el("div", { className: "list-controls field" }, filterInput), listScroll),
+  );
 
   function drawList() {
     listScroll.replaceChildren();
@@ -2337,97 +2779,72 @@ async function renderSkills(seq) {
     }
   }
 
-  async function refreshSkills() {
-    skills = (await api("/api/admin/skills")).skills;
-    drawList();
+  async function selectSkill(name) {
+    if (!wb.confirmDiscard()) return;
+    try {
+      await openSkill(name);
+    } catch (err) {
+      showError(err);
+    }
   }
 
-  async function selectSkill(name) {
+  async function reload(name) {
+    skills = (await api("/api/admin/skills")).skills;
+    await openSkill(name);
+  }
+
+  async function openSkill(name) {
     selectedName = name;
     drawList();
-    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading skill..." }));
-    try {
-      const s = await api(`/api/admin/skills/${encodeURIComponent(name)}`);
-      if (seq !== renderSeq) return;
+    const url = `/api/admin/skills/${encodeURIComponent(name)}`;
+    const s = await api(url);
+    if (seq !== renderSeq) return;
 
-      const editor = el("textarea", { className: "code-editor", value: s.content, readOnly: s.shipped });
-      const toggleBtn = el("button", {
-        type: "button",
-        className: "btn btn-ghost",
-        disabled: s.shipped,
-        textContent: s.enabled ? "Disable" : "Enable",
-        onClick: () => runAction(toggleBtn, async () => {
-          const res = await api(`/api/admin/skills/${encodeURIComponent(s.name)}/enabled`, {
-            method: "POST",
-            body: { enabled: !s.enabled },
-          });
+    const toggleBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost",
+      disabled: s.shipped,
+      textContent: s.enabled ? "Disable" : "Enable",
+      onClick: () => {
+        if (!wb.confirmDiscard()) return;
+        runAction(toggleBtn, async () => {
+          const res = await api(`${url}/enabled`, { method: "POST", body: { enabled: !s.enabled } });
           showOk(res.commit !== null
             ? `${res.skill.enabled ? "Enabled" : "Disabled"} ${s.name} (${res.commit.slice(0, 7)}).`
             : `${s.name} unchanged.`);
-          await refreshSkills();
-          await selectSkill(s.name);
-        }),
-      });
-      const saveBtn = el("button", {
-        type: "submit",
-        className: "btn btn-primary",
-        disabled: s.shipped,
-        textContent: "Save SKILL.md",
-      });
-
-      const metaBadges = [
+          await reload(s.name);
+        });
+      },
+    });
+    await wb.open({
+      title: s.name,
+      badges: [
         s.enabled ? badge("enabled", "ok") : badge("disabled", "muted"),
         s.shipped ? badge("shipped (read-only)", "accent") : null,
         s.model !== null ? badge(`model: ${s.model}`, "muted") : null,
         s.effort !== null ? badge(`effort: ${s.effort}`, "muted") : null,
         el("span", {
-          className: "muted",
-          style: "font-size:.8rem",
+          className: "muted wb-usage",
           textContent: s.use_count > 0 && s.last_used_at !== null
             ? `${s.use_count} use${s.use_count === 1 ? "" : "s"} · last ${fmtTime(s.last_used_at)}`
             : "Never used",
         }),
-      ];
-
-      const form = el(
-        "form",
-        {
-          className: "card",
-          onSubmit: (e) => {
-            e.preventDefault();
-            runAction(saveBtn, async () => {
-              const res = await api(`/api/admin/skills/${encodeURIComponent(s.name)}`, {
-                method: "PUT",
-                body: { content: editor.value },
-              });
-              showOk(res.commit !== null ? `Saved skill ${s.name} (${res.commit.slice(0, 7)}).` : `No changes in ${s.name}.`);
-              await refreshSkills();
-              await selectSkill(s.name);
-            });
-          },
-        },
-        el(
-          "div",
-          { className: "card-head" },
-          el(
-            "div",
-            null,
-            el("h2", { className: "mono", textContent: s.name }),
-            el("div", { className: "badge-row", style: "margin-top:6px" }, metaBadges),
-          ),
-          el("div", { className: "head-actions" }, toggleBtn, saveBtn),
-        ),
-        el(
-          "div",
-          { className: "card-body field" },
-          s.description !== null ? el("div", { className: "muted", style: "margin-bottom:6px", textContent: s.description }) : null,
-          editor,
-        ),
-      );
-      detailHost.replaceChildren(form);
-    } catch (err) {
-      showError(err);
-    }
+      ],
+      note: s.description !== null ? el("div", { className: "muted wb-note", textContent: s.description }) : null,
+      content: s.content,
+      readOnly: s.shipped,
+      saveLabel: "Save SKILL.md",
+      actions: [toggleBtn],
+      // A shipped skill is a link into the source tree: the brain holds no versions of it.
+      history: s.shipped ? null : { kind: "skill", name: s.name },
+      historyEmptyText: s.shipped ? "Shipped skill: read-only, no history here." : "No changes recorded yet.",
+      base: null,
+      save: async (content) => {
+        const res = await api(url, { method: "PUT", body: { content } });
+        return res.commit !== null ? `Saved skill ${s.name} (${res.commit.slice(0, 7)}).` : `No changes in ${s.name}.`;
+      },
+      reload: () => reload(s.name),
+    });
   }
 
   filterInput.addEventListener("input", () => {
@@ -2441,21 +2858,13 @@ async function renderSkills(seq) {
       "div",
       { className: "stack" },
       el("div", { className: "inline-notice", textContent: "Frontmatter effort: is applied by the CLI; model: is applied by the harness for the main agent only." }),
-      el(
-        "div",
-        { className: "split split-wide" },
-        el("section", { className: "card list-panel" }, el("div", { className: "list-controls field" }, filterInput), listScroll),
-        detailHost,
-      ),
+      wb.root,
     ),
   );
 
   drawList();
-  if (selectedName !== null) {
-    await selectSkill(selectedName);
-  } else {
-    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "No skills installed." }));
-  }
+  if (selectedName !== null) await openSkill(selectedName);
+  else wb.empty("No skills installed.");
 }
 
 // ============================================================
@@ -3634,7 +4043,6 @@ async function renderMemory(seq) {
   let selected = listing.files.length > 0 ? listing.files[0].name : null;
 
   const listScroll = el("div", { className: "list-scroll" });
-  const detailHost = el("div");
 
   function sizeLabel(n) {
     return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
@@ -3650,7 +4058,9 @@ async function renderMemory(seq) {
             type: "button",
             className: "list-btn",
             "aria-current": f.name === selected ? "true" : "false",
-            onClick: () => selectFile(f.name).catch(showError),
+            onClick: () => {
+              if (wb.confirmDiscard()) selectFile(f.name).catch(showError);
+            },
           },
           el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: f.name }), badge(sizeLabel(f.size), "muted")),
         ),
@@ -3666,15 +4076,12 @@ async function renderMemory(seq) {
   async function selectFile(name) {
     selected = name;
     drawList();
-    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading..." }));
     const f = await api(fileUrl(name));
     if (seq !== renderSeq) return;
-    drawEditor(name, f.content);
+    await openEditor(name, f.content);
   }
 
-  function drawEditor(name, content) {
-    const editor = el("textarea", { className: "code-editor", value: content });
-    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save" });
+  async function openEditor(name, content) {
     const deleteBtn = PROTECTED.includes(name)
       ? null
       : el("button", {
@@ -3687,29 +4094,30 @@ async function renderMemory(seq) {
               await api(fileUrl(name), { method: "DELETE" });
               showOk(`Deleted ${name}.`);
               await refreshListing();
-              selected = listing.files[0].name;
-              await selectFile(selected);
+              await selectFile(listing.files[0].name);
             });
           },
         });
-    detailHost.replaceChildren(
-      el(
-        "form",
-        {
-          className: "card",
-          onSubmit: (e) => {
-            e.preventDefault();
-            runAction(saveBtn, async () => {
-              await api(fileUrl(name), { method: "PUT", body: { content: editor.value } });
-              showOk(`Saved ${name}.`);
-              await refreshListing();
-            });
-          },
-        },
-        el("div", { className: "card-head" }, el("h2", { className: "mono", textContent: name }), el("div", { className: "head-actions" }, deleteBtn, saveBtn)),
-        el("div", { className: "card-body field" }, editor),
-      ),
-    );
+    await wb.open({
+      title: name,
+      badges: [],
+      note: null,
+      content,
+      readOnly: false,
+      saveLabel: "Save",
+      actions: [deleteBtn],
+      history: { kind: "memory", name },
+      historyEmptyText: "No changes recorded yet.",
+      base: null,
+      save: async (text) => {
+        const res = await api(fileUrl(name), { method: "PUT", body: { content: text } });
+        return res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
+      },
+      reload: async () => {
+        await refreshListing();
+        await selectFile(name);
+      },
+    });
   }
 
   const newName = el("input", { type: "text", className: "mono", placeholder: "new-file.md", pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*\\.md", required: true });
@@ -3723,20 +4131,19 @@ async function renderMemory(seq) {
         if (!NAME_RE.test(v)) return showError(new Error("Name must match [A-Za-z0-9][A-Za-z0-9._-]*.md"));
         const name = `memory/${v}`;
         if (listing.files.some((f) => f.name === name)) return showError(new Error(`${name} already exists`));
+        if (!wb.confirmDiscard()) return;
         newName.value = "";
         selected = name;
         drawList();
-        drawEditor(name, "");
+        openEditor(name, "").catch(showError);
       },
     },
     el("div", { className: "field" }, el("label", { textContent: "New file in memory/" }), newName),
     el("button", { type: "submit", className: "btn btn-ghost btn-sm", textContent: "New file" }),
   );
 
-  view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Memory" })),
-    el("div", { className: "split" }, el("section", { className: "card list-panel" }, listScroll, newForm), detailHost),
-  );
+  const wb = createWorkbench("memory", el("section", { className: "card list-panel" }, listScroll, newForm));
+  view.replaceChildren(el("div", { className: "page-head" }, el("h1", { textContent: "Memory" })), wb.root);
   drawList();
   if (selected !== null) await selectFile(selected);
 }

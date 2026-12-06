@@ -55,6 +55,16 @@ class BrainCommitDetail:
     diff: str
 
 
+@dataclass(frozen=True)
+class FileChange:
+    commit: str
+    short: str
+    subject: str
+    timestamp: int        # unix seconds
+    added: int            # lines this commit added to the file
+    removed: int          # lines this commit removed from the file
+
+
 def _run_git(brain_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -242,6 +252,84 @@ def show_commit(brain_dir: Path, sha: str) -> BrainCommitDetail:
         files=bc.files,
         diff=bc.diff,
     )
+
+
+def history_paths(kind: str, name: str) -> tuple[str, ...]:
+    """Brain-relative paths whose commits are the history of one admin-editable file. kind is "persona", "prompt"
+    or "skill"; a skill has two because disabling renames its file. ValueError on a bad kind or name, KeyError on
+    an unknown persona file."""
+    from pris.core.config import BRAIN_DIR, PROMPTS_DIR, SKILLS_DIR
+
+    if kind == "persona":
+        if name not in PERSONA_FILES:
+            raise KeyError(name)
+        return (name,)
+    if kind == "prompt":
+        _validate_prompt_name(name)
+        return ((PROMPTS_DIR / f"{name}.md").relative_to(BRAIN_DIR).as_posix(),)
+    if kind == "skill":
+        if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
+            raise ValueError(f"invalid skill name: {name!r}")
+        skill_dir = (SKILLS_DIR / name).relative_to(BRAIN_DIR).as_posix()
+        return (f"{skill_dir}/SKILL.md", f"{skill_dir}/SKILL.md.disabled")
+    raise ValueError(f"unknown history kind: {kind!r}")
+
+
+def file_history(brain_dir: Path, rel_paths: Sequence[str], limit: int = 200) -> list[FileChange]:
+    """Commits that changed any of rel_paths, newest first, with the lines each one added and removed there.
+    A path that was never committed has no entries."""
+    out = _git(
+        brain_dir,
+        "log",
+        "--root",
+        "-M",
+        "-n",
+        str(limit),
+        "--format=%x1e%H%x1f%s%x1f%ct%x1f",
+        "--numstat",
+        "--",
+        *rel_paths,
+    )
+    changes: list[FileChange] = []
+    for chunk in out.split("\x1e")[1:]:
+        sha, subject, ts_str, rest = chunk.split("\x1f", 3)
+        added = removed = 0
+        for line in rest.splitlines():
+            if not line:
+                continue
+            plus, minus, _path = line.split("\t", 2)
+            # numstat prints "-" for a binary file, which has no line counts.
+            if plus != "-":
+                added += int(plus)
+                removed += int(minus)
+        changes.append(FileChange(commit=sha, short=sha[:7], subject=subject, timestamp=int(ts_str), added=added, removed=removed))
+    return changes
+
+
+def _blob_at(brain_dir: Path, rev: str, rel_paths: Sequence[str]) -> str | None:
+    """Content at rev of the one of rel_paths that exists there; None when the file did not exist at rev."""
+    present = [line for line in _git(brain_dir, "ls-tree", "--name-only", rev, "--", *rel_paths).splitlines() if line]
+    if not present:
+        return None
+    return _git(brain_dir, "show", f"{rev}:{present[0]}")
+
+
+def file_change(brain_dir: Path, rel_paths: Sequence[str], sha: str) -> dict:
+    """The file before and after one commit: {'commit': str, 'before': str | None, 'after': str | None}; None
+    means the file did not exist on that side. ValueError on a malformed sha, KeyError on an unknown one."""
+    if not isinstance(sha, str) or _SHA_RE.fullmatch(sha) is None:
+        raise ValueError(f"invalid commit sha: {sha!r}")
+    res = _run_git(brain_dir, "rev-parse", "--verify", f"{sha}^{{commit}}")
+    if res.returncode != 0:
+        raise KeyError(sha)
+    full_sha = res.stdout.strip()
+    # The first word is the commit itself; a root commit has no parent after it.
+    parents = _git(brain_dir, "rev-list", "--parents", "-n", "1", full_sha).split()[1:]
+    return {
+        "commit": full_sha,
+        "before": _blob_at(brain_dir, parents[0], rel_paths) if parents else None,
+        "after": _blob_at(brain_dir, full_sha, rel_paths),
+    }
 
 
 def _placeholders(text: str) -> list[str]:
