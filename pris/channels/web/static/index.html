@@ -18,6 +18,9 @@
 </button>
 <div id="identity">
   <span id="who"></span>
+  <button class="corner" id="link-btn" type="button" aria-label="Link Telegram" title="Link Telegram" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 4 3.5 10.8l5.6 2.1 2.1 5.6L20.5 4Z"/><path d="m9.1 12.9 4.6-3.6"/></svg>
+  </button>
 </div>
 <button class="corner" id="share-btn" type="button" aria-label="Copy conversation link" title="Copy link" hidden>
   <svg class="link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
@@ -82,6 +85,15 @@
     <p id="name-error" class="sheet-error" role="alert" hidden></p>
     <button class="sheet-go" type="submit">Continue</button>
   </form>
+</dialog>
+
+<dialog id="link-dialog" class="sheet" aria-labelledby="link-title">
+  <div class="sheet-body">
+    <h2 id="link-title">Link Telegram</h2>
+    <p id="link-note" class="sheet-text"></p>
+    <output id="link-code"></output>
+    <button class="sheet-go" id="link-close" type="button">Close</button>
+  </div>
 </dialog>
 
 <template id="turn-tpl">

@@ -35,7 +35,7 @@ from pris.channels.telegram.format import (
     tg_len,
 )
 from pris.channels.telegram.progress import Progress
-from pris.core import db, permissions, users
+from pris.core import db, permissions, users, websessions
 from pris.core.commands import (
     COMMAND_RE,
     KNOWN_COMMANDS,
@@ -511,6 +511,13 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     @dp.message(F.text | F.caption | F.photo | F.voice | F.audio | F.document)
     async def handle_message(msg: Message) -> None:
         cur_cfg = load_config()
+        # A link code from the web chat. It is read only in a private chat, and from anybody: this is how a
+        # person without an account gets one. A wrong or throttled code goes on as any other message.
+        if msg.chat.type == "private" and msg.text is not None and websessions.looks_like_code(msg.text):
+            result = websessions.redeem_link_code(msg.text, str(msg.from_user.id))
+            if result.status == "linked":
+                await reply_plain(bot, msg, f"linked: {result.user.name}.")
+                return
         user = _allowed_user(msg.from_user)
         if user is None:
             return

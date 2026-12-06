@@ -18,6 +18,10 @@ const who = document.getElementById("who");
 const nameDialog = document.getElementById("name-dialog");
 const nameInput = document.getElementById("name-input");
 const nameError = document.getElementById("name-error");
+const linkBtn = document.getElementById("link-btn");
+const linkDialog = document.getElementById("link-dialog");
+const linkNote = document.getElementById("link-note");
+const linkCode = document.getElementById("link-code");
 const behindDrawer = [document.querySelector("main"), historyBtn, document.getElementById("identity"), shareBtn, document.getElementById("new-btn")];
 
 let current = null;   // conversation id
@@ -30,6 +34,7 @@ let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter in the history drawer; "" = all channels
 let me = null;        // {name, linked, uploads, browser} from /api/me; null until this browser has a session
+let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
 
 const MAX_IMAGES = 5;
 const MAX_FILES = 10;
@@ -1463,6 +1468,7 @@ function applyMe(data) {
   me = data;
   who.textContent = me.name;
   attachBtn.hidden = !me.uploads;
+  linkBtn.hidden = me.linked;
 }
 
 // Runs once this browser has a session: on load with a cookie, or after the name prompt.
@@ -1497,6 +1503,37 @@ document.getElementById("name-form").onsubmit = async (e) => {
 // Nothing works without a session, so Esc does not dismiss the prompt.
 nameDialog.addEventListener("cancel", (e) => e.preventDefault());
 nameDialog.addEventListener("close", () => { if (me === null) nameDialog.showModal(); });
+
+linkBtn.onclick = async () => {
+  const r = await call("/api/link-code", { method: "POST" });
+  // 409: Telegram is off on this server, or another tab linked this browser. The server's words say which.
+  if (r.status === 409) {
+    linkNote.textContent = await errorDetail(r);
+    linkCode.hidden = true;
+    linkDialog.showModal();
+    return;
+  }
+  if (!r.ok) throw new Error(`link code: HTTP ${r.status} ${await errorDetail(r)}`);
+  const { code, expires_at } = await r.json();
+  linkNote.textContent = "Send this code to the bot on Telegram, in a private chat. It works once, for 10 minutes.";
+  linkCode.textContent = code;
+  linkCode.hidden = false;
+  linkDialog.showModal();
+  linkPoll = setInterval(async () => {
+    if (Date.now() / 1000 >= expires_at) { linkDialog.close(); return; }
+    const m = await call("/api/me");
+    if (!m.ok) throw new Error(`me: HTTP ${m.status}`);
+    const data = await m.json();
+    if (!data.linked) return;
+    // Linked: the page now speaks as the account, with its name, permissions and commands.
+    applyMe(data);
+    loadCommands();
+    linkDialog.close();
+  }, 2000);
+};
+document.getElementById("link-close").onclick = () => linkDialog.close();
+// Every way out of the dialog (the button, Esc, the link landing, the code expiring) ends the polling.
+linkDialog.addEventListener("close", () => { clearInterval(linkPoll); linkPoll = null; });
 
 async function boot() {
   const r = await fetch("/api/me");

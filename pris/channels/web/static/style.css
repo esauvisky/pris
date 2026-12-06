@@ -69,6 +69,7 @@ body.empty #new-btn { visibility: hidden; }
   right: calc(max(14px, env(safe-area-inset-right)) + 5.25rem + 12px);
   height: 2.625rem; display: flex; align-items: center; gap: 2px; pointer-events: none;
 }
+#identity .corner { position: static; flex: none; pointer-events: auto; }
 #who { min-width: 0; padding: 0 6px; font-size: .9rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- layout ---------- */
@@ -404,6 +405,12 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 }
 .sheet input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
 .sheet-error { margin: 0; font-size: .86rem; color: #f08a84; }
+.sheet-text { margin: 0; font-size: .92rem; line-height: 1.5; color: var(--ink-soft); }
+#link-code {
+  padding: .7rem 0; border-radius: 9px; background: var(--code-bg); border: 1px solid var(--line);
+  font: 600 1.7rem/1 var(--mono); letter-spacing: .28em; text-indent: .28em; text-align: center; color: var(--accent);
+  user-select: all;
+}
 .sheet-go {
   padding: .6rem 1rem; border: 0; border-radius: 9px; background: var(--accent); color: var(--band); font-weight: 600;
   transition: background-color .15s var(--ease-out);

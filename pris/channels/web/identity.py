@@ -73,3 +73,13 @@ def install_identity_routes(app: FastAPI) -> None:
             secure=_is_secure_request(request),
         )
         return me_view(load_config(), WebIdentity(session, websessions.actor_for_session(session)))
+
+    @app.post("/api/link-code")
+    def link_code(ident: WebIdentity = Depends(require_session)) -> dict:
+        if ident.session.user_id is not None:
+            raise HTTPException(409, "already linked")
+        # The code is redeemed by the Telegram bot: without the telegram section nobody could use one.
+        if load_config().telegram is None:
+            raise HTTPException(409, "telegram is not configured")
+        code, expires_at = websessions.create_link_code(ident.session)
+        return {"code": code, "expires_at": expires_at}
