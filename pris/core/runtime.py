@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, permissions, restart
+from pris.core import brain, db, permissions, restart, skills
 from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
 from pris.core.users import Actor
@@ -302,10 +302,13 @@ def _turn_may_change(turn: Turn, rel_path: str) -> bool:
 def _gate_brain(conversation_id: str, run: Run) -> None:
     """Reverts the brain changes no running turn may make. All turns share one working tree, so a path is kept
     when any turn still running may change it; that turn's own end checks again."""
-    reverted = brain.revert_disallowed(
-        BRAIN_DIR,
-        lambda rel: any(_turn_may_change(r.turn, rel) for r in RUNS.values() if r is run or not r.turn.finished),
-    )
+    def is_allowed(rel: str) -> bool:
+        return any(_turn_may_change(r.turn, rel) for r in RUNS.values() if r is run or not r.turn.finished)
+
+    held = skills.divert_approved_changes(BRAIN_DIR, lambda name: is_allowed(f"skills/{name}/SKILL.md"))
+    if held and not run.turn.finished:
+        db.append_event(conversation_id, {"type": "notice", "text": f"approved skill changes held as proposals: {', '.join(held)}"})
+    reverted = brain.revert_disallowed(BRAIN_DIR, is_allowed)
     if reverted and not run.turn.finished:
         db.append_event(conversation_id, {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"})
 

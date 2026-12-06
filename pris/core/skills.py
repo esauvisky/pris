@@ -1,12 +1,21 @@
 """Skill tiers on top of brain/skills: shipped (a link into the source tree), approved (named in tiers.json) and
-learned (every other skill)."""
+learned (every other skill). A turn's change to an approved skill is held in skill-proposals/ until an admin
+decides."""
+import filecmp
 import json
+import logging
+import shutil
+from collections.abc import Callable
+from pathlib import Path
 
 from pris.core import brain
 from pris.core.brain import BrainCommit
 from pris.core.config import BRAIN_DIR, SKILLS_DIR
 
 TIERS_PATH = SKILLS_DIR / "tiers.json"            # {"approved": [sorted names]}; written only by this module for the admin panel
+PROPOSALS_DIR = BRAIN_DIR / "skill-proposals"     # <name>/ = the changed copy of an approved skill
+
+log = logging.getLogger("pris.skills")
 
 
 def approved_names() -> frozenset[str]:
@@ -68,3 +77,115 @@ def origin(name: str) -> dict | None:
     found = origins()
     # None: never committed. A shipped skill lives in the source tree; a new directory has no commit yet.
     return found[name] if name in found else None
+
+
+def divert_approved_changes(brain_dir: Path, can_edit: Callable[[str], bool]) -> tuple[str, ...]:
+    """Holds a turn's uncommitted changes to approved skills for which can_edit(name) is true. Each changed skill
+    directory is copied to skill-proposals/<name>/ (replacing an older proposal) and committed there as
+    'proposal: <names>', and skills/<name> goes back to the last commit. A deleted approved skill is put back
+    and gets no proposal. Approved skills for which can_edit(name) is false are left dirty so
+    brain.revert_disallowed reverts them as disallowed. Returns the names that have a proposal from this call."""
+    tiers = brain._blob_at(brain_dir, "HEAD", ("skills/tiers.json",))
+    # No tiers.json in the last commit: nothing is approved.
+    if tiers is None:
+        return ()
+    # The committed list, not the working tree's: the turn may have edited the file, and the gate reverts that
+    # after this call.
+    listed = set(json.loads(tiers)["approved"])
+    # Only directories of the last commit: a listed name without one was deleted outside the admin panel.
+    committed = {
+        line.split("/")[1]
+        for line in brain._git(brain_dir, "ls-tree", "-d", "--name-only", "HEAD", "skills/").splitlines()
+    }
+    brain._git(brain_dir, "reset", "--mixed", "HEAD")
+    status = brain._git(brain_dir, "status", "--porcelain=v1", "-z", "-uall", "--", "skills")
+    # Each entry is "XY skills/<name>/<file>"; an entry directly in skills/ belongs to no skill directory.
+    changed = {entry[3:].split("/")[1] for entry in status.split("\x00") if entry.count("/") >= 2}
+
+    held: list[str] = []
+    for name in sorted(changed & listed & committed):
+        # No running turn may edit skills: leave it dirty so brain.revert_disallowed reverts it as disallowed.
+        if not can_edit(name):
+            continue
+        skill_dir = brain_dir / "skills" / name
+        # Deleted, or swapped for a link or a file: there is no skill text to show, and copying a link would
+        # copy what it points to.
+        if skill_dir.is_symlink() or not ((skill_dir / "SKILL.md").is_file() or (skill_dir / "SKILL.md.disabled").is_file()):
+            log.warning("Approved skill %s was deleted in the working tree: restored, no proposal", name)
+        else:
+            proposal_dir = brain_dir / "skill-proposals" / name
+            # An older proposal for the same skill is replaced.
+            if proposal_dir.exists():
+                shutil.rmtree(proposal_dir)
+            shutil.copytree(skill_dir, proposal_dir, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+            held.append(name)
+        if skill_dir.is_symlink() or skill_dir.is_file():
+            skill_dir.unlink()
+        elif skill_dir.is_dir():
+            shutil.rmtree(skill_dir)
+        brain._git(brain_dir, "checkout", "HEAD", "--", f"skills/{name}")
+    if held:
+        brain._git(brain_dir, "add", "-A", "--", *(f"skill-proposals/{name}" for name in held))
+        # Nothing staged: the change is the one the waiting proposal already holds.
+        if brain._has_staged(brain_dir):
+            brain._git(brain_dir, "commit", "-m", f"proposal: {', '.join(held)}")
+    return tuple(held)
+
+
+def proposal_names() -> list[str]:
+    """Names of the approved skills that have a proposal waiting, sorted."""
+    # No directory: no proposal was ever held.
+    if not PROPOSALS_DIR.is_dir():
+        return []
+    return sorted(entry.name for entry in PROPOSALS_DIR.iterdir() if entry.is_dir())
+
+
+def get_proposal(name: str) -> dict:
+    """{"name", "current", "proposed", "other_files"}: the skill file's text in skills/<name> and in the proposal,
+    and the other files that differ between the two directories. KeyError when there is no proposal."""
+    # Membership in the directory listing also rejects names like "..".
+    if name not in proposal_names():
+        raise KeyError(name)
+    roots = (SKILLS_DIR / name, PROPOSALS_DIR / name)
+    texts: list[str] = []
+    for root in roots:
+        enabled = root / "SKILL.md"
+        # A switched-off skill keeps its text in SKILL.md.disabled.
+        texts.append((enabled if enabled.is_file() else root / "SKILL.md.disabled").read_text(encoding="utf-8"))
+    rels = sorted({
+        path.relative_to(root).as_posix()
+        for root in roots
+        for path in root.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    })
+    other: list[str] = []
+    for rel in rels:
+        if rel in ("SKILL.md", "SKILL.md.disabled"):
+            continue
+        current, proposed = roots[0] / rel, roots[1] / rel
+        # Listed when it is on one side only or its bytes differ.
+        if not (current.is_file() and proposed.is_file() and filecmp.cmp(current, proposed, shallow=False)):
+            other.append(rel)
+    return {"name": name, "current": texts[0], "proposed": texts[1], "other_files": other}
+
+
+def accept_proposal(name: str) -> BrainCommit:
+    """Replaces skills/<name> with its proposal and commits 'admin: accept proposal <name>'. KeyError when there
+    is no proposal."""
+    if name not in proposal_names():
+        raise KeyError(name)
+    brain.commit_external(BRAIN_DIR)
+    shutil.rmtree(SKILLS_DIR / name)
+    (PROPOSALS_DIR / name).rename(SKILLS_DIR / name)
+    # The proposal left its directory, so there is a commit.
+    return brain.commit_admin(BRAIN_DIR, f"accept proposal {name}")
+
+
+def discard_proposal(name: str) -> BrainCommit:
+    """Removes the proposal and commits 'admin: discard proposal <name>'. KeyError when there is none."""
+    if name not in proposal_names():
+        raise KeyError(name)
+    brain.commit_external(BRAIN_DIR)
+    shutil.rmtree(PROPOSALS_DIR / name)
+    # The proposal was committed when it was held, so there is a commit.
+    return brain.commit_admin(BRAIN_DIR, f"discard proposal {name}")

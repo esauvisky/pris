@@ -628,6 +628,7 @@
 }
 .wb-usage, .wb-note { font-size: .8rem; }
 .tier-origin { margin-top: 3px; }
+.proposal-files { font-size: .8rem; }
 .wb-body {
   flex: 1;
   min-height: 0;
