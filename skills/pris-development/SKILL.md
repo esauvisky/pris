@@ -20,12 +20,13 @@ Top-level under `$PRIS_ROOT/src`:
 - `skills/`: shipped read-only skills (`pris-development/SKILL.md`), symlinked into `$PRIS_ROOT/brain/skills/` at startup.
 
 Python package `pris/`:
-- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `passwd <user>`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
+- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|trusted|guest> [telegram_id]`, `passwd <user>`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
 - `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
-- `pris/passwd.py`: admin password setter (`python -m pris passwd <user>`).
+- `pris/passwd.py`: account CLI (`python -m pris useradd ...`, `python -m pris passwd <user>`).
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
 - `pris/core/permissions.py`: permission catalog, presets, validation, tool-set and brain-path checks, the per-person permission block of the system prompt (imports nothing from `pris` at module level).
-- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `usage` (per-turn tokens and cost), search and window queries.
+- `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
+- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain commit/revert hooks, `active_turns`, restart notifications.
 - `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/undo`, `/retry`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.

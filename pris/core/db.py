@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
+from pris.core import permissions
 from pris.core.config import DB_PATH, load_config
 
 DELIVER_TARGET = re.compile(r"-?\d+(:\d+)?")
@@ -112,6 +113,20 @@ CREATE TABLE IF NOT EXISTS usage (
     created_at            REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS usage_created ON usage (created_at);
+
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY,            -- str(uuid.uuid4()) for accounts; 'voice' and 'guest' for built-ins
+    name          TEXT NOT NULL,
+    name_key      TEXT NOT NULL UNIQUE,        -- name.casefold()
+    kind          TEXT NOT NULL CHECK (kind IN ('account', 'builtin')),
+    telegram_id   TEXT UNIQUE,                 -- numeric string; NULL = no Telegram; always NULL for built-ins
+    password_hash TEXT,                        -- 'scrypt$...'; NULL = no admin panel password
+    permissions   TEXT NOT NULL,               -- JSON object with every catalog key
+    skills        TEXT NOT NULL,               -- JSON: "all" or a sorted list of skill names
+    profile_path  TEXT,                        -- brain-relative POSIX path; NULL for built-ins
+    created_at    REAL NOT NULL,
+    linked_at     REAL                         -- when telegram_id was last set; NULL = never
+);
 """
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -119,6 +134,20 @@ _conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, isolation_level=N
 _conn.row_factory = sqlite3.Row
 _conn.execute("PRAGMA foreign_keys = ON")
 _conn.executescript(SCHEMA)
+
+
+def _seed_builtin_users() -> None:
+    now = time.time()
+    for user_id, preset_name in (("voice", "trusted"), ("guest", "guest")):
+        _conn.execute(
+            "INSERT OR IGNORE INTO users (id, name, name_key, kind, telegram_id, password_hash, permissions, skills, "
+            "profile_path, created_at, linked_at) VALUES (?, ?, ?, 'builtin', NULL, NULL, ?, ?, NULL, ?, NULL)",
+            (user_id, user_id, user_id, json.dumps(permissions.preset(preset_name)),
+             json.dumps(permissions.PRESET_SKILLS[preset_name]), now),
+        )
+
+
+_seed_builtin_users()
 
 
 def _tz() -> ZoneInfo:
@@ -911,3 +940,66 @@ def conversations_in_window(
         params,
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+_USER_UPDATABLE = frozenset(
+    {"name", "name_key", "telegram_id", "password_hash", "permissions", "skills", "profile_path", "linked_at"}
+)
+
+
+def insert_user(row: dict) -> None:
+    """row has the 11 users columns. permissions and skills are JSON strings. sqlite3.IntegrityError on a
+    duplicate id, name_key or telegram_id."""
+    _conn.execute(
+        "INSERT INTO users (id, name, name_key, kind, telegram_id, password_hash, permissions, skills, "
+        "profile_path, created_at, linked_at) VALUES (:id, :name, :name_key, :kind, :telegram_id, :password_hash, "
+        ":permissions, :skills, :profile_path, :created_at, :linked_at)",
+        row,
+    )
+
+
+def get_user_row(user_id: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def get_user_row_by_name_key(name_key: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM users WHERE name_key = ?", (name_key,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def get_user_row_by_telegram_id(telegram_id: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def list_user_rows() -> list[dict]:
+    """Accounts by name_key, then the built-ins: voice, guest."""
+    rows = _conn.execute(
+        "SELECT * FROM users ORDER BY kind = 'builtin', kind = 'builtin' AND id = 'guest', name_key"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_user_row(user_id: str, **columns) -> None:
+    """Sets the given columns; a None value stores NULL. ValueError on a column that cannot be updated,
+    KeyError when there is no such row."""
+    unknown = sorted(set(columns) - _USER_UPDATABLE)
+    if unknown:
+        raise ValueError(f"users columns cannot be updated: {', '.join(unknown)}")
+    assignments = ", ".join(f"{name} = ?" for name in columns)
+    cur = _conn.execute(f"UPDATE users SET {assignments} WHERE id = ?", (*columns.values(), user_id))
+    if cur.rowcount == 0:
+        raise KeyError(user_id)
+
+
+def delete_user_row(user_id: str) -> None:
+    cur = _conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    if cur.rowcount == 0:
+        raise KeyError(user_id)
+
+
+def last_activity_by_user() -> dict[str, float]:
+    """conversations.user_id -> newest last_activity_at of that user's conversations."""
+    rows = _conn.execute("SELECT user_id, MAX(last_activity_at) AS at FROM conversations GROUP BY user_id").fetchall()
+    return {r["user_id"]: r["at"] for r in rows}

@@ -12,10 +12,10 @@ src/
 ├── templates/              # starter persona files for `pris init`
 ├── skills/                 # shipped read-only skills (pris-development/)
 └── pris/
-    ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, passwd <user>
+    ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <preset> [telegram_id], passwd <user>
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
-    ├── passwd.py           # set an admin password (`python -m pris passwd <user>`)
-    ├── core/               # config, permissions, db, agent, runtime, commands, speculation, speech, brain, status, restart
+    ├── passwd.py           # account CLI: add an account (`useradd`), set an admin panel password (`passwd`)
+    ├── core/               # config, permissions, users, db, agent, runtime, commands, speculation, speech, brain, status, restart
     ├── channels/           # web/ (app.py, auth.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
     └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system)
 ```

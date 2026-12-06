@@ -461,6 +461,21 @@ if __name__ == "__main__":
         except (KeyError, ValueError) as e:
             print(f"error: {e}", file=sys.stderr)
             sys.exit(1)
+    elif len(argv) in (3, 4) and argv[0] == "useradd":
+        if "PRIS_ROOT" not in os.environ:
+            print("error: PRIS_ROOT is not set", file=sys.stderr)
+            sys.exit(1)
+        from pris.passwd import add_user
+
+        try:
+            # The Telegram id is an optional fourth argument.
+            add_user(argv[1], argv[2], argv[3] if len(argv) == 4 else None)
+        except (ValueError, FileExistsError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
     else:
-        print("usage: python -m pris [init <root> | passwd <user>]", file=sys.stderr)
+        print(
+            "usage: python -m pris [init <root> | useradd <name> <admin|trusted|guest> [telegram_id] | passwd <user>]",
+            file=sys.stderr,
+        )
         sys.exit(2)

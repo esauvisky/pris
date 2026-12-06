@@ -1,6 +1,7 @@
 import getpass
 import sys
 
+from pris.core import users
 from pris.core.config import load_config, set_user_password
 
 
@@ -32,3 +33,8 @@ def set_password(username: str, password: str | None = None) -> None:
     print(f"Password updated for {username}.")
     if generated_secret:
         print("Generated web.session_secret.")
+
+
+def add_user(name: str, preset: str, telegram_id: str | None) -> None:
+    user = users.create_user(name, preset=preset, telegram_id=telegram_id)
+    print(f"Created {user.name} ({user.id}) with the {preset} preset.")
