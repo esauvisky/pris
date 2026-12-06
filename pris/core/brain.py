@@ -770,15 +770,17 @@ def sync_shipped_skills(
     return names
 
 
-def is_reflect_allowed(rel_path: str, *, shipped_skills: frozenset[str] | None = None) -> bool:
-    """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection."""
+def is_reflect_allowed(rel_path: str, *, shipped_skills: frozenset[str] | None = None, allow_skills: bool = True) -> bool:
+    """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection. With
+    allow_skills false every skills/ path is refused: no conversation of the day is of somebody who may edit
+    skills."""
     if rel_path in REFLECT_ALLOWED_FILES:
         return True
     if not rel_path.startswith(REFLECT_ALLOWED_PREFIXES):
         return False
     if rel_path.startswith("skills/"):
         # tiers.json is written by the admin panel only.
-        if rel_path == "skills/tiers.json":
+        if not allow_skills or rel_path == "skills/tiers.json":
             return False
         parts = rel_path.split("/")
         shipped = shipped_skill_names() if shipped_skills is None else shipped_skills

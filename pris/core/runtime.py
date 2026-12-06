@@ -295,7 +295,7 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
 def _turn_may_change(turn: Turn, rel_path: str) -> bool:
     # Reflection is not a person: it has its own list of paths.
     if turn.channel == "reflect":
-        return brain.is_reflect_allowed(rel_path)
+        return brain.is_reflect_allowed(rel_path, allow_skills=turn.actor.permissions["edit_skills"])
     return permissions.may_change_brain_path(turn.actor.permissions, rel_path, turn.actor.profile_path)
 
 

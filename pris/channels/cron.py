@@ -3,7 +3,7 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -205,13 +205,15 @@ async def scheduler_loop(bot: Bot, stop_event: asyncio.Event) -> None:
         status.set_channel_state("cron", "down")
 
 
-def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple[str, int]:
+def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple[str, int, bool]:
     """Formats turns whose user event timestamp satisfies start_ts <= at < end_ts across all
     conversations from db.conversations_in_window(start_ts, end_ts, exclude_sources=('reflect',)).
     Leaves out conversations of somebody who no longer resolves to an actor or who lacks learn_from_chats.
-    Scrubs cfg.secret_values() from the output. Returns (markdown_text, conversation_count)."""
+    Scrubs cfg.secret_values() from the output. Returns (markdown_text, conversation_count, may_edit_skills):
+    the third is true when an included conversation is of somebody who holds edit_skills."""
     convs = db.conversations_in_window(start_ts, end_ts, exclude_sources=("reflect",))
     sections: list[str] = []
+    may_edit_skills = False
     for conv in convs:
         try:
             actor = users.actor_for_id(conv["user_id"])
@@ -235,7 +237,10 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
         first_ts = datetime.fromtimestamp(window_turns[0][0]["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M %Z")
         # None: a system actor or a built-in has no profile file.
         profile = "none" if actor.profile_path is None else actor.profile_path
-        lines = [f"## [{conv['source']}] {actor.name} - {conv['title']} ({conv['id']}, {first_ts}) [profile: {profile}]"]
+        # Reflection may create or change skills only from conversations of people who may edit skills.
+        can_skill = permissions.allows(actor.permissions, "edit_skills")
+        may_edit_skills = may_edit_skills or can_skill
+        lines = [f"## [{conv['source']}] {actor.name} - {conv['title']} ({conv['id']}, {first_ts}) [profile: {profile}] [skills: {'yes' if can_skill else 'no'}]"]
         for turn in window_turns:
             user_ev = turn[0]
             user_ts = datetime.fromtimestamp(user_ev["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M")
@@ -306,8 +311,8 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
                     lines.append(f"- Turn failed: {msg}")
         sections.append("\n\n".join(lines))
     if not sections:
-        return "", 0
-    return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections)
+        return "", 0, False
+    return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections), may_edit_skills
 
 
 async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> ReflectionResult:
@@ -328,7 +333,7 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             start_ts = end_ts - 86400.0
             label = now_dt.date().isoformat()
 
-        transcripts, count = format_day_transcripts(cfg, start_ts, end_ts)
+        transcripts, count, may_edit_skills = format_day_transcripts(cfg, start_ts, end_ts)
         if count == 0:
             log.info("Nightly reflection %s skipped: no conversations in window", label)
             return ReflectionResult(
@@ -357,11 +362,14 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             shipped_skills=", ".join(shipped) if shipped else "none",
         )
         log.info("Running nightly reflection %s (%d conversations, %s)", label, count, conversation_id)
+        # Reflection is not a person, but it may touch skills only on a day with a conversation of somebody who may.
+        reflect_actor = users.system_actor("reflect")
+        reflect_actor = replace(reflect_actor, permissions=reflect_actor.permissions | {"edit_skills": may_edit_skills})
         started = await start_or_steer(
             cfg,
             conversation_id,
             source="reflect",
-            actor=users.system_actor("reflect"),
+            actor=reflect_actor,
             prompt=prompt,
             images=[],
             user_event={
