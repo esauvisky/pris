@@ -227,7 +227,9 @@ async def stop_turn(conversation_id: str) -> bool:
     if not is_running(conversation_id):
         return False
     run = RUNS[conversation_id]
-    if db.cancel_pending_questions_for_conversation(conversation_id):
+    closed_q = db.cancel_pending_questions_for_conversation(conversation_id)
+    closed_a = db.timeout_purchase_approvals_for_conversation(conversation_id)
+    if closed_q or closed_a:
         run.notify()
     already_stopping = run.stop_requested
     run.stop_requested = True
@@ -428,9 +430,7 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                 queue.put_nowait(None)
             db.cancel_pending_questions_for_conversation(conversation_id)
             # An approval nobody decided before the turn ended has no tool call waiting for it.
-            for row in db.list_pending_purchase_approvals():
-                if row["conversation_id"] == conversation_id:
-                    db.timeout_purchase_approval(row["id"])
+            db.timeout_purchase_approvals_for_conversation(conversation_id)
             # Followers run only after this task ends, so they see the entry gone either way. Notifying first
             # wakes them even when the delete raises, which it does if two runs were registered under one id.
             run.notify()
@@ -494,7 +494,9 @@ async def start_or_steer(
     stored_user = user_event if prompt == user_event["text"] else user_event | {"prompt": prompt}
 
     if run is not None:
-        if db.cancel_pending_questions_for_conversation(conversation_id):
+        closed_q = db.cancel_pending_questions_for_conversation(conversation_id)
+        closed_a = db.timeout_purchase_approvals_for_conversation(conversation_id)
+        if closed_q or closed_a:
             run.notify()
         # The user event is stored when the agent takes the message.
         await run.turn.steer(prompt, images, stored_user)

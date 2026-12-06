@@ -4035,7 +4035,9 @@ async function renderConfig(seq) {
     const userSel = el(
       "select",
       null,
-      usersData.users.map((u) => el("option", { value: u.name, textContent: u.name, selected: u.name === hook.user })),
+      usersData.users.map((u) =>
+        el("option", { value: u.name, textContent: u.name, selected: u.name.toLowerCase() === hook.user.toLowerCase() }),
+      ),
     );
     const tpl = el("textarea", { className: "mono", value: hook.prompt_template });
     const toTg = el("input", { type: "checkbox", checked: hook.announce_to_telegram });

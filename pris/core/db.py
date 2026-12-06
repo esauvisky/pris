@@ -2,11 +2,11 @@ import json
 import os
 import re
 import sqlite3
-import threading
 import time
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from threading import local
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
@@ -163,7 +163,7 @@ class _ThreadLocalConn:
     """One SQLite connection per thread so concurrent FastAPI workers never share statement state."""
 
     def __init__(self) -> None:
-        self._local = threading.local()
+        self._local = local()
 
     def _get(self) -> sqlite3.Connection:
         # Each thread opens its own connection lazily on first query.
@@ -1050,6 +1050,33 @@ def timeout_purchase_approval(approval_id: str) -> bool:
         )
         _conn.execute("COMMIT")
         return True
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def timeout_purchase_approvals_for_conversation(conversation_id: str) -> list[str]:
+    """Closes every pending purchase approval of a conversation as timeout and returns their ids."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = _conn.execute(
+            "SELECT id FROM purchase_approvals WHERE conversation_id = ? AND status = 'pending' ORDER BY created_at ASC",
+            (conversation_id,),
+        ).fetchall()
+        ids = [r["id"] for r in rows]
+        if ids:
+            _conn.execute(
+                "UPDATE purchase_approvals SET status = 'timeout', decided_at = ? "
+                "WHERE conversation_id = ? AND status = 'pending'",
+                (time.time(), conversation_id),
+            )
+            for approval_id in ids:
+                append_event(
+                    conversation_id,
+                    {"type": "approval_decided", "id": approval_id, "status": "timeout", "decided_by": None},
+                )
+        _conn.execute("COMMIT")
+        return ids
     except BaseException:
         _conn.execute("ROLLBACK")
         raise

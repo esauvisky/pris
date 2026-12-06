@@ -930,7 +930,7 @@ def install_admin_routes(app: FastAPI) -> None:
         _require_brain_edit(admin, f"skills/{name}/SKILL.md")
         try:
             committed = brain.save_skill(name, body.content)
-            skill = brain.get_skill(name, db.skill_usage())
+            skill = _skill_detail(name)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
@@ -942,7 +942,7 @@ def install_admin_routes(app: FastAPI) -> None:
         _require_brain_edit(admin, f"skills/{name}/SKILL.md")
         try:
             committed = brain.set_skill_enabled(name, body.enabled)
-            skill = brain.get_skill(name, db.skill_usage())
+            skill = _skill_detail(name)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
@@ -956,8 +956,14 @@ def install_admin_routes(app: FastAPI) -> None:
     @app.put("/api/admin/config")
     def admin_update_config(patch: dict[str, Any] = Body(...), admin: User = Depends(require_admin)) -> dict:
         # A hook runs as its user, so the user has to exist when the hook is saved. Only a well-formed
-        # webhook patch is read here: update_config_sections rejects every other shape.
-        if "webhook" in patch and isinstance(patch["webhook"], dict) and "hooks" in patch["webhook"]:
+        # enabled webhook patch is read here: update_config_sections rejects every other shape and
+        # drops the section when enabled is false.
+        if (
+            "webhook" in patch
+            and isinstance(patch["webhook"], dict)
+            and not ("enabled" in patch["webhook"] and not patch["webhook"]["enabled"])
+            and "hooks" in patch["webhook"]
+        ):
             hooks = patch["webhook"]["hooks"]
             if isinstance(hooks, dict):
                 for name, hook in hooks.items():
