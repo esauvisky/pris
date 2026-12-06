@@ -36,7 +36,7 @@ Python package `pris/`:
 - `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py` and `commands.py`, imports nothing from them.
 - `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
 - `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`.
-- `pris/channels/web/auth.py`: `/admin/login`, `/admin/logout`, scrypt verification, signed HttpOnly cookie, IP throttling, `require_admin`.
+- `pris/channels/web/auth.py`: `/admin/login`, `/admin/logout`, scrypt verification, signed HttpOnly cookie, IP throttling, `require_admin`, `require_permission(key)`.
 - `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).
 - `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).
 - `pris/channels/web/static/admin/`: admin panel hash-routed SPA (tabs include `#usage`, `#memory`, `#browser`; `index.html`, `admin.css`, `admin.js`).

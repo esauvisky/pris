@@ -772,194 +772,207 @@ async function renderStatus(seq) {
 // Section 2: #users
 // ============================================================
 
+// The preset whose values equal this permission map and skill checklist; null for a custom set.
+function matchingPreset(catalog, perms, skills) {
+  for (const [name, preset] of Object.entries(catalog.presets)) {
+    const same = catalog.permissions.every((p) => perms[p.key] === preset[p.key])
+      && JSON.stringify(skills) === JSON.stringify(catalog.preset_skills[name]);
+    if (same) return name;
+  }
+  return null;
+}
+
+// Form that sets or clears an account's Telegram id. onDone runs after a save, onCancel on Cancel.
+function userTelegramForm(user, onDone, onCancel) {
+  const input = el("input", {
+    type: "text",
+    id: "ut-id",
+    className: "mono",
+    inputmode: "numeric",
+    value: user.telegram_id !== null ? user.telegram_id : "",
+    placeholder: "Numeric Telegram ID",
+  });
+  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save Telegram ID" });
+  return el(
+    "form",
+    {
+      className: "user-form",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(saveBtn, async () => {
+          // An empty field unlinks the account.
+          const telegramId = trimOrNull(input.value);
+          await api(`/api/admin/users/${encodeURIComponent(user.id)}/telegram`, { method: "PUT", body: { telegram_id: telegramId } });
+          await onDone();
+          showOk(telegramId !== null ? `Linked ${user.name} to Telegram ID ${telegramId}.` : `Unlinked ${user.name} from Telegram.`);
+        });
+      },
+    },
+    el("h3", { className: "subsection-title", textContent: `Telegram: ${user.name}` }),
+    el(
+      "div",
+      { className: "form-grid" },
+      el(
+        "div",
+        { className: "field" },
+        el("label", { for: "ut-id", textContent: "Telegram ID" }),
+        input,
+        el("span", { className: "hint", textContent: "Leave empty to unlink." }),
+      ),
+    ),
+    el(
+      "div",
+      { className: "head-actions user-form-actions" },
+      el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: onCancel }),
+      saveBtn,
+    ),
+  );
+}
+
+// Form that sets an account's admin panel password. onDone runs after a save, onCancel on Cancel.
+function userPasswordForm(user, onDone, onCancel) {
+  const pw1 = el("input", { type: "password", id: "up-new", required: true, autocomplete: "new-password" });
+  const pw2 = el("input", { type: "password", id: "up-confirm", required: true, autocomplete: "new-password" });
+  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Set password" });
+  return el(
+    "form",
+    {
+      className: "user-form",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(saveBtn, async () => {
+          if (pw1.value !== pw2.value) throw new Error("Passwords do not match.");
+          await api(`/api/admin/users/${encodeURIComponent(user.id)}/password`, { method: "POST", body: { password: pw1.value } });
+          await onDone();
+          showOk(`Password updated for ${user.name}.`);
+        });
+      },
+    },
+    el("h3", { className: "subsection-title", textContent: `Admin panel password: ${user.name}` }),
+    el(
+      "div",
+      { className: "form-grid" },
+      el("div", { className: "field" }, el("label", { for: "up-new", textContent: "New password" }), pw1),
+      el("div", { className: "field" }, el("label", { for: "up-confirm", textContent: "Confirm password" }), pw2),
+    ),
+    el(
+      "div",
+      { className: "head-actions user-form-actions" },
+      el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: onCancel }),
+      saveBtn,
+    ),
+  );
+}
+
 async function renderUsers(seq) {
-  const data = await api("/api/admin/users");
+  const [data, catalog] = await Promise.all([api("/api/admin/users"), api("/api/admin/permissions")]);
   if (seq !== renderSeq) return;
 
   const formHost = el("div");
+  const closeForm = () => formHost.replaceChildren();
+  const reload = () => renderUsers(seq);
+  const showForm = (form) => {
+    formHost.replaceChildren(el("section", { className: "card" }, el("div", { className: "card-body" }, form)));
+    form.querySelector("input").focus();
+  };
 
-  function openUserForm(existing) {
-    const isEdit = existing !== null;
-    const nameInput = el("input", {
-      type: "text",
-      id: "u-name",
-      required: true,
-      disabled: isEdit,
-      value: isEdit ? existing.name : "",
-      placeholder: "username",
-    });
-    const roleSelect = el(
+  function openAddForm() {
+    const nameInput = el("input", { type: "text", id: "u-name", required: true, maxlength: "40", placeholder: "Name" });
+    const presetSelect = el(
       "select",
-      { id: "u-role" },
-      data.roles.map((r) => el("option", { value: r, textContent: r })),
+      { id: "u-preset" },
+      Object.keys(catalog.presets).map((p) => el("option", { value: p, textContent: p.charAt(0).toUpperCase() + p.slice(1) })),
     );
-    roleSelect.value = isEdit ? existing.role : "user";
-
-    const tgInput = el("input", {
-      type: "text",
-      id: "u-tg",
-      value: isEdit && existing.telegram_id !== null ? existing.telegram_id : "",
-      placeholder: "Optional numeric Telegram ID",
-    });
-    const fullCheck = el("input", {
-      type: "checkbox",
-      id: "u-full",
-      checked: isEdit ? existing.full_access : true,
-    });
-    const pwInput = el("input", {
-      type: "password",
-      id: "u-pw",
-      autocomplete: "new-password",
-      placeholder: "Optional initial admin password",
-    });
-    const pwField = el("div", { className: "field", hidden: isEdit || roleSelect.value !== "admin" }, el("label", { for: "u-pw", textContent: "Password (admin only)" }), pwInput);
-
-    roleSelect.addEventListener("change", () => {
-      if (!isEdit) pwField.hidden = roleSelect.value !== "admin";
-    });
-
-    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save changes" : "Create user" });
-    const form = el(
+    presetSelect.value = "trusted";
+    const tgInput = el("input", { type: "text", id: "u-tg", className: "mono", inputmode: "numeric", placeholder: "Optional numeric Telegram ID" });
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Create user" });
+    showForm(el(
       "form",
       {
-        className: "card",
+        className: "user-form",
         onSubmit: (e) => {
           e.preventDefault();
           runAction(saveBtn, async () => {
-            if (isEdit) {
-              await api(`/api/admin/users/${encodeURIComponent(existing.name)}`, {
-                method: "PUT",
-                body: {
-                  role: roleSelect.value,
-                  telegram_id: trimOrNull(tgInput.value),
-                  full_access: fullCheck.checked,
-                },
-              });
-              showOk(`Updated user ${existing.name}.`);
-            } else {
-              const name = nameInput.value.trim();
-              await api("/api/admin/users", {
-                method: "POST",
-                body: {
-                  name,
-                  role: roleSelect.value,
-                  telegram_id: trimOrNull(tgInput.value),
-                  full_access: fullCheck.checked,
-                  password: roleSelect.value === "admin" ? (pwInput.value === "" ? null : pwInput.value) : null,
-                },
-              });
-              showOk(`Created user ${name}.`);
-            }
-            await renderUsers(seq);
+            const created = await api("/api/admin/users", {
+              method: "POST",
+              body: { name: nameInput.value.trim(), preset: presetSelect.value, telegram_id: trimOrNull(tgInput.value) },
+            });
+            await reload();
+            showOk(`Created user ${created.name}.`);
           });
         },
       },
-      el("div", { className: "card-head" }, el("h2", { textContent: isEdit ? `Edit user: ${existing.name}` : "Add user" })),
+      el("h3", { className: "subsection-title", textContent: "Add user" }),
       el(
         "div",
-        { className: "card-body form-grid" },
+        { className: "form-grid" },
         el("div", { className: "field" }, el("label", { for: "u-name", textContent: "Name" }), nameInput),
-        el("div", { className: "field" }, el("label", { for: "u-role", textContent: "Role" }), roleSelect),
-        el("div", { className: "field" }, el("label", { for: "u-tg", textContent: "Telegram ID" }), tgInput),
-        pwField,
         el(
           "div",
-          { className: "field full" },
-          el("label", { className: "check-field" }, fullCheck, el("span", { textContent: "Full access (unrestricted tools and shell)" })),
+          { className: "field" },
+          el("label", { for: "u-preset", textContent: "Preset" }),
+          presetSelect,
+          el("span", { className: "hint", textContent: "A preset fills the permission toggles." }),
         ),
+        el("div", { className: "field" }, el("label", { for: "u-tg", textContent: "Telegram ID" }), tgInput),
       ),
       el(
         "div",
-        { className: "card-foot" },
-        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => formHost.replaceChildren() }),
+        { className: "head-actions user-form-actions" },
+        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: closeForm }),
         saveBtn,
       ),
-    );
-    formHost.replaceChildren(form);
-    (isEdit ? roleSelect : nameInput).focus();
-  }
-
-  function openPasswordForm(user) {
-    const pw1 = el("input", { type: "password", id: "pw-new", required: true, autocomplete: "new-password" });
-    const pw2 = el("input", { type: "password", id: "pw-confirm", required: true, autocomplete: "new-password" });
-    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Set password" });
-    const form = el(
-      "form",
-      {
-        className: "card",
-        onSubmit: (e) => {
-          e.preventDefault();
-          runAction(saveBtn, async () => {
-            if (pw1.value !== pw2.value) throw new Error("Passwords do not match.");
-            await api(`/api/admin/users/${encodeURIComponent(user.name)}/password`, {
-              method: "POST",
-              body: { password: pw1.value },
-            });
-            showOk(`Password updated for ${user.name}.`);
-            await renderUsers(seq);
-          });
-        },
-      },
-      el("div", { className: "card-head" }, el("h2", { textContent: `Set password: ${user.name}` })),
-      el(
-        "div",
-        { className: "card-body form-grid" },
-        el("div", { className: "field" }, el("label", { for: "pw-new", textContent: "New password" }), pw1),
-        el("div", { className: "field" }, el("label", { for: "pw-confirm", textContent: "Confirm password" }), pw2),
-      ),
-      el(
-        "div",
-        { className: "card-foot" },
-        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => formHost.replaceChildren() }),
-        saveBtn,
-      ),
-    );
-    formHost.replaceChildren(form);
-    pw1.focus();
+    ));
   }
 
   const rows = data.users.map((u) => {
-    const isSelf = u.name === me.name;
-    const isWebUser = data.web_username !== null && u.name === data.web_username;
+    const isAccount = u.kind === "account";
+    const isSelf = u.id === me.id;
+    const preset = matchingPreset(catalog, u.permissions, u.skills);
     const tags = [];
     if (isSelf) tags.push(badge("you", "accent"));
-    if (isWebUser) tags.push(badge("web", "muted"));
+    if (!isAccount) tags.push(badge("built-in", "muted"));
 
-    const canDelete = !isSelf && !isWebUser;
-    const deleteTitle = isSelf ? "Cannot delete the signed-in admin" : isWebUser ? "Cannot delete web.username" : "";
-
-    const delBtn = el("button", {
-      type: "button",
-      className: "btn btn-danger btn-sm",
-      disabled: !canDelete,
-      title: deleteTitle,
-      textContent: "Delete",
-      onClick: () => {
-        if (!confirm(`Delete user "${u.name}"?`)) return;
-        runAction(delBtn, async () => {
-          await api(`/api/admin/users/${encodeURIComponent(u.name)}`, { method: "DELETE" });
-          showOk(`Deleted user ${u.name}.`);
-          await renderUsers(seq);
-        });
-      },
-    });
-
-    const actions = [
-      el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Edit", onClick: () => openUserForm(u) }),
-    ];
-    if (u.role === "admin") {
-      actions.push(el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Set password", onClick: () => openPasswordForm(u) }));
+    // Built-ins cannot be linked, given a password or deleted.
+    const actions = [];
+    if (isAccount) {
+      const delBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        disabled: isSelf,
+        title: isSelf ? "Cannot delete the signed-in user" : "",
+        textContent: "Delete",
+        onClick: () => {
+          if (!confirm(`Delete user "${u.name}"?`)) return;
+          runAction(delBtn, async () => {
+            await api(`/api/admin/users/${encodeURIComponent(u.id)}`, { method: "DELETE" });
+            await reload();
+            showOk(`Deleted user ${u.name}.`);
+          });
+        },
+      });
+      actions.push(
+        el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Telegram", onClick: () => showForm(userTelegramForm(u, reload, closeForm)) }),
+        el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Password", onClick: () => showForm(userPasswordForm(u, reload, closeForm)) }),
+        delBtn,
+      );
     }
-    actions.push(delBtn);
+
+    let telegramCell = el("span", { className: "muted", textContent: "-" });
+    let passwordCell = el("span", { className: "muted", textContent: "-" });
+    if (isAccount) {
+      telegramCell = u.telegram_id !== null ? el("span", { className: "mono", textContent: u.telegram_id }) : badge("not linked", "muted");
+      passwordCell = u.has_password ? badge("set", "ok") : badge("not set", "muted");
+    }
 
     return el(
       "tr",
       null,
-      el("td", null, el("div", { className: "badge-row" }, el("strong", { textContent: u.name }), tags)),
-      el("td", null, badge(u.role, u.role === "admin" ? "accent" : "muted")),
-      el("td", { className: "mono" }, u.telegram_id !== null ? u.telegram_id : el("span", { className: "muted", textContent: "—" })),
-      el("td", null, u.full_access ? badge("Full", "ok") : badge("Restricted", "warn")),
-      el("td", null, u.role === "admin" ? (u.has_password ? badge("Set", "ok") : badge("Unset", "warn")) : el("span", { className: "muted", textContent: "—" })),
+      el("td", null, el("div", { className: "badge-row" }, el("strong", { textContent: u.label }), tags)),
+      el("td", null, preset !== null ? badge(preset, preset === "admin" ? "accent" : "muted") : badge("custom", "warn")),
+      el("td", null, telegramCell),
+      el("td", null, passwordCell),
+      el("td", null, timeEl(u.last_activity_at)),
       el("td", { className: "actions" }, el("div", { className: "actions-inner" }, actions)),
     );
   });
@@ -980,10 +993,10 @@ async function renderUsers(seq) {
             "tr",
             null,
             el("th", { textContent: "Name" }),
-            el("th", { textContent: "Role" }),
-            el("th", { textContent: "Telegram ID" }),
-            el("th", { textContent: "Access" }),
+            el("th", { textContent: "Permissions" }),
+            el("th", { textContent: "Telegram" }),
             el("th", { textContent: "Password" }),
+            el("th", { textContent: "Last activity" }),
             el("th", { className: "actions", textContent: "Actions" }),
           ),
         ),
@@ -1000,7 +1013,7 @@ async function renderUsers(seq) {
       el(
         "div",
         { className: "head-actions" },
-        el("button", { type: "button", className: "btn btn-primary", textContent: "Add user", onClick: () => openUserForm(null) }),
+        el("button", { type: "button", className: "btn btn-primary", textContent: "Add user", onClick: openAddForm }),
       ),
     ),
     el("div", { className: "stack" }, formHost, tableCard),
@@ -2872,7 +2885,7 @@ async function renderSkills(seq) {
 // ============================================================
 
 async function renderConfig(seq) {
-  let [cfg, envData, usersData] = await Promise.all([api("/api/admin/config"), api("/api/admin/env"), api("/api/admin/users")]);
+  let [cfg, envData, usersData] = await Promise.all([api("/api/admin/config"), api("/api/admin/env"), api("/api/admin/user-names")]);
   if (seq !== renderSeq) return;
 
   // --- General card (timezone, session_reset, llm) ---
@@ -4214,6 +4227,8 @@ async function boot() {
     return;
   }
   adminUserEl.textContent = `Signed in as ${me.name}`;
+  // The Users page and its API need manage_users on top of admin_panel.
+  nav.querySelector('a[data-route="users"]').hidden = !me.permissions.manage_users;
   const browserInfo = await api("/api/admin/browser");
   nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
   window.addEventListener("hashchange", navigate);

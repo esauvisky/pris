@@ -5,12 +5,15 @@ import hmac
 import html
 import json
 import time
+from collections.abc import Callable
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from pris.core.config import Config, User, load_config, verify_password
+from pris.core import permissions, users
+from pris.core.config import Config, load_config, verify_password
+from pris.core.users import User
 
 ADMIN_COOKIE_NAME: str = "pris_admin"
 SESSION_MAX_AGE: int = 180 * 24 * 60 * 60  # 180 days
@@ -62,17 +65,17 @@ def _password_fingerprint(password_hash: str) -> str:
 
 
 def sign_session_cookie(cfg: Config, user: User) -> str:
-    """Signs an admin session cookie with cfg.web.session_secret.
-    Raises RuntimeError if cfg.web is None, cfg.web.session_secret is None,
-    or user is not an admin with a password_hash."""
+    """Signs an admin session cookie with cfg.web.session_secret. The payload names the account by id, so a
+    rename keeps the session. Raises RuntimeError if cfg.web is None, cfg.web.session_secret is None, or user
+    is not an account with admin_panel and a password."""
     if cfg.web is None:
         raise RuntimeError("web is not configured")
     if cfg.web.session_secret is None:
         raise RuntimeError("web.session_secret is not configured")
-    if user.role != "admin" or user.password_hash is None:
-        raise RuntimeError(f"user {user.name!r} is not an admin with a password")
+    if user.kind != "account" or user.password_hash is None or not permissions.allows(user.permissions, "admin_panel"):
+        raise RuntimeError(f"user {user.name!r} is not an account with admin_panel and a password")
     payload = {
-        "u": user.name,
+        "u": user.id,
         "exp": int(time.time()) + SESSION_MAX_AGE,
         "pw": _password_fingerprint(user.password_hash),
     }
@@ -88,8 +91,8 @@ def sign_session_cookie(cfg: Config, user: User) -> str:
 
 
 def verify_session_cookie(cfg: Config, token: str) -> User | None:
-    """Verifies signature, expiry, current admin role, and password_hash fingerprint.
-    Returns the current User if valid, else None."""
+    """Verifies signature and expiry, then that the account still exists, still holds admin_panel and still
+    has the password the cookie was signed with. Returns the current User if valid, else None."""
     if cfg.web is None:
         raise RuntimeError("web is not configured")
     # session_secret is optional until pris init or pris passwd sets it; no cookie is valid without one.
@@ -113,18 +116,22 @@ def verify_session_cookie(cfg: Config, token: str) -> User | None:
         data = json.loads(base64.urlsafe_b64decode(payload_b64 + pad).decode("utf-8"))
         if not isinstance(data, dict):
             return None
-        username = data["u"]
+        user_id = data["u"]
         exp = data["exp"]
         pw = data["pw"]
     except (ValueError, KeyError, TypeError):
         return None
 
-    if not isinstance(username, str) or type(exp) is not int or not isinstance(pw, str):
+    if not isinstance(user_id, str) or type(exp) is not int or not isinstance(pw, str):
         return None
     if exp <= int(time.time()):
         return None
-    user = cfg.user_by_name(username)
-    if user is None or user.role != "admin" or user.password_hash is None:
+    try:
+        user = users.get_user(user_id)
+    except KeyError:
+        # The account was deleted after the cookie was signed.
+        return None
+    if user.kind != "account" or user.password_hash is None or not permissions.allows(user.permissions, "admin_panel"):
         return None
     if not hmac.compare_digest(pw.encode("utf-8"), _password_fingerprint(user.password_hash).encode("ascii")):
         return None
@@ -145,6 +152,18 @@ def require_admin(request: Request) -> User:
     if user is None:
         raise HTTPException(401, "admin authentication required")
     return user
+
+
+def require_permission(key: str) -> Callable[[Request], User]:
+    """FastAPI dependency factory: an admin session whose account also holds the bool permission key.
+    Raises HTTPException(403) without it."""
+    def dependency(request: Request) -> User:
+        user = require_admin(request)
+        if not permissions.allows(user.permissions, key):
+            raise HTTPException(403, f"missing permission: {key}")
+        return user
+
+    return dependency
 
 
 def _is_secure_request(request: Request) -> bool:
@@ -247,7 +266,7 @@ def install_admin_auth(app: FastAPI) -> None:
     ) -> Response:
         cfg = load_config()
         clean_name = username.strip()
-        user = cfg.user_by_name(clean_name)
+        user = users.user_by_name(clean_name)
         # request.client is None only in synthetic ASGI scopes without a peer address.
         if request.client is None:
             ip = "unknown"
@@ -260,8 +279,9 @@ def install_admin_auth(app: FastAPI) -> None:
                     ip = forwarded
         if (
             user is None
-            or user.role != "admin"
+            or user.kind != "account"
             or user.password_hash is None
+            or not permissions.allows(user.permissions, "admin_panel")
             or not verify_password(password, user.password_hash)
         ):
             now = time.monotonic()
@@ -308,4 +328,4 @@ def install_admin_auth(app: FastAPI) -> None:
 
     @app.get("/api/admin/me")
     def admin_me(user: User = Depends(require_admin)) -> dict:
-        return {"name": user.name, "role": user.role, "full_access": user.full_access}
+        return {"id": user.id, "name": user.name, "permissions": user.permissions}

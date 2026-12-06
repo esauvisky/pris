@@ -12,30 +12,25 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
-from pris.channels.web.auth import require_admin, set_admin_cookie
-from pris.core import brain, db, restart, runtime, status
+from pris.channels.web.auth import require_admin, require_permission, set_admin_cookie
+from pris.core import brain, db, permissions, restart, runtime, status, users
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
     AGENT_NAMES,
     BRAIN_DIR,
     EFFORTS,
-    USER_ROLES,
     Config,
-    User,
-    create_user,
     delete_env_var,
-    delete_user,
     fetch_models,
     list_env_masked,
     load_config,
     masked_config_view,
     resolve_cron_deliver_target,
     set_env_var,
-    set_user_password,
     update_agents,
     update_config_sections,
-    update_user,
 )
+from pris.core.users import User
 
 STATIC_ADMIN = Path(__file__).parent / "static" / "admin"
 
@@ -61,16 +56,19 @@ def _memory_entry(path: Path) -> dict:
 
 class UserCreateIn(BaseModel):
     name: str
-    role: str
-    telegram_id: str | None = None
-    full_access: bool
-    password: str | None = None
+    preset: str
+    telegram_id: str | None
 
 
 class UserUpdateIn(BaseModel):
-    role: str
-    telegram_id: str | None = None
-    full_access: bool
+    name: str
+    # Checked by permissions.validate and permissions.validate_skills, which name the problem in a 400.
+    permissions: dict[str, Any]
+    skills: Any
+
+
+class TelegramIn(BaseModel):
+    telegram_id: str | None
 
 
 class PasswordIn(BaseModel):
@@ -129,13 +127,21 @@ def _key_detail(err: KeyError) -> str:
     return err.args[0] if len(err.args) == 1 and isinstance(err.args[0], str) else str(err)
 
 
-def _user_view(user: User) -> dict:
+def _user_view(user: User, last_activity: dict[str, float]) -> dict:
     return {
+        "id": user.id,
         "name": user.name,
-        "role": user.role,
+        "kind": user.kind,
+        "label": users.BUILTIN_LABELS[user.id] if user.kind == "builtin" else user.name,
         "telegram_id": user.telegram_id,
-        "full_access": user.full_access,
         "has_password": user.password_hash is not None,
+        "permissions": user.permissions,
+        "skills": user.skills,
+        "profile_path": user.profile_path,
+        "created_at": user.created_at,
+        "linked_at": user.linked_at,
+        # A user with no conversation yet has no entry.
+        "last_activity_at": last_activity[user.id] if user.id in last_activity else None,
     }
 
 
@@ -314,74 +320,104 @@ def install_admin_routes(app: FastAPI) -> None:
         runtime.notify_conversation(row["conversation_id"])
         return {"cancelled": True, "id": question_id, "conversation_id": row["conversation_id"]}
 
+    @app.get("/api/admin/permissions")
+    def admin_permissions(admin: User = Depends(require_admin)) -> dict:
+        return permissions.catalog_view()
+
+    @app.get("/api/admin/user-names")
+    def admin_user_names(admin: User = Depends(require_admin)) -> dict:
+        return {"users": [{"id": u.id, "name": u.name, "kind": u.kind} for u in users.list_users()]}
+
     @app.get("/api/admin/users")
-    def admin_users(admin: User = Depends(require_admin)) -> dict:
-        cfg = load_config()
-        return {
-            "web_username": None if cfg.web is None else cfg.web.username,
-            "roles": list(USER_ROLES),
-            "users": [_user_view(u) for u in cfg.users.values()],
-        }
+    def admin_users(admin: User = Depends(require_permission("manage_users"))) -> dict:
+        last_activity = db.last_activity_by_user()
+        return {"users": [_user_view(u, last_activity) for u in users.list_users()]}
 
     @app.post("/api/admin/users", status_code=201)
-    def admin_create_user(body: UserCreateIn, admin: User = Depends(require_admin)) -> dict:
+    def admin_create_user(body: UserCreateIn, admin: User = Depends(require_permission("manage_users"))) -> dict:
         try:
-            cfg = create_user(
-                body.name,
-                role=body.role,
-                telegram_id=body.telegram_id,
-                full_access=body.full_access,
-                password=body.password,
-            )
+            user = users.create_user(body.name, preset=body.preset, telegram_id=body.telegram_id)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except FileExistsError as e:
             raise HTTPException(409, str(e)) from e
-        return _user_view(cfg.users[body.name])
+        return _user_view(user, db.last_activity_by_user())
 
-    @app.put("/api/admin/users/{name}")
-    def admin_update_user(name: str, body: UserUpdateIn, admin: User = Depends(require_admin)) -> dict:
+    @app.get("/api/admin/users/{user_id}")
+    def admin_get_user(user_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
         try:
-            cfg = update_user(
-                name,
-                role=body.role,
-                telegram_id=body.telegram_id,
-                full_access=body.full_access,
-                acting_admin=admin.name,
-            )
+            user = users.get_user(user_id)
         except KeyError as e:
-            raise HTTPException(404, _key_detail(e)) from e
+            raise HTTPException(404, "user not found") from e
+        return _user_view(user, db.last_activity_by_user())
+
+    @app.put("/api/admin/users/{user_id}")
+    def admin_update_user(
+        user_id: str,
+        body: UserUpdateIn,
+        admin: User = Depends(require_permission("manage_users")),
+    ) -> dict:
+        try:
+            user = users.get_user(user_id)
+            # Both are checked before anything is saved, so a bad map does not leave a rename behind.
+            perms = permissions.validate(body.permissions)
+            skills = permissions.validate_skills(body.skills)
+            # The name is always sent; only a changed one is a rename.
+            if body.name != user.name:
+                users.rename_user(user_id, body.name)
+            user = users.update_user(user_id, permissions=perms, skills=skills, acting_user_id=admin.id)
+        except KeyError as e:
+            raise HTTPException(404, "user not found") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return _user_view(cfg.users[name])
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from e
+        return _user_view(user, db.last_activity_by_user())
 
-    @app.post("/api/admin/users/{name}/password")
+    @app.put("/api/admin/users/{user_id}/telegram")
+    def admin_set_user_telegram(
+        user_id: str,
+        body: TelegramIn,
+        admin: User = Depends(require_permission("manage_users")),
+    ) -> dict:
+        try:
+            user = users.set_telegram_id(user_id, body.telegram_id)
+        except KeyError as e:
+            raise HTTPException(404, "user not found") from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from e
+        return _user_view(user, db.last_activity_by_user())
+
+    @app.post("/api/admin/users/{user_id}/password")
     def admin_set_user_password(
-        name: str,
+        user_id: str,
         body: PasswordIn,
         request: Request,
         response: Response,
-        admin: User = Depends(require_admin),
+        admin: User = Depends(require_permission("manage_users")),
     ) -> dict:
         try:
-            cfg, _ = set_user_password(name, body.password)
+            users.set_password(user_id, body.password)
         except KeyError as e:
-            raise HTTPException(404, _key_detail(e)) from e
+            raise HTTPException(404, "user not found") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        if name == admin.name:
-            set_admin_cookie(response, request, cfg, cfg.users[name])
-        return {"ok": True, "name": name, "has_password": True}
+        # An admin changed their own password: the cookie carries its fingerprint and is signed again.
+        if user_id == admin.id:
+            set_admin_cookie(response, request, load_config(), users.get_user(user_id))
+        return {"ok": True, "id": user_id, "has_password": True}
 
-    @app.delete("/api/admin/users/{name}")
-    def admin_delete_user(name: str, admin: User = Depends(require_admin)) -> dict:
+    @app.delete("/api/admin/users/{user_id}")
+    def admin_delete_user(user_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
         try:
-            delete_user(name, acting_admin=admin.name)
+            users.delete_user(user_id, acting_user_id=admin.id)
         except KeyError as e:
-            raise HTTPException(404, _key_detail(e)) from e
+            raise HTTPException(404, "user not found") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return {"deleted": name}
+        return {"deleted": user_id}
 
     @app.get("/api/admin/agents")
     def admin_agents(admin: User = Depends(require_admin)) -> dict:

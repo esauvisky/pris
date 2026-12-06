@@ -763,6 +763,21 @@ def save_config(raw: dict) -> Config:
     return cfg
 
 
+def ensure_session_secret() -> bool:
+    """Generates and saves web.session_secret when it is None. Returns True when it did. Raises ValueError
+    when web is not configured."""
+    cfg = load_config()
+    if cfg.web is None:
+        raise ValueError("web is not configured")
+    # None until `pris init` or the first admin password generates it.
+    if cfg.web.session_secret is not None:
+        return False
+    raw = copy.deepcopy(cfg.raw)
+    raw["web"]["session_secret"] = generate_session_secret()
+    save_config(raw)
+    return True
+
+
 def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
     """Replaces every secret in secrets (expected longest-first) with '[REDACTED]'."""
     for secret in secrets:
@@ -797,119 +812,6 @@ def resolve_cron_deliver_target(cfg: Config, deliver_chat_id: str | None) -> str
     if deliver_chat_id is None:
         raise ValueError("deliver_chat_id is required when telegram is not configured")
     return deliver_chat_id
-
-
-def set_user_password(username: str, password: str) -> tuple[Config, bool]:
-    """Hashes password with hash_password() and stores users[username].password_hash.
-    Generates web.session_secret when missing. Saves via save_config().
-    Returns (new_cfg, generated_secret).
-    Raises KeyError on unknown user; ValueError if role != 'admin', web is None, or password empty.
-    Shared by pris.passwd and /api/admin/users/{name}/password."""
-    cfg = load_config()
-    user = cfg.user_by_name(username)
-    if user is None:
-        raise KeyError(f"unknown user: {username}")
-    if user.role != "admin":
-        raise ValueError(f"user {username!r} is not an admin (role: {user.role})")
-    if cfg.web is None:
-        raise ValueError("web is not configured")
-    pw_hash = hash_password(password)
-    raw = copy.deepcopy(cfg.raw)
-    raw["users"][username]["password_hash"] = pw_hash
-    # web.session_secret is optional until admin login is enabled; generate it on first password set.
-    generated_secret = cfg.web.session_secret is None
-    if generated_secret:
-        raw["web"]["session_secret"] = generate_session_secret()
-    return save_config(raw), generated_secret
-
-
-def create_user(
-    name: str,
-    *,
-    role: str,
-    telegram_id: str | None,
-    full_access: bool,
-    password: str | None = None,
-) -> Config:
-    """Adds a user to config.json and saves via save_config().
-    Normalizes empty telegram_id ('') to None.
-    Raises FileExistsError if name (case-insensitive) already exists.
-    If password is not None: requires role == 'admin', hashes it, and generates web.session_secret
-    when web is configured and session_secret is None."""
-    if not isinstance(name, str) or not name or name.strip() != name:
-        raise ValueError(f"invalid user name: {name!r}")
-    cfg = load_config()
-    if any(existing.casefold() == name.casefold() for existing in cfg.users):
-        raise FileExistsError(f"user {name!r} already exists")
-    if telegram_id == "":
-        telegram_id = None
-    raw = copy.deepcopy(cfg.raw)
-    entry: dict = {"role": role, "full_access": full_access}
-    if telegram_id is not None:
-        entry["telegram_id"] = telegram_id
-    if password is not None:
-        if role != "admin":
-            raise ValueError("password is only allowed on admin users")
-        entry["password_hash"] = hash_password(password)
-        if cfg.web is not None and cfg.web.session_secret is None:
-            raw["web"]["session_secret"] = generate_session_secret()
-    raw["users"][name] = entry
-    return save_config(raw)
-
-
-def update_user(
-    name: str,
-    *,
-    role: str,
-    telegram_id: str | None,
-    full_access: bool,
-    acting_admin: str | None = None,
-) -> Config:
-    """Updates role, telegram_id ('' -> None), and full_access for an existing user and saves.
-    Raises KeyError if name does not exist.
-    Raises ValueError if acting_admin == name and role != 'admin', or if demoting the last admin.
-    When changing role from 'admin' to 'user', removes password_hash."""
-    cfg = load_config()
-    if name not in cfg.users:
-        raise KeyError(f"unknown user: {name}")
-    if acting_admin == name and role != "admin":
-        raise ValueError("cannot remove your own admin role")
-    if cfg.users[name].role == "admin" and role != "admin":
-        if not any(u.role == "admin" and u.name != name for u in cfg.users.values()):
-            raise ValueError("cannot demote the last admin user")
-    if telegram_id == "":
-        telegram_id = None
-    raw = copy.deepcopy(cfg.raw)
-    entry = raw["users"][name]
-    entry["role"] = role
-    entry["full_access"] = full_access
-    if telegram_id is None:
-        entry.pop("telegram_id", None)
-    else:
-        entry["telegram_id"] = telegram_id
-    if role != "admin":
-        entry.pop("password_hash", None)
-    return save_config(raw)
-
-
-def delete_user(name: str, *, acting_admin: str | None = None) -> Config:
-    """Deletes a user from config.json and saves via save_config().
-    Raises KeyError if name does not exist.
-    Raises ValueError if name == acting_admin, if cfg.web is not None and name == cfg.web.username,
-    or if deleting the last admin."""
-    cfg = load_config()
-    if name not in cfg.users:
-        raise KeyError(f"unknown user: {name}")
-    if acting_admin == name:
-        raise ValueError("cannot delete the currently signed-in admin")
-    if cfg.web is not None and name == cfg.web.username:
-        raise ValueError(f"cannot delete web.username {name!r}")
-    if cfg.users[name].role == "admin":
-        if not any(u.role == "admin" and u.name != name for u in cfg.users.values()):
-            raise ValueError("cannot delete the last admin user")
-    raw = copy.deepcopy(cfg.raw)
-    del raw["users"][name]
-    return save_config(raw)
 
 
 def update_agents(agents: dict[str, dict]) -> Config:
