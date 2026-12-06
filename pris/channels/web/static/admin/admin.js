@@ -1008,6 +1008,35 @@ async function renderUsers(seq, param) {
     ),
   );
 
+  // --- Guest sessions: browsers that typed a name and have not linked Telegram (read-only) ---
+  const sessionsData = await api("/api/admin/sessions");
+  if (seq !== renderSeq) return;
+  const guestRows = sessionsData.sessions.filter((s) => s.user_id === null).map((s) =>
+    el(
+      "tr",
+      null,
+      el("td", { textContent: s.display_name }),
+      el("td", null, timeEl(s.created_at)),
+      el("td", null, timeEl(s.last_seen_at)),
+    ));
+  const guestSessionsCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Guest sessions" })),
+    guestRows.length === 0
+      ? el("div", { className: "empty-state", textContent: "No guest sessions." })
+      : el(
+        "div",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "admin-table" },
+          el("thead", null, el("tr", null, el("th", { textContent: "Name" }), el("th", { textContent: "First seen" }), el("th", { textContent: "Last seen" }))),
+          el("tbody", null, guestRows),
+        ),
+      ),
+  );
+
   view.replaceChildren(
     el(
       "div",
@@ -1019,7 +1048,7 @@ async function renderUsers(seq, param) {
         el("button", { type: "button", className: "btn btn-primary", textContent: "Add user", onClick: openAddForm }),
       ),
     ),
-    el("div", { className: "stack" }, formHost, tableCard),
+    el("div", { className: "stack" }, formHost, tableCard, guestSessionsCard),
   );
 }
 
@@ -1341,7 +1370,57 @@ async function renderUserDetail(seq, userId) {
     ),
   );
 
-  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard, profileCard));
+  // --- Linked devices: the web sessions attached to this user, each with a sign-out ---
+  const sessionsData = await api("/api/admin/sessions");
+  if (seq !== renderSeq) return;
+  const deviceRows = sessionsData.sessions.filter((s) => s.user_id === userId).map((s) => {
+    const outBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger btn-sm",
+      textContent: "Sign out",
+      onClick: () => runAction(outBtn, async () => {
+        await api(`/api/admin/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+        showOk(`Signed out ${s.display_name}.`);
+        await renderUserDetail(seq, userId);
+      }),
+    });
+    return el(
+      "tr",
+      null,
+      el("td", { textContent: s.display_name }),
+      el("td", null, timeEl(s.last_seen_at)),
+      el("td", { className: "actions" }, el("div", { className: "actions-inner" }, outBtn)),
+    );
+  });
+  const devicesCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Linked devices" })),
+    deviceRows.length === 0
+      ? el("div", { className: "empty-state", textContent: "No linked devices." })
+      : el(
+        "div",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "admin-table" },
+          el(
+            "thead",
+            null,
+            el(
+              "tr",
+              null,
+              el("th", { textContent: "Name typed" }),
+              el("th", { textContent: "Last seen" }),
+              el("th", { className: "actions", textContent: "Actions" }),
+            ),
+          ),
+          el("tbody", null, deviceRows),
+        ),
+      ),
+  );
+
+  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard, profileCard, devicesCard));
 }
 
 async function renderUserProfile(seq, userId) {

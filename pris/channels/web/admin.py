@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin, require_permission, set_admin_cookie
-from pris.core import brain, db, permissions, restart, runtime, status, users
+from pris.core import brain, db, permissions, restart, runtime, status, users, websessions
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
     AGENT_NAMES,
@@ -476,6 +476,32 @@ def install_admin_routes(app: FastAPI) -> None:
             path.write_text(body.content.replace("\r\n", "\n"), encoding="utf-8")
             committed = brain.commit_admin(BRAIN_DIR, f"update profile {user.name}", paths=(user.profile_path,))
         return {"path": user.profile_path, "commit": None if committed is None else committed.commit}
+
+    @app.get("/api/admin/sessions")
+    def admin_sessions(admin: User = Depends(require_permission("manage_users"))) -> dict:
+        names = {u.id: u.name for u in users.list_users()}
+        return {
+            "sessions": [
+                {
+                    "id": s.id,
+                    "display_name": s.display_name,
+                    "user_id": s.user_id,
+                    # user_id is None for an unlinked guest session.
+                    "user_name": None if s.user_id is None else names[s.user_id],
+                    "created_at": s.created_at,
+                    "last_seen_at": s.last_seen_at,
+                }
+                for s in websessions.list_sessions()
+            ]
+        }
+
+    @app.delete("/api/admin/sessions/{session_id}")
+    def admin_delete_session(session_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
+        try:
+            websessions.delete_session(session_id)
+        except KeyError as e:
+            raise HTTPException(404, "session not found") from e
+        return {"deleted": session_id}
 
     @app.get("/api/admin/agents")
     def admin_agents(admin: User = Depends(require_admin)) -> dict:

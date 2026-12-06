@@ -105,6 +105,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - The web chat asks each visitor for a name: `POST /api/session` creates a `web_sessions` row and sets the HttpOnly cookie `pris_session` (random token, stored as SHA-256, one year). Every chat route depends on `identity.require_session` and serves only the caller's conversations; a foreign conversation id answers 404.
 - An unlinked session is a guest: its turns run with the built-in `guest` user's permissions under the user id `session:<web_sessions.id>`. The web chat key is `web:<user id>`.
 - Linking: `POST /api/link-code` returns a 6-character single-use code valid 10 minutes. Sent to the bot in a private chat (`websessions.redeem_link_code`), it attaches the session to the account of that Telegram id, or creates one from the session's name (Guest preset plus `telegram_chat`, numeric suffix when the name is taken), and moves the session's conversations, audit and usage rows to it. Five wrong codes lock a Telegram id for 10 minutes. The bot answers `linked: <name>.` and ignores everything else from people without an account.
+- `#users` lists guest sessions read-only; a user's page lists the linked devices with a sign-out (`GET /api/admin/sessions`, `DELETE /api/admin/sessions/{id}`, both need `manage_users`). A signed-out browser is asked for a name again. There is no self sign-out.
 
 ## Admin Panel
 
