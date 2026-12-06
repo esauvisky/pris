@@ -24,7 +24,7 @@ denied: Do not buy anything or place any order for this person.
 
 ## purchase_limit
 allowed: Purchases have no amount limit.
-denied: A purchase above R$ {{limit}} needs an admin's approval. Do not make it: tell them to ask an admin.
+denied: A purchase above R$ {{limit}} needs an admin's approval first: call `mcp__pris__request_purchase_approval` with a one-line summary and the total, wait for the answer, and buy only when its status is `approved`. Never split an order to stay under the limit.
 
 ## logged_in_browser
 allowed: May have you use the logged-in browser. When a site needs a human (captcha, login, confirmation code), tell them to open the browser icon in the web chat and finish that step there.

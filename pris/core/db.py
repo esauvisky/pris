@@ -144,6 +144,19 @@ CREATE TABLE IF NOT EXISTS link_codes (
     session_id TEXT NOT NULL REFERENCES web_sessions (id) ON DELETE CASCADE,
     expires_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS purchase_approvals (
+    id              TEXT PRIMARY KEY,          -- uuid.uuid4().hex[:12]
+    conversation_id TEXT NOT NULL REFERENCES conversations (id),
+    user_id         TEXT NOT NULL,             -- requester, same forms as conversations.user_id
+    summary         TEXT NOT NULL,
+    amount          REAL NOT NULL,             -- BRL
+    status          TEXT NOT NULL,             -- 'pending' | 'approved' | 'denied' | 'timeout'
+    decided_by      TEXT,                      -- users.id of the admin; NULL while pending and on timeout
+    created_at      REAL NOT NULL,
+    decided_at      REAL
+);
+CREATE INDEX IF NOT EXISTS purchase_approvals_status ON purchase_approvals (status, created_at);
 """
 
 class _ThreadLocalConn:
@@ -772,7 +785,7 @@ def is_turn_active(conversation_id: str) -> bool:
 
 
 def clear_active_turns() -> None:
-    """Clears active_turns and cancels orphaned pending_questions from any prior process."""
+    """Clears active_turns, cancels orphaned pending_questions and closes orphaned purchase approvals from any prior process."""
     _conn.execute("BEGIN IMMEDIATE")
     try:
         _conn.execute("DELETE FROM active_turns")
@@ -791,6 +804,9 @@ def clear_active_turns() -> None:
     except BaseException:
         _conn.execute("ROLLBACK")
         raise
+    # Approvals left pending by an earlier process have no tool call waiting for them.
+    for row in list_pending_purchase_approvals():
+        timeout_purchase_approval(row["id"])
 
 
 def _decode_question(row: sqlite3.Row) -> dict:
@@ -943,6 +959,94 @@ def timeout_pending_question(question_id: str) -> bool:
         append_event(
             row["conversation_id"],
             {"type": "question_answered", "id": question_id, "answer": None, "status": "timeout"},
+        )
+        _conn.execute("COMMIT")
+        return True
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def create_purchase_approval(conversation_id: str, user_id: str, summary: str, amount: float) -> dict:
+    """Stores a pending purchase approval and its approval event."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        approval_id = uuid.uuid4().hex[:12]
+        _conn.execute(
+            "INSERT INTO purchase_approvals (id, conversation_id, user_id, summary, amount, status, decided_by, "
+            "created_at, decided_at) VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)",
+            (approval_id, conversation_id, user_id, summary, amount, time.time()),
+        )
+        append_event(
+            conversation_id,
+            {"type": "approval", "id": approval_id, "summary": summary, "amount": amount, "status": "pending"},
+        )
+        row = _conn.execute("SELECT * FROM purchase_approvals WHERE id = ?", (approval_id,)).fetchone()
+        _conn.execute("COMMIT")
+        return dict(row)
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def get_purchase_approval(approval_id: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM purchase_approvals WHERE id = ?", (approval_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def list_pending_purchase_approvals() -> list[dict]:
+    rows = _conn.execute(
+        "SELECT * FROM purchase_approvals WHERE status = 'pending' ORDER BY created_at ASC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def decide_purchase_approval(approval_id: str, status: str, decided_by: str, decided_by_name: str) -> dict:
+    """An admin's decision: status is 'approved' or 'denied', decided_by the admin's users.id, decided_by_name
+    the name stored in the approval_decided event. KeyError on an unknown id, ValueError when it is not pending."""
+    if status not in ("approved", "denied"):
+        raise ValueError(f"approval status must be approved or denied, got {status!r}")
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute("SELECT * FROM purchase_approvals WHERE id = ?", (approval_id,)).fetchone()
+        if row is None:
+            raise KeyError(approval_id)
+        if row["status"] != "pending":
+            raise ValueError(f"approval {approval_id} is {row['status']}")
+        _conn.execute(
+            "UPDATE purchase_approvals SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?",
+            (status, decided_by, time.time(), approval_id),
+        )
+        append_event(
+            row["conversation_id"],
+            {"type": "approval_decided", "id": approval_id, "status": status, "decided_by": decided_by_name},
+        )
+        updated = _conn.execute("SELECT * FROM purchase_approvals WHERE id = ?", (approval_id,)).fetchone()
+        _conn.execute("COMMIT")
+        return dict(updated)
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def timeout_purchase_approval(approval_id: str) -> bool:
+    """Closes a pending approval nobody decided. False when it was already decided or closed."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute(
+            "SELECT conversation_id, status FROM purchase_approvals WHERE id = ?",
+            (approval_id,),
+        ).fetchone()
+        if row is None or row["status"] != "pending":
+            _conn.execute("COMMIT")
+            return False
+        _conn.execute(
+            "UPDATE purchase_approvals SET status = 'timeout', decided_at = ? WHERE id = ?",
+            (time.time(), approval_id),
+        )
+        append_event(
+            row["conversation_id"],
+            {"type": "approval_decided", "id": approval_id, "status": "timeout", "decided_by": None},
         )
         _conn.execute("COMMIT")
         return True
@@ -1141,12 +1245,13 @@ def take_link_code(code: str) -> str | None:
 
 
 def reassign_user_id(old: str, new: str) -> None:
-    """Moves every conversation, audit row and usage row of user id old to new, and drops old's web chat state."""
+    """Moves every conversation, audit row, usage row and purchase approval of user id old to new, and drops old's web chat state."""
     _conn.execute("BEGIN IMMEDIATE")
     try:
         _conn.execute("UPDATE conversations SET user_id = ? WHERE user_id = ?", (new, old))
         _conn.execute("UPDATE audit SET user_id = ? WHERE user_id = ?", (new, old))
         _conn.execute("UPDATE usage SET user_id = ? WHERE user_id = ?", (new, old))
+        _conn.execute("UPDATE purchase_approvals SET user_id = ? WHERE user_id = ?", (new, old))
         _conn.execute("DELETE FROM chat_state WHERE chat_key = ?", (f"web:{old}",))
         _conn.execute("COMMIT")
     except BaseException:

@@ -6,7 +6,7 @@ from mcp.server.mcpserver import MCPServer
 
 from pris.core import permissions
 from pris.core.config import INTERACTIVE_CHANNELS, load_config
-from pris.tools import cron, interaction, sessions, speech, system, telegram
+from pris.tools import cron, interaction, purchases, sessions, speech, system, telegram
 
 
 def build_server() -> MCPServer:
@@ -36,6 +36,9 @@ def build_server() -> MCPServer:
         telegram.register(mcp, cfg)
     if cfg.speech is not None and cfg.speech.elevenlabs_api_key is not None and permissions.allows(perms, "paid_generation"):
         speech.register(mcp, cfg)
+    # A person with no limit never needs an approval; approvals are sent over Telegram.
+    if cfg.telegram is not None and permissions.allows(perms, "purchases") and perms["purchase_limit"] is not None:
+        purchases.register(mcp, cfg, conversation_id=conversation_id, user_id=user_id, user_name=user_name, limit=perms["purchase_limit"])
     return mcp
 
 

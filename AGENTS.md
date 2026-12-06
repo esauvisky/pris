@@ -17,7 +17,7 @@ src/
     ├── passwd.py           # account CLI: add an account (`useradd`), set an admin panel password (`passwd`)
     ├── core/               # config, permissions, users, db, agent, runtime, commands, speculation, speech, brain, status, restart, websessions, skills
     ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
-    └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system)
+    └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system, purchases)
 ```
 
 ### Import Boundaries
@@ -110,6 +110,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `GET /api/browser` returns the shared noVNC link and its password to web sessions whose user holds `logged_in_browser`; the web chat shows a browser icon for them that opens the view in a new tab. One browser and one link for everyone.
 - Voice turns run as the built-in user `voice` ("Voice speaker" on the Users page, Trusted preset when seeded). The API key authenticates the speaker, not a person: whoever talks gets that user's tools, permission block and skills.
 - A cron job has an owner (`cron_jobs.owner_user_id`). It runs as the owner, with the owner's permissions, skills and profile, while the owner holds `reminders_own`; otherwise it is marked `error: owner lacks reminders_own` and the home channel is told. A job with no owner runs as the system user `cron`. Deleting a user clears the owner of their jobs and disables them. Without `reminders_all` the cron tools and `/cron` show and change only the caller's jobs and deliver only to the caller's own Telegram chat; a job model needs `choose_model`.
+- A person with `purchases` and a `purchase_limit` gets `mcp__pris__request_purchase_approval(summary, amount)` when Telegram is configured. Above the limit it stores a `purchase_approvals` row, sends Approve and Deny buttons to every account with `manage_users` and a Telegram id, and waits up to 10 minutes. It stores `{type: "approval", id, summary, amount, status}` and `{type: "approval_decided", id, status, decided_by}` events. An approval still pending when its turn ends or the process starts is closed as `timeout`.
 
 ## Admin Panel
 

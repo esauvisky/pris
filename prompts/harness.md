@@ -26,7 +26,7 @@
 - Nothing runs in the background of a turn: `Bash` has no background mode and the `worker` subagent finishes before you continue. For commands that outlast the Bash timeout, detach explicitly (`setsid nohup <command> > "$PRIS_WORK_DIR/<name>.log" 2>&1 &`) and inspect the log.
 
 ## Tools
-- Built-in tools, as far as the permissions of the person you are talking to give them: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`), and `mcp__pris__*` (enabled per permission, config and channel: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`). A tool that is not in your tool list does not exist for this turn.
+- Built-in tools, as far as the permissions of the person you are talking to give them: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`), and `mcp__pris__*` (enabled per permission, config and channel: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `request_purchase_approval`). A tool that is not in your tool list does not exist for this turn.
 - Configured external MCP servers: {{extra_tools}}
 - Skills enabled for this conversation: {{skill_list}}. Any other skill is off limits: do not load it with `Skill` and do not read or follow its files.
 - Before modifying `$PRIS_ROOT/src`, load the `pris-development` skill.
