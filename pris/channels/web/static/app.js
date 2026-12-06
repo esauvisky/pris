@@ -1507,31 +1507,36 @@ nameDialog.addEventListener("cancel", (e) => e.preventDefault());
 nameDialog.addEventListener("close", () => { if (me === null) nameDialog.showModal(); });
 
 linkBtn.onclick = async () => {
-  const r = await call("/api/link-code", { method: "POST" });
-  // 409: Telegram is off on this server, or another tab linked this browser. The server's words say which.
-  if (r.status === 409) {
-    linkNote.textContent = await errorDetail(r);
-    linkCode.hidden = true;
+  linkBtn.disabled = true;
+  try {
+    const r = await call("/api/link-code", { method: "POST" });
+    // 409: Telegram is off on this server, or another tab linked this browser. The server's words say which.
+    if (r.status === 409) {
+      linkNote.textContent = await errorDetail(r);
+      linkCode.hidden = true;
+      linkDialog.showModal();
+      return;
+    }
+    if (!r.ok) throw new Error(`link code: HTTP ${r.status} ${await errorDetail(r)}`);
+    const { code, expires_at } = await r.json();
+    linkNote.textContent = "Send this code to the bot on Telegram, in a private chat. It works once, for 10 minutes.";
+    linkCode.textContent = code;
+    linkCode.hidden = false;
     linkDialog.showModal();
-    return;
+    linkPoll = setInterval(async () => {
+      if (Date.now() / 1000 >= expires_at) { linkDialog.close(); return; }
+      const m = await call("/api/me");
+      if (!m.ok) throw new Error(`me: HTTP ${m.status}`);
+      const data = await m.json();
+      if (!data.linked) return;
+      // Linked: the page now speaks as the account, with its name, permissions and commands.
+      applyMe(data);
+      loadCommands();
+      linkDialog.close();
+    }, 2000);
+  } finally {
+    linkBtn.disabled = false;
   }
-  if (!r.ok) throw new Error(`link code: HTTP ${r.status} ${await errorDetail(r)}`);
-  const { code, expires_at } = await r.json();
-  linkNote.textContent = "Send this code to the bot on Telegram, in a private chat. It works once, for 10 minutes.";
-  linkCode.textContent = code;
-  linkCode.hidden = false;
-  linkDialog.showModal();
-  linkPoll = setInterval(async () => {
-    if (Date.now() / 1000 >= expires_at) { linkDialog.close(); return; }
-    const m = await call("/api/me");
-    if (!m.ok) throw new Error(`me: HTTP ${m.status}`);
-    const data = await m.json();
-    if (!data.linked) return;
-    // Linked: the page now speaks as the account, with its name, permissions and commands.
-    applyMe(data);
-    loadCommands();
-    linkDialog.close();
-  }, 2000);
 };
 document.getElementById("link-close").onclick = () => linkDialog.close();
 // Every way out of the dialog (the button, Esc, the link landing, the code expiring) ends the polling.
