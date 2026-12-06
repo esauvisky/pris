@@ -1,6 +1,6 @@
 """Skill tiers on top of brain/skills: shipped (a link into the source tree), approved (named in tiers.json) and
 learned (every other skill). A turn's change to an approved skill is held in skill-proposals/ until an admin
-decides."""
+decides; an archived skill moves to skills-archive/, where the CLI does not look."""
 import filecmp
 import json
 import logging
@@ -14,6 +14,7 @@ from pris.core.config import BRAIN_DIR, SKILLS_DIR
 
 TIERS_PATH = SKILLS_DIR / "tiers.json"            # {"approved": [sorted names]}; written only by this module for the admin panel
 PROPOSALS_DIR = BRAIN_DIR / "skill-proposals"     # <name>/ = the changed copy of an approved skill
+ARCHIVE_DIR = BRAIN_DIR / "skills-archive"        # <name>/ = an archived skill
 
 log = logging.getLogger("pris.skills")
 
@@ -189,3 +190,34 @@ def discard_proposal(name: str) -> BrainCommit:
     shutil.rmtree(PROPOSALS_DIR / name)
     # The proposal was committed when it was held, so there is a commit.
     return brain.commit_admin(BRAIN_DIR, f"discard proposal {name}")
+
+
+def archive(name: str) -> BrainCommit:
+    """Moves skills/<name> to skills-archive/<name> and commits 'admin: archive skill <name>'. An approved skill
+    leaves tiers.json and a waiting proposal is dropped. KeyError on an unknown skill, ValueError on a bad name
+    or a shipped skill, FileExistsError when the archive already holds that name."""
+    if tier(name) == "shipped":
+        raise ValueError("shipped skill cannot be archived")
+    target = ARCHIVE_DIR / name
+    if target.exists():
+        raise FileExistsError(f"the archive already holds a skill named {name!r}")
+    brain.commit_external(BRAIN_DIR)
+    ARCHIVE_DIR.mkdir(exist_ok=True)
+    (SKILLS_DIR / name).rename(target)
+    approved = approved_names()
+    # Only an approved skill is named in tiers.json.
+    if name in approved:
+        TIERS_PATH.write_text(json.dumps({"approved": sorted(approved - {name})}, indent=2) + "\n", encoding="utf-8")
+    # A waiting proposal has no skill left to be accepted into.
+    if name in proposal_names():
+        shutil.rmtree(PROPOSALS_DIR / name)
+    # The directory moved, so there is a commit.
+    return brain.commit_admin(BRAIN_DIR, f"archive skill {name}")
+
+
+def archived_names() -> list[str]:
+    """Names in skills-archive/, sorted."""
+    # No directory: nothing was archived yet.
+    if not ARCHIVE_DIR.is_dir():
+        return []
+    return sorted(entry.name for entry in ARCHIVE_DIR.iterdir() if entry.is_dir())

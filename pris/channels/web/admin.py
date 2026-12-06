@@ -815,6 +815,7 @@ def install_admin_routes(app: FastAPI) -> None:
                 _skill_view(item, origins[item["name"]] if item["name"] in origins else None, item["name"] in proposals)
                 for item in brain.list_skills(db.skill_usage())
             ],
+            "archived": skills.archived_names(),
         }
 
     @app.get("/api/admin/skills/{name}")
@@ -835,6 +836,18 @@ def install_admin_routes(app: FastAPI) -> None:
         except KeyError as e:
             raise HTTPException(404, _key_detail(e)) from e
         return {"skill": _skill_detail(name), "commit": committed.commit}
+
+    @app.post("/api/admin/skills/{name}/archive")
+    def admin_archive_skill(name: str, admin: User = Depends(require_permission("edit_skills"))) -> dict:
+        try:
+            committed = skills.archive(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"archived": name, "commit": committed.commit}
 
     @app.get("/api/admin/skills/{name}/proposal")
     def admin_get_proposal(name: str, admin: User = Depends(require_admin)) -> dict:

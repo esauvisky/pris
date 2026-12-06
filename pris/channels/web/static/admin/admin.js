@@ -3270,29 +3270,41 @@ async function renderBrain(seq, initialSha) {
 const TIER_VARIANT = { shipped: "accent", approved: "ok", learned: "muted" };
 
 async function renderSkills(seq) {
-  let skills = (await api("/api/admin/skills")).skills;
+  let { skills, archived } = await api("/api/admin/skills");
   if (seq !== renderSeq) return;
 
   let filterText = "";
+  let unusedOnly = false;
   let selectedName = skills.length > 0 ? skills[0].name : null;
 
   const filterInput = el("input", { type: "search", placeholder: "Filter skills..." });
+  const unusedCheck = el("input", { type: "checkbox" });
   const listScroll = el("div", { className: "list-scroll" });
   const wb = createWorkbench(
     "skills",
-    el("section", { className: "card list-panel" }, el("div", { className: "list-controls field" }, filterInput), listScroll),
+    el(
+      "section",
+      { className: "card list-panel" },
+      el(
+        "div",
+        { className: "list-controls field" },
+        filterInput,
+        el("label", { className: "check-field" }, unusedCheck, el("span", { textContent: "Not used in 30 days" })),
+      ),
+      listScroll,
+    ),
   );
 
   function drawList() {
     listScroll.replaceChildren();
     const q = filterText.toLowerCase();
+    const cutoff = Date.now() / 1000 - 30 * 86400;
     const visible = skills.filter((s) =>
-      s.name.toLowerCase().includes(q) || (s.description !== null && s.description.toLowerCase().includes(q)),
+      (s.name.toLowerCase().includes(q) || (s.description !== null && s.description.toLowerCase().includes(q)))
+      // The cleanup filter. A shipped skill cannot be archived, so it is left out. null: never used.
+      && (!unusedOnly || (!s.shipped && (s.last_used_at === null || s.last_used_at < cutoff))),
     );
-    if (visible.length === 0) {
-      listScroll.append(el("div", { className: "empty-state", textContent: "No skills match." }));
-      return;
-    }
+    if (visible.length === 0) listScroll.append(el("div", { className: "empty-state", textContent: "No skills match." }));
     for (const s of visible) {
       const badges = [];
       badges.push(badge(s.tier, TIER_VARIANT[s.tier]));
@@ -3324,6 +3336,11 @@ async function renderSkills(seq) {
         ),
       );
     }
+    // Archived skills are in brain/skills-archive/: listed by name only, the page cannot restore one.
+    if (archived.length > 0) {
+      listScroll.append(el("div", { className: "list-group-title", textContent: "Archived" }));
+      for (const name of archived) listScroll.append(el("div", { className: "tier-archived mono", textContent: name }));
+    }
   }
 
   async function selectSkill(name) {
@@ -3336,7 +3353,7 @@ async function renderSkills(seq) {
   }
 
   async function reload(name) {
-    skills = (await api("/api/admin/skills")).skills;
+    ({ skills, archived } = await api("/api/admin/skills"));
     await openSkill(name);
   }
 
@@ -3382,6 +3399,31 @@ async function renderSkills(seq) {
         });
       },
     });
+    const archiveBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger",
+      hidden: s.shipped,
+      disabled: !me.permissions.edit_skills,
+      title: me.permissions.edit_skills ? null : "Needs: Create and edit skills",
+      textContent: "Archive",
+      onClick: () => {
+        if (!wb.confirmDiscard()) return;
+        if (!confirm(`Archive "${s.name}"? It moves to brain/skills-archive/ and Pris can no longer load it.`)) return;
+        runAction(archiveBtn, async () => {
+          const res = await api(`${url}/archive`, { method: "POST" });
+          showOk(`Archived ${s.name} (${res.commit.slice(0, 7)}).`);
+          ({ skills, archived } = await api("/api/admin/skills"));
+          // The archived skill left the list: show the first one that is still there.
+          if (skills.length > 0) {
+            await openSkill(skills[0].name);
+          } else {
+            selectedName = null;
+            drawList();
+            wb.empty("No skills installed.");
+          }
+        });
+      },
+    });
     await wb.open({
       title: s.name,
       badges: [
@@ -3413,7 +3455,7 @@ async function renderSkills(seq) {
       content: s.content,
       readOnly: s.shipped,
       saveLabel: "Save SKILL.md",
-      actions: [approveBtn, toggleBtn],
+      actions: [approveBtn, archiveBtn, toggleBtn],
       // A shipped skill is a link into the source tree: the brain holds no versions of it.
       history: s.shipped ? null : { kind: "skill", name: s.name },
       historyEmptyText: s.shipped ? "Shipped skill: read-only, no history here." : "No changes recorded yet.",
@@ -3442,6 +3484,10 @@ async function renderSkills(seq) {
 
   filterInput.addEventListener("input", () => {
     filterText = filterInput.value.trim();
+    drawList();
+  });
+  unusedCheck.addEventListener("change", () => {
+    unusedOnly = unusedCheck.checked;
     drawList();
   });
 
