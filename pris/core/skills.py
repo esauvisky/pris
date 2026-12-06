@@ -46,20 +46,20 @@ def tier(name: str) -> str:
 def approve(name: str) -> BrainCommit:
     """Adds a learned skill to tiers.json and commits 'admin: approve skill <name>'. KeyError on an unknown
     skill, ValueError on a shipped or already approved one."""
-    current = tier(name)
-    if current != "learned":
-        raise ValueError(f"skill {name!r} is {current}: only a learned skill can be approved")
-    # Also commits a skill directory nobody committed yet, so the approved version is in the last commit.
-    brain.commit_external(BRAIN_DIR)
-    TIERS_PATH.write_text(json.dumps({"approved": sorted(approved_names() | {name})}, indent=2) + "\n", encoding="utf-8")
-    # tiers.json changed, so there is a commit.
-    return brain.commit_admin(BRAIN_DIR, f"approve skill {name}")
+    with brain.lock:
+        current = tier(name)
+        if current != "learned":
+            raise ValueError(f"skill {name!r} is {current}: only a learned skill can be approved")
+        TIERS_PATH.write_text(json.dumps({"approved": sorted(approved_names() | {name})}, indent=2) + "\n", encoding="utf-8")
+        # Include skills/<name> so an uncommitted skill directory is committed as the approved version;
+        # tiers.json changed, so there is always a commit.
+        return brain.commit_admin(BRAIN_DIR, f"approve skill {name}", paths=(f"skills/{name}", "skills/tiers.json"))
 
 
 def origins() -> dict[str, dict]:
     """Skill name -> {"commit", "subject", "timestamp"} of the oldest brain commit under skills/<name>/, for every
     name the history knows. One git call, for the Skills list."""
-    out = brain._git(BRAIN_DIR, "log", "--root", "--format=%x1e%H%x1f%s%x1f%ct%x1f", "--name-only", "--", "skills")
+    out = brain.git(BRAIN_DIR, "log", "--root", "--format=%x1e%H%x1f%s%x1f%ct%x1f", "--name-only", "--", "skills")
     found: dict[str, dict] = {}
     # The log is newest first, so the entry left for a name is its oldest commit.
     for chunk in out.split("\x1e")[1:]:
@@ -83,54 +83,55 @@ def origin(name: str) -> dict | None:
 def divert_approved_changes(brain_dir: Path, can_edit: Callable[[str], bool]) -> tuple[str, ...]:
     """Holds a turn's uncommitted changes to approved skills for which can_edit(name) is true. Each changed skill
     directory is copied to skill-proposals/<name>/ (replacing an older proposal) and committed there as
-    'proposal: <names>', and skills/<name> goes back to the last commit. A deleted approved skill is put back
-    and gets no proposal. Approved skills for which can_edit(name) is false are left dirty so
+    'proposal: <names>', and skills/<name> goes back to the last commit. A deleted or invalid approved skill is
+    put back and gets no proposal. Approved skills for which can_edit(name) is false are left dirty so
     brain.revert_disallowed reverts them as disallowed. Returns the names that have a proposal from this call."""
-    tiers = brain._blob_at(brain_dir, "HEAD", ("skills/tiers.json",))
-    # No tiers.json in the last commit: nothing is approved.
-    if tiers is None:
-        return ()
-    # The committed list, not the working tree's: the turn may have edited the file, and the gate reverts that
-    # after this call.
-    listed = set(json.loads(tiers)["approved"])
-    # Only directories of the last commit: a listed name without one was deleted outside the admin panel.
-    committed = {
-        line.split("/")[1]
-        for line in brain._git(brain_dir, "ls-tree", "-d", "--name-only", "HEAD", "skills/").splitlines()
-    }
-    brain._git(brain_dir, "reset", "--mixed", "HEAD")
-    status = brain._git(brain_dir, "status", "--porcelain=v1", "-z", "-uall", "--", "skills")
-    # Each entry is "XY skills/<name>/<file>"; an entry directly in skills/ belongs to no skill directory.
-    changed = {entry[3:].split("/")[1] for entry in status.split("\x00") if entry.count("/") >= 2}
+    with brain.lock:
+        tiers = brain.blob_at(brain_dir, "HEAD", ("skills/tiers.json",))
+        # No tiers.json in the last commit: nothing is approved.
+        if tiers is None:
+            return ()
+        # The committed list, not the working tree's: the turn may have edited the file, and the gate reverts that
+        # after this call.
+        listed = set(json.loads(tiers)["approved"])
+        # Only directories of the last commit: a listed name without one was deleted outside the admin panel.
+        committed = {
+            line.split("/")[1]
+            for line in brain.git(brain_dir, "ls-tree", "-d", "--name-only", "HEAD", "skills/").splitlines()
+        }
+        brain.git(brain_dir, "reset", "--mixed", "HEAD")
+        status = brain.git(brain_dir, "status", "--porcelain=v1", "-z", "-uall", "--", "skills")
+        # Each entry is "XY skills/<name>/<file>"; an entry directly in skills/ belongs to no skill directory.
+        changed = {entry[3:].split("/")[1] for entry in status.split("\x00") if entry.count("/") >= 2}
 
-    held: list[str] = []
-    for name in sorted(changed & listed & committed):
-        # No running turn may edit skills: leave it dirty so brain.revert_disallowed reverts it as disallowed.
-        if not can_edit(name):
-            continue
-        skill_dir = brain_dir / "skills" / name
-        # Deleted, or swapped for a link or a file: there is no skill text to show, and copying a link would
-        # copy what it points to.
-        if skill_dir.is_symlink() or not ((skill_dir / "SKILL.md").is_file() or (skill_dir / "SKILL.md.disabled").is_file()):
-            log.warning("Approved skill %s was deleted in the working tree: restored, no proposal", name)
-        else:
-            proposal_dir = brain_dir / "skill-proposals" / name
-            # An older proposal for the same skill is replaced.
-            if proposal_dir.exists():
-                shutil.rmtree(proposal_dir)
-            shutil.copytree(skill_dir, proposal_dir, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
-            held.append(name)
-        if skill_dir.is_symlink() or skill_dir.is_file():
-            skill_dir.unlink()
-        elif skill_dir.is_dir():
-            shutil.rmtree(skill_dir)
-        brain._git(brain_dir, "checkout", "HEAD", "--", f"skills/{name}")
-    if held:
-        brain._git(brain_dir, "add", "-A", "--", *(f"skill-proposals/{name}" for name in held))
-        # Nothing staged: the change is the one the waiting proposal already holds.
-        if brain._has_staged(brain_dir):
-            brain._git(brain_dir, "commit", "-m", f"proposal: {', '.join(held)}")
-    return tuple(held)
+        held: list[str] = []
+        for name in sorted(changed & listed & committed):
+            # No running turn may edit skills: leave it dirty so brain.revert_disallowed reverts it as disallowed.
+            if not can_edit(name):
+                continue
+            skill_dir = brain_dir / "skills" / name
+            # Deleted, swapped for a link or a file, or holding both SKILL.md and SKILL.md.disabled:
+            # no valid skill directory to hold, and copying a link would copy what it points to.
+            if skill_dir.is_symlink() or (skill_dir / "SKILL.md").is_file() == (skill_dir / "SKILL.md.disabled").is_file():
+                log.warning("Approved skill %s is missing or invalid in the working tree: restored, no proposal", name)
+            else:
+                proposal_dir = brain_dir / "skill-proposals" / name
+                # An older proposal for the same skill is replaced.
+                if proposal_dir.exists():
+                    shutil.rmtree(proposal_dir)
+                shutil.copytree(skill_dir, proposal_dir, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+                held.append(name)
+            if skill_dir.is_symlink() or skill_dir.is_file():
+                skill_dir.unlink()
+            elif skill_dir.is_dir():
+                shutil.rmtree(skill_dir)
+            brain.git(brain_dir, "checkout", "HEAD", "--", f"skills/{name}")
+        if held:
+            brain.git(brain_dir, "add", "-A", "--", *(f"skill-proposals/{name}" for name in held))
+            # Nothing staged: the change is the one the waiting proposal already holds.
+            if brain.has_staged(brain_dir):
+                brain.git(brain_dir, "commit", "-m", f"proposal: {', '.join(held)}")
+        return tuple(held)
 
 
 def proposal_names() -> list[str]:
@@ -173,46 +174,53 @@ def get_proposal(name: str) -> dict:
 def accept_proposal(name: str) -> BrainCommit:
     """Replaces skills/<name> with its proposal and commits 'admin: accept proposal <name>'. KeyError when there
     is no proposal."""
-    if name not in proposal_names():
-        raise KeyError(name)
-    brain.commit_external(BRAIN_DIR)
-    shutil.rmtree(SKILLS_DIR / name)
-    (PROPOSALS_DIR / name).rename(SKILLS_DIR / name)
-    # The proposal left its directory, so there is a commit.
-    return brain.commit_admin(BRAIN_DIR, f"accept proposal {name}")
+    with brain.lock:
+        if name not in proposal_names():
+            raise KeyError(name)
+        shutil.rmtree(SKILLS_DIR / name)
+        (PROPOSALS_DIR / name).rename(SKILLS_DIR / name)
+        # The proposal left its directory, so there is a commit.
+        return brain.commit_admin(
+            BRAIN_DIR,
+            f"accept proposal {name}",
+            paths=(f"skills/{name}", f"skill-proposals/{name}"),
+        )
 
 
 def discard_proposal(name: str) -> BrainCommit:
     """Removes the proposal and commits 'admin: discard proposal <name>'. KeyError when there is none."""
-    if name not in proposal_names():
-        raise KeyError(name)
-    brain.commit_external(BRAIN_DIR)
-    shutil.rmtree(PROPOSALS_DIR / name)
-    # The proposal was committed when it was held, so there is a commit.
-    return brain.commit_admin(BRAIN_DIR, f"discard proposal {name}")
+    with brain.lock:
+        if name not in proposal_names():
+            raise KeyError(name)
+        shutil.rmtree(PROPOSALS_DIR / name)
+        # The proposal was committed when it was held, so there is a commit.
+        return brain.commit_admin(BRAIN_DIR, f"discard proposal {name}", paths=(f"skill-proposals/{name}",))
 
 
 def archive(name: str) -> BrainCommit:
     """Moves skills/<name> to skills-archive/<name> and commits 'admin: archive skill <name>'. An approved skill
     leaves tiers.json and a waiting proposal is dropped. KeyError on an unknown skill, ValueError on a bad name
     or a shipped skill, FileExistsError when the archive already holds that name."""
-    if tier(name) == "shipped":
-        raise ValueError("shipped skill cannot be archived")
-    target = ARCHIVE_DIR / name
-    if target.exists():
-        raise FileExistsError(f"the archive already holds a skill named {name!r}")
-    brain.commit_external(BRAIN_DIR)
-    ARCHIVE_DIR.mkdir(exist_ok=True)
-    (SKILLS_DIR / name).rename(target)
-    approved = approved_names()
-    # Only an approved skill is named in tiers.json.
-    if name in approved:
-        TIERS_PATH.write_text(json.dumps({"approved": sorted(approved - {name})}, indent=2) + "\n", encoding="utf-8")
-    # A waiting proposal has no skill left to be accepted into.
-    if name in proposal_names():
-        shutil.rmtree(PROPOSALS_DIR / name)
-    # The directory moved, so there is a commit.
-    return brain.commit_admin(BRAIN_DIR, f"archive skill {name}")
+    with brain.lock:
+        if tier(name) == "shipped":
+            raise ValueError("shipped skill cannot be archived")
+        target = ARCHIVE_DIR / name
+        if target.exists():
+            raise FileExistsError(f"the archive already holds a skill named {name!r}")
+        ARCHIVE_DIR.mkdir(exist_ok=True)
+        (SKILLS_DIR / name).rename(target)
+        paths = [f"skills/{name}", f"skills-archive/{name}"]
+        approved = approved_names()
+        # Only an approved skill is named in tiers.json.
+        if name in approved:
+            TIERS_PATH.write_text(json.dumps({"approved": sorted(approved - {name})}, indent=2) + "\n", encoding="utf-8")
+            paths.append("skills/tiers.json")
+        # A waiting proposal has no skill left to be accepted into.
+        if name in proposal_names():
+            shutil.rmtree(PROPOSALS_DIR / name)
+            paths.append(f"skill-proposals/{name}")
+        # The directory moved, so there is a commit.
+        return brain.commit_admin(BRAIN_DIR, f"archive skill {name}", paths=paths)
 
 
 def archived_names() -> list[str]:

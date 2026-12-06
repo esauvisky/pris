@@ -377,7 +377,8 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                         db.append_event(conversation_id, committed.to_event())
                 run.notify()
     except asyncio.CancelledError:
-        _gate_brain(conversation_id, run)
+        with brain.lock:
+            _gate_brain(conversation_id, run)
         if not run.turn.finished and run.stop_requested:
             db.append_event(
                 conversation_id,
@@ -401,7 +402,8 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
             _store_failure(conversation_id, run, "interrupted by shutdown")
         raise
     except Exception as e:
-        _gate_brain(conversation_id, run)
+        with brain.lock:
+            _gate_brain(conversation_id, run)
         # A teardown error after the last result must not write into a finished or already-undone conversation.
         if not run.turn.finished:
             _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")

@@ -94,7 +94,7 @@ def _git_output(res: subprocess.CompletedProcess[str]) -> str:
     return "\n".join(parts)
 
 
-def _git(brain_dir: Path, *args: str) -> str:
+def git(brain_dir: Path, *args: str) -> str:
     res = _run_git(brain_dir, *args)
     if res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed ({res.returncode}): {_git_output(res)}")
@@ -102,10 +102,10 @@ def _git(brain_dir: Path, *args: str) -> str:
 
 
 def _head_sha(brain_dir: Path) -> str:
-    return _git(brain_dir, "rev-parse", "HEAD").strip()
+    return git(brain_dir, "rev-parse", "HEAD").strip()
 
 
-def _has_staged(brain_dir: Path) -> bool:
+def has_staged(brain_dir: Path) -> bool:
     res = _run_git(brain_dir, "diff", "--cached", "--quiet")
     if res.returncode == 0:
         return False
@@ -115,16 +115,16 @@ def _has_staged(brain_dir: Path) -> bool:
 
 
 def _read_commit(brain_dir: Path, sha: str) -> BrainCommit:
-    files_out = _git(brain_dir, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha)
+    files_out = git(brain_dir, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha)
     files = tuple(line for line in files_out.splitlines() if line)
-    diff = _git(brain_dir, "show", "--format=", "--patch", sha)
+    diff = git(brain_dir, "show", "--format=", "--patch", sha)
     return BrainCommit(commit=sha, files=files, diff=diff)
 
 
 def _dirty_paths(brain_dir: Path) -> list[tuple[str, str]]:
     """Resets the index to HEAD and returns (xy, rel_path) for every dirty or untracked file in brain_dir."""
-    _git(brain_dir, "reset", "--mixed", "HEAD")
-    out = _git(brain_dir, "status", "--porcelain=v1", "-z", "-uall")
+    git(brain_dir, "reset", "--mixed", "HEAD")
+    out = git(brain_dir, "status", "--porcelain=v1", "-z", "-uall")
     if not out:
         return []
     tokens = out.split("\x00")
@@ -150,11 +150,11 @@ def init_repo(brain_dir: Path) -> str:
         if (brain_dir / ".git").exists():
             raise FileExistsError(f"{brain_dir / '.git'} already exists")
         (brain_dir / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
-        _git(brain_dir, "init", "-b", "main")
-        _git(brain_dir, "config", "user.name", "pris")
-        _git(brain_dir, "config", "user.email", "pris@local")
-        _git(brain_dir, "add", "-A")
-        _git(brain_dir, "commit", "-m", "initial brain")
+        git(brain_dir, "init", "-b", "main")
+        git(brain_dir, "config", "user.name", "pris")
+        git(brain_dir, "config", "user.email", "pris@local")
+        git(brain_dir, "add", "-A")
+        git(brain_dir, "commit", "-m", "initial brain")
         return _head_sha(brain_dir)
 
 
@@ -162,10 +162,10 @@ def commit_external(brain_dir: Path) -> str | None:
     """Runs `git add -A`. If `git diff --cached --quiet` exits 0, returns None.
     If it exits 1, commits with message 'external changes' and returns HEAD SHA."""
     with lock:
-        _git(brain_dir, "add", "-A")
-        if not _has_staged(brain_dir):
+        git(brain_dir, "add", "-A")
+        if not has_staged(brain_dir):
             return None
-        _git(brain_dir, "commit", "-m", "external changes")
+        git(brain_dir, "commit", "-m", "external changes")
         return _head_sha(brain_dir)
 
 
@@ -182,17 +182,17 @@ def commit_turn(
     '<channel> <user>' if title is blank) and returns BrainCommit."""
     with lock:
         if is_allowed is None:
-            _git(brain_dir, "add", "-A")
+            git(brain_dir, "add", "-A")
         else:
             paths = [rel for _, rel in _dirty_paths(brain_dir) if is_allowed(rel)]
             if not paths:
                 return None
-            _git(brain_dir, "add", "-A", "--", *paths)
-        if not _has_staged(brain_dir):
+            git(brain_dir, "add", "-A", "--", *paths)
+        if not has_staged(brain_dir):
             return None
         clean_title = " ".join(title.split())
         message = f"{channel} {user}: {clean_title}" if clean_title else f"{channel} {user}"
-        _git(brain_dir, "commit", "-m", message)
+        git(brain_dir, "commit", "-m", message)
         return _read_commit(brain_dir, _head_sha(brain_dir))
 
 
@@ -201,26 +201,28 @@ def commit_admin(brain_dir: Path, message: str, *, paths: Sequence[str] | None =
     else commits 'admin: <message>' and returns BrainCommit."""
     with lock:
         if paths is None:
-            _git(brain_dir, "add", "-A")
+            git(brain_dir, "add", "-A")
         else:
             if not paths:
                 return None
-            _git(brain_dir, "reset", "--mixed", "HEAD")
+            git(brain_dir, "reset", "--mixed", "HEAD")
             tracked = {
                 line
-                for line in _git(brain_dir, "ls-tree", "-r", "--name-only", "HEAD", "--", *paths).splitlines()
+                for line in git(brain_dir, "ls-tree", "-r", "--name-only", "HEAD", "--", *paths).splitlines()
                 if line
             }
             to_stage = [
                 p for p in paths
-                if p in tracked or (brain_dir / p).exists() or (brain_dir / p).is_symlink()
+                if any(t == p or t.startswith(f"{p.rstrip('/')}/") for t in tracked)
+                or (brain_dir / p).exists()
+                or (brain_dir / p).is_symlink()
             ]
             if not to_stage:
                 return None
-            _git(brain_dir, "add", "-A", "--", *to_stage)
-        if not _has_staged(brain_dir):
+            git(brain_dir, "add", "-A", "--", *to_stage)
+        if not has_staged(brain_dir):
             return None
-        _git(brain_dir, "commit", "-m", f"admin: {message}")
+        git(brain_dir, "commit", "-m", f"admin: {message}")
         return _read_commit(brain_dir, _head_sha(brain_dir))
 
 
@@ -242,18 +244,18 @@ def revert_commits(brain_dir: Path, commits: Sequence[str], *, prefix: str = "un
         sequencer = brain_dir / ".git" / "sequencer"
         if res.returncode != 0:
             if revert_head.exists() or sequencer.exists():
-                _git(brain_dir, "revert", "--abort")
+                git(brain_dir, "revert", "--abort")
             # Older git omits REVERT_HEAD on `revert --no-commit` conflicts; reset and clean guarantee brain_dir is clean.
-            _git(brain_dir, "reset", "--hard", "HEAD")
-            _git(brain_dir, "clean", "-fd")
+            git(brain_dir, "reset", "--hard", "HEAD")
+            git(brain_dir, "clean", "-fd")
             detail = _git_output(res)
             raise BrainRevertError(detail if detail else f"git revert failed ({res.returncode})")
-        if not _has_staged(brain_dir):
+        if not has_staged(brain_dir):
             if revert_head.exists() or sequencer.exists():
-                _git(brain_dir, "revert", "--quit")
+                git(brain_dir, "revert", "--quit")
             return None
         shorts = ", ".join(sha[:7] for sha in commits)
-        _git(brain_dir, "commit", "-m", f"{prefix}: revert {shorts}")
+        git(brain_dir, "commit", "-m", f"{prefix}: revert {shorts}")
         return _read_commit(brain_dir, _head_sha(brain_dir))
 
 
@@ -265,7 +267,7 @@ def log_commits(brain_dir: Path, limit: int = 50, offset: int = 0) -> list[Brain
         raise ValueError(f"offset must be >= 0, found {offset}")
     if limit == 0:
         return []
-    out = _git(
+    out = git(
         brain_dir,
         "log",
         "--root",
@@ -300,7 +302,7 @@ def show_commit(brain_dir: Path, sha: str) -> BrainCommitDetail:
     if res.returncode != 0:
         raise KeyError(sha)
     full_sha = res.stdout.strip()
-    meta = _git(brain_dir, "show", "-s", "--format=%s%x1f%ct", full_sha).rstrip("\n")
+    meta = git(brain_dir, "show", "-s", "--format=%s%x1f%ct", full_sha).rstrip("\n")
     subject, _, ts_str = meta.partition("\x1f")
     bc = _read_commit(brain_dir, full_sha)
     return BrainCommitDetail(
@@ -337,7 +339,7 @@ def history_paths(kind: str, name: str) -> tuple[str, ...]:
 def file_history(brain_dir: Path, rel_paths: Sequence[str], limit: int = 200) -> list[FileChange]:
     """Commits that changed any of rel_paths, newest first, with the lines each one added and removed there.
     A path that was never committed has no entries."""
-    out = _git(
+    out = git(
         brain_dir,
         "log",
         "--root",
@@ -365,12 +367,12 @@ def file_history(brain_dir: Path, rel_paths: Sequence[str], limit: int = 200) ->
     return changes
 
 
-def _blob_at(brain_dir: Path, rev: str, rel_paths: Sequence[str]) -> str | None:
+def blob_at(brain_dir: Path, rev: str, rel_paths: Sequence[str]) -> str | None:
     """Content at rev of the one of rel_paths that exists there; None when the file did not exist at rev."""
-    present = [line for line in _git(brain_dir, "ls-tree", "--name-only", rev, "--", *rel_paths).splitlines() if line]
+    present = [line for line in git(brain_dir, "ls-tree", "--name-only", rev, "--", *rel_paths).splitlines() if line]
     if not present:
         return None
-    return _git(brain_dir, "show", f"{rev}:{present[0]}")
+    return git(brain_dir, "show", f"{rev}:{present[0]}")
 
 
 def file_change(brain_dir: Path, rel_paths: Sequence[str], sha: str) -> dict:
@@ -383,11 +385,11 @@ def file_change(brain_dir: Path, rel_paths: Sequence[str], sha: str) -> dict:
         raise KeyError(sha)
     full_sha = res.stdout.strip()
     # The first word is the commit itself; a root commit has no parent after it.
-    parents = _git(brain_dir, "rev-list", "--parents", "-n", "1", full_sha).split()[1:]
+    parents = git(brain_dir, "rev-list", "--parents", "-n", "1", full_sha).split()[1:]
     return {
         "commit": full_sha,
-        "before": _blob_at(brain_dir, parents[0], rel_paths) if parents else None,
-        "after": _blob_at(brain_dir, full_sha, rel_paths),
+        "before": blob_at(brain_dir, parents[0], rel_paths) if parents else None,
+        "after": blob_at(brain_dir, full_sha, rel_paths),
     }
 
 
@@ -835,7 +837,7 @@ def revert_disallowed(brain_dir: Path, is_allowed: Callable[[str], bool]) -> tup
             target = brain_resolved / rel_path
             if not target.is_symlink() and target.is_dir():
                 shutil.rmtree(target)
-            _git(brain_dir, "checkout", "HEAD", "--", rel_path)
+            git(brain_dir, "checkout", "HEAD", "--", rel_path)
             reverted.add(rel_path)
 
         return tuple(sorted(reverted))
