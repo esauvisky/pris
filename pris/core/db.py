@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Sequence
@@ -129,10 +130,31 @@ CREATE TABLE IF NOT EXISTS users (
 );
 """
 
+class _ThreadLocalConn:
+    """One SQLite connection per thread so concurrent FastAPI workers never share statement state."""
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+
+    def _get(self) -> sqlite3.Connection:
+        # Each thread opens its own connection lazily on first query.
+        if not hasattr(self._local, "conn"):
+            conn = sqlite3.connect(str(DB_PATH), timeout=30.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA synchronous = NORMAL")
+            self._local.conn = conn
+        return self._local.conn
+
+    def execute(self, *args, **kwargs) -> sqlite3.Cursor:
+        return self._get().execute(*args, **kwargs)
+
+    def executescript(self, sql_script: str) -> sqlite3.Cursor:
+        return self._get().executescript(sql_script)
+
+
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-_conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, isolation_level=None)
-_conn.row_factory = sqlite3.Row
-_conn.execute("PRAGMA foreign_keys = ON")
+_conn = _ThreadLocalConn()
 _conn.executescript(SCHEMA)
 
 

@@ -864,13 +864,16 @@ function userPasswordForm(user, onDone, onCancel) {
   );
 }
 
-async function renderUsers(seq) {
+async function renderUsers(seq, param) {
+  // #users is the list, #users/<id> the page of one user.
+  if (param !== null) return renderUserDetail(seq, param);
+
   const [data, catalog] = await Promise.all([api("/api/admin/users"), api("/api/admin/permissions")]);
   if (seq !== renderSeq) return;
 
   const formHost = el("div");
   const closeForm = () => formHost.replaceChildren();
-  const reload = () => renderUsers(seq);
+  const reload = () => renderUsers(seq, null);
   const showForm = (form) => {
     formHost.replaceChildren(el("section", { className: "card" }, el("div", { className: "card-body" }, form)));
     form.querySelector("input").focus();
@@ -968,7 +971,7 @@ async function renderUsers(seq) {
     return el(
       "tr",
       null,
-      el("td", null, el("div", { className: "badge-row" }, el("strong", { textContent: u.label }), tags)),
+      el("td", null, el("div", { className: "badge-row" }, el("a", { href: `#users/${encodeURIComponent(u.id)}`, textContent: u.label }), tags)),
       el("td", null, preset !== null ? badge(preset, preset === "admin" ? "accent" : "muted") : badge("custom", "warn")),
       el("td", null, telegramCell),
       el("td", null, passwordCell),
@@ -1018,6 +1021,305 @@ async function renderUsers(seq) {
     ),
     el("div", { className: "stack" }, formHost, tableCard),
   );
+}
+
+async function renderUserDetail(seq, userId) {
+  const [user, catalog] = await Promise.all([
+    api(`/api/admin/users/${encodeURIComponent(userId)}`),
+    api("/api/admin/permissions"),
+  ]);
+  if (seq !== renderSeq) return;
+
+  const isAccount = user.kind === "account";
+  const isSelf = user.id === me.id;
+  const userUrl = `/api/admin/users/${encodeURIComponent(user.id)}`;
+  const reload = () => renderUserDetail(seq, user.id);
+
+  // --- identity card ---
+  const formHost = el("div");
+  const closeForm = () => formHost.replaceChildren();
+  const showForm = (form) => {
+    formHost.replaceChildren(el("div", { className: "subsection" }, form));
+    form.querySelector("input").focus();
+  };
+
+  const nameInput = el("input", { type: "text", id: "ud-name", required: true, maxlength: "40", value: user.name, disabled: !isAccount });
+  const nameBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save name", disabled: !isAccount });
+  const nameForm = el(
+    "form",
+    {
+      className: "user-name-form",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(nameBtn, async () => {
+          const name = nameInput.value.trim();
+          // A rename sends the saved permissions and skill checklist back unchanged.
+          await api(userUrl, { method: "PUT", body: { name, permissions: user.permissions, skills: user.skills } });
+          await reload();
+          showOk(`Renamed ${user.name} to ${name}.`);
+        });
+      },
+    },
+    el("div", { className: "field" }, el("label", { for: "ud-name", textContent: "Name" }), nameInput),
+    nameBtn,
+  );
+
+  // Built-ins cannot be renamed, linked, given a password or deleted: they only hold a permission set.
+  const identityRows = [];
+  let builtinNote = null;
+  if (isAccount) {
+    const unlinkBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Unlink",
+      onClick: () => {
+        if (!confirm(`Unlink ${user.name} from Telegram?`)) return;
+        runAction(unlinkBtn, async () => {
+          await api(`${userUrl}/telegram`, { method: "PUT", body: { telegram_id: null } });
+          await reload();
+          showOk(`Unlinked ${user.name} from Telegram.`);
+        });
+      },
+    });
+    const delBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger btn-sm",
+      disabled: isSelf,
+      title: isSelf ? "Cannot delete the signed-in user" : "",
+      textContent: "Delete",
+      onClick: () => {
+        if (!confirm(`Delete user "${user.name}"?`)) return;
+        runAction(delBtn, async () => {
+          await api(userUrl, { method: "DELETE" });
+          location.hash = "#users";
+        });
+      },
+    });
+    const linked = user.telegram_id !== null;
+    identityRows.push(
+      el(
+        "div",
+        { className: "user-row" },
+        el("span", { className: "user-row-label", textContent: "Telegram" }),
+        linked
+          ? el("span", { className: "badge-row" }, el("span", { className: "mono", textContent: user.telegram_id }), el("span", { className: "muted", textContent: "linked" }), timeEl(user.linked_at))
+          : badge("not linked", "muted"),
+        el(
+          "div",
+          { className: "head-actions" },
+          el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: linked ? "Change" : "Link", onClick: () => showForm(userTelegramForm(user, reload, closeForm)) }),
+          linked ? unlinkBtn : null,
+        ),
+      ),
+      el(
+        "div",
+        { className: "user-row" },
+        el("span", { className: "user-row-label", textContent: "Admin panel password" }),
+        user.has_password ? badge("set", "ok") : badge("not set", "muted"),
+        el(
+          "div",
+          { className: "head-actions" },
+          el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Set password", onClick: () => showForm(userPasswordForm(user, reload, closeForm)) }),
+        ),
+      ),
+      el(
+        "div",
+        { className: "user-row" },
+        el("span", { className: "user-row-label", textContent: "Account" }),
+        el("span", { className: "muted", textContent: `Created ${fmtTime(user.created_at)}` }),
+        el("div", { className: "head-actions" }, delBtn),
+      ),
+    );
+  } else {
+    builtinNote = el("div", {
+      className: "muted user-builtin-note",
+      textContent: "Built-in entry: it holds a permission set and cannot be renamed, linked, given a password or deleted.",
+    });
+  }
+
+  const identityCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Identity" })),
+    el("div", { className: "card-body" }, nameForm, identityRows, builtinNote, formHost),
+  );
+
+  // --- permissions card ---
+  // draft and draftSkills are what the controls show; nothing is saved until Save permissions.
+  const draft = { ...user.permissions };
+  let draftSkills = user.skills;
+  const labelOf = Object.fromEntries(catalog.permissions.map((p) => [p.key, p.label]));
+  const syncFns = [];
+  const presetBtns = {};
+  const skillsNote = el("span", { className: "muted perm-skills" });
+
+  const isDirty = () => catalog.permissions.some((p) => draft[p.key] !== user.permissions[p.key])
+    || JSON.stringify(draftSkills) !== JSON.stringify(user.skills);
+
+  function syncAll() {
+    for (const fn of syncFns) fn();
+    const match = matchingPreset(catalog, draft, draftSkills);
+    for (const [name, btn] of Object.entries(presetBtns)) btn.setAttribute("aria-pressed", String(name === match));
+    const skillsText = draftSkills === "all" ? "all" : (draftSkills.length === 0 ? "none" : draftSkills.join(", "));
+    skillsNote.textContent = `Skill checklist: ${skillsText}`;
+    saveBtn.disabled = !isDirty();
+  }
+
+  // lock: the harness enforces it. rule: a sentence in the system prompt. Some permissions are both.
+  function markers(p) {
+    const out = [];
+    if (p.enforcement !== "rule") out.push(el("span", { className: "badge badge-ok perm-marker-lock", title: "Lock: the harness enforces it", textContent: "lock" }));
+    if (p.enforcement !== "lock") out.push(el("span", { className: "badge badge-muted perm-marker-rule", title: "Rule: a sentence in the system prompt", textContent: "rule" }));
+    return out;
+  }
+
+  function permRow(p) {
+    const needs = el("span", { className: "perm-needs", hidden: true });
+    let control;
+    let syncControl;
+    if (p.type === "bool") {
+      const input = el("input", { type: "checkbox", checked: draft[p.key] });
+      input.addEventListener("change", () => {
+        draft[p.key] = input.checked;
+        syncAll();
+      });
+      control = el("label", { className: "check-field perm-label" }, input, el("span", { textContent: p.label }));
+      syncControl = () => { input.checked = draft[p.key]; };
+    } else {
+      // A number permission: an amount of 0 or more, or no limit (null).
+      const amount = el("input", { type: "number", className: "inline-input perm-amount", min: "0", step: "0.01", "aria-label": p.label });
+      const noLimit = el("input", { type: "checkbox" });
+      amount.addEventListener("input", () => {
+        draft[p.key] = amount.valueAsNumber;
+        syncAll();
+      });
+      noLimit.addEventListener("change", () => {
+        draft[p.key] = noLimit.checked ? null : 0;
+        syncAll();
+      });
+      control = el(
+        "div",
+        { className: "perm-number" },
+        el("span", { className: "perm-label", textContent: p.label }),
+        amount,
+        el("label", { className: "check-field" }, noLimit, el("span", { textContent: "No limit" })),
+      );
+      syncControl = () => {
+        const none = draft[p.key] === null;
+        noLimit.checked = none;
+        amount.disabled = none;
+        // Left alone while it has focus, so typing "1." is not rewritten to "1".
+        if (document.activeElement !== amount) amount.value = none ? "" : String(draft[p.key]);
+      };
+    }
+    const row = el("div", { className: "perm-row", "data-key": p.key }, control, el("div", { className: "badge-row perm-markers" }, needs, markers(p)));
+    syncFns.push(() => {
+      syncControl();
+      // The permission this one needs is off: it has no effect until that one is on.
+      const blocked = p.needs !== null && draft[p.needs] !== true;
+      needs.hidden = !blocked;
+      needs.textContent = blocked ? `needs ${labelOf[p.needs]}` : "";
+      row.classList.toggle("perm-row-blocked", blocked);
+    });
+    return row;
+  }
+
+  const groupSections = catalog.groups.map((g) => {
+    const perms = catalog.permissions.filter((p) => p.group === g.id);
+    const bools = perms.filter((p) => p.type === "bool");
+    const groupToggle = el("input", { type: "checkbox", "aria-label": `All of ${g.label}` });
+    groupToggle.addEventListener("change", () => {
+      for (const p of bools) draft[p.key] = groupToggle.checked;
+      syncAll();
+    });
+    syncFns.push(() => {
+      const on = bools.filter((p) => draft[p.key]).length;
+      groupToggle.checked = on === bools.length;
+      groupToggle.indeterminate = on > 0 && on < bools.length;
+    });
+    return el(
+      "div",
+      { className: "perm-group", "data-group": g.id },
+      el(
+        "div",
+        { className: "perm-group-head" },
+        el("h3", { className: "perm-group-title", textContent: g.label }),
+        el("label", { className: "check-field" }, groupToggle, el("span", { textContent: "All" })),
+      ),
+      perms.map((p) => permRow(p)),
+    );
+  });
+
+  for (const name of Object.keys(catalog.presets)) {
+    presetBtns[name] = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm perm-preset",
+      "aria-pressed": "false",
+      textContent: name.charAt(0).toUpperCase() + name.slice(1),
+      onClick: () => {
+        // A preset is a template: it fills every toggle and the skill checklist.
+        Object.assign(draft, catalog.presets[name]);
+        draftSkills = catalog.preset_skills[name];
+        syncAll();
+      },
+    });
+  }
+
+  const saveBtn = el("button", {
+    type: "button",
+    className: "btn btn-primary",
+    textContent: "Save permissions",
+    onClick: () => runAction(saveBtn, async () => {
+      for (const p of catalog.permissions) {
+        // An emptied amount field reads as NaN, which JSON would turn into null, the value for "no limit".
+        if (p.type === "number" && draft[p.key] !== null && !(draft[p.key] >= 0)) {
+          throw new Error(`${p.label}: enter an amount of 0 or more, or tick No limit.`);
+        }
+      }
+      await api(userUrl, { method: "PUT", body: { name: user.name, permissions: draft, skills: draftSkills } });
+      await reload();
+      showOk(`Saved permissions of ${user.label}.`);
+    }),
+  });
+
+  const permissionsCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: "Permissions" }),
+      el("div", { className: "head-actions perm-presets" }, el("span", { className: "muted", textContent: "Preset:" }), Object.values(presetBtns)),
+    ),
+    el(
+      "div",
+      { className: "perm-legend" },
+      el("span", { className: "badge-row" }, el("span", { className: "badge badge-ok", textContent: "lock" }), "the harness enforces it"),
+      el("span", { className: "badge-row" }, el("span", { className: "badge badge-muted", textContent: "rule" }), "a sentence in the system prompt"),
+    ),
+    groupSections,
+    el("div", { className: "card-foot" }, skillsNote, saveBtn),
+  );
+  syncAll();
+
+  const head = el(
+    "div",
+    { className: "page-head" },
+    el(
+      "div",
+      null,
+      el("a", { className: "user-back", href: "#users", textContent: "← Users" }),
+      el(
+        "div",
+        { className: "badge-row" },
+        el("h1", { textContent: user.label }),
+        isSelf ? badge("you", "accent") : null,
+        isAccount ? null : badge("built-in", "muted"),
+      ),
+    ),
+  );
+
+  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard));
 }
 
 // ============================================================
@@ -4198,7 +4500,7 @@ async function navigate() {
   try {
     switch (route) {
       case "status": await renderStatus(seq); break;
-      case "users": await renderUsers(seq); break;
+      case "users": await renderUsers(seq, param); break;
       case "agents": await renderAgents(seq); break;
       case "prompts": await renderPrompts(seq); break;
       case "usage": await renderUsage(seq); break;
