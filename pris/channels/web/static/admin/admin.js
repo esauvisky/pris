@@ -3223,8 +3223,39 @@ async function renderInbox(seq) {
     );
   }
 
+  // Reflection runs in the background and leaves its edits here: while one runs the button waits and the list
+  // reloads when it ends.
+  const reflectBtn = el("button", { type: "button", className: "btn btn-ghost btn-sm" });
+  let reflectTimer = null;
+  registerTeardown(() => clearInterval(reflectTimer));
+
+  async function syncReflect() {
+    const running = (await api("/api/admin/reflection")).running;
+    if (seq !== renderSeq) return;
+    reflectBtn.disabled = running;
+    reflectBtn.textContent = running ? "Reflecting…" : "Reflect now";
+    if (running && reflectTimer === null) {
+      reflectTimer = setInterval(() => syncReflect().catch(showError), 5000);
+    }
+    if (!running && reflectTimer !== null) {
+      clearInterval(reflectTimer);
+      reflectTimer = null;
+      await reload();
+    }
+  }
+
+  reflectBtn.onclick = async () => {
+    clearBanner();
+    try {
+      await api("/api/admin/reflection/run", { method: "POST" });
+      await syncReflect();
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Inbox" })),
+    el("div", { className: "page-head" }, el("h1", { textContent: "Inbox" }), reflectBtn),
     el(
       "div",
       { className: "split split-wide" },
@@ -3238,6 +3269,7 @@ async function renderInbox(seq) {
     ),
   );
   await reload();
+  await syncReflect();
 }
 
 // ============================================================

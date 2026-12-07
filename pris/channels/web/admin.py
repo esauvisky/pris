@@ -330,6 +330,10 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, "no pending restart")
         return {"cancelled": True}
 
+    @app.get("/api/admin/reflection")
+    def admin_reflection(admin: User = Depends(require_admin)) -> dict:
+        return {"running": cron_channel.is_reflection_running()}
+
     @app.post("/api/admin/reflection/run", status_code=202)
     async def admin_reflection_run(admin: User = Depends(require_admin)) -> dict:
         try:

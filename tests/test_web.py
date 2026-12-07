@@ -112,3 +112,8 @@ def test_skills_are_flat_and_editable(admin_client):
     assert admin_client.post("/api/admin/skills/probe/enabled", json={"enabled": True}).json()["skill"]["enabled"] is True
     assert len(admin_client.get("/api/admin/file-history", params={"kind": "skill", "name": "probe"}).json()["entries"]) == 4
     assert admin_client.put("/api/admin/skills/pris-development", json={"content": "x"}).status_code == 400
+
+
+def test_reflection_run_needs_the_loop(admin_client):
+    assert admin_client.get("/api/admin/reflection").json() == {"running": False}
+    assert admin_client.post("/api/admin/reflection/run").status_code == 409
