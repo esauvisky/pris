@@ -117,8 +117,7 @@
   "mcp_servers": {
     "example-stdio": {
       "command": "/root/pris/.venv/bin/python",
-      "args": ["/root/pris/brain/scripts/example_mcp.py"],
-      "permission": "shell"
+      "args": ["/root/pris/brain/scripts/example_mcp.py"]
     }
   }
 }

@@ -3,15 +3,14 @@ import json
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from pris.core import db, permissions, users
+from pris.core import db, users
 from pris.core.config import Config, load_config, load_prompt
 
 
-def register(mcp: MCPServer, cfg: Config, *, user_id: str, perms: dict) -> None:
-    # With reminders_all the caller manages every job; without it only the jobs it owns.
-    manage_all = permissions.allows(perms, "reminders_all")
-    may_set_model = permissions.allows(perms, "choose_model")
-    # A system turn (a job with no owner, reflection) is not a user: the jobs it creates have no owner.
+def register(mcp: MCPServer, cfg: Config, *, user_id: str, is_admin: bool) -> None:
+    # An admin manages every job and may set a job's model; anybody else only the jobs they own.
+    manage_all = is_admin
+    # A system turn (a job with no owner, reflection, voice) is not a user: the jobs it creates have no owner.
     owner_id = None if user_id in users.SYSTEM_IDS else user_id
 
     def view(job: dict) -> dict:
@@ -33,11 +32,8 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, perms: dict) -> None:
         deliver_chat_id: str | None = None,
         model: str | None = None,
     ) -> str:
-        # An unlinked web session is not a row of users, so it cannot own a job.
-        if user_id.startswith("session:"):
-            raise ToolError("link Telegram before creating reminders")
-        if model is not None and not may_set_model:
-            raise ToolError("setting a job's model needs the choose_model permission")
+        if model is not None and not is_admin:
+            raise ToolError("only an admin sets a job's model")
         current = load_config()
         try:
             if owner_id is None:
@@ -46,14 +42,14 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, perms: dict) -> None:
             else:
                 own_chat = users.get_user(owner_id).telegram_id
                 if deliver_chat_id is None:
-                    # No chat: an account that never linked Telegram, or a built-in user.
+                    # No chat: an account that never linked Telegram.
                     if own_chat is None:
-                        raise ToolError("the owner has no Telegram chat: name a deliver_chat_id (needs reminders_all)")
+                        raise ToolError("the owner has no Telegram chat: name a deliver_chat_id (admins only)")
                     target = own_chat
                 else:
                     target = users.resolve_cron_deliver_target(current, deliver_chat_id)
                     if target != own_chat and not manage_all:
-                        raise ToolError("delivering to another chat needs the reminders_all permission")
+                        raise ToolError("only an admin delivers to another chat")
             job = db.add_cron_job(
                 name=name,
                 kind=kind,
@@ -84,16 +80,16 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, perms: dict) -> None:
         # Somebody else's job reads as missing, so its id confirms nothing.
         if existing is None or (not manage_all and existing["owner_user_id"] != user_id):
             raise ToolError(f"cron job not found: {job_id}")
-        if model is not None and not may_set_model:
-            raise ToolError("setting a job's model needs the choose_model permission")
+        if model is not None and not is_admin:
+            raise ToolError("only an admin sets a job's model")
         try:
             # An omitted field (None) leaves the stored value unchanged.
             target = None
             if deliver_chat_id is not None:
                 target = users.resolve_cron_deliver_target(load_config(), deliver_chat_id)
-                # Without reminders_all the job is the caller's own, and so must the chat be.
+                # A non-admin's job is their own, and so must the chat be.
                 if not manage_all and target != users.get_user(user_id).telegram_id:
-                    raise ToolError("delivering to another chat needs the reminders_all permission")
+                    raise ToolError("only an admin delivers to another chat")
             job = db.update_cron_job(
                 job_id,
                 name=name,

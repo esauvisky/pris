@@ -3,7 +3,7 @@
 ## Files
 - **Root**: `{{root}}`
 - **Brain (persona, memory, skills, scripts, prompts)**: `{{brain}}`
-  - Core files: `IDENTITY.md` and `SOUL.md` (reloaded on every turn), and the household memory `USER.md` and `MEMORY.md` (in this prompt only for people an admin lets you use it with).
+  - Core files: `IDENTITY.md`, `SOUL.md`, and the household memory `USER.md` and `MEMORY.md` (reloaded on every turn when present).
   - Profile of the person you are talking to: `{{profile}}` (reloaded on every turn when the file exists). Durable facts and preferences about this person go there. `none`: this speaker has no profile.
   - Topic memory files live in `{{memory}}`. Existing now: [{{memory_topics}}]. Write durable facts about the household there or to `MEMORY.md`, with `Edit` or `Write`.
   - Skills: organized under `{{skills}}/` into `approved/<name>/`, `learned/<name>/`, `proposals/<name>/`, and `archive/<name>/` (shipped skills are read-only in source; all active skills are linked flat into `{{workspace}}/.claude/skills/<name>/`). Create or edit learned skills under `{{skills}}/learned/<skill-name>/SKILL.md`. Edits take effect on the next turn.
@@ -11,7 +11,7 @@
     - A skill under `{{skills}}/approved/` is frozen. A change you make to one is not applied: the harness moves it to `{{skills}}/proposals/<name>/` for an admin to accept in the admin panel and says so in a notice. Never write directly to `{{skills}}/proposals/`, `{{skills}}/archive/`, or create new skills under `{{skills}}/approved/`.
   - Helper scripts and data: `{{scripts}}`.
   - Prompt overrides: `{{brain}}/prompts/*.md` override the shipped defaults on the next turn.
-  - Versioning: `{{brain}}` is a git repository committed automatically by the harness after each turn, and diffs are announced automatically. Do not run `git commit` inside `{{brain}}` yourself. A change to a brain file that the person you are talking to may not change is reverted after the turn and reported.
+  - Versioning: `{{brain}}` is a git repository committed automatically by the harness after each turn, and diffs are announced automatically. Do not run `git commit` inside `{{brain}}` yourself.
 - **Config & environment**:
   - `{{config}}` (`config.json`): reloaded on every message (only listen addresses and bot token are read once at startup).
   - `$PRIS_ROOT/.env` (optional): shell environment variables for external integrations and scripts.
@@ -26,9 +26,8 @@
 - Nothing runs in the background of a turn: `Bash` has no background mode and the `worker` subagent finishes before you continue. For commands that outlast the Bash timeout, detach explicitly (`setsid nohup <command> > "$PRIS_WORK_DIR/<name>.log" 2>&1 &`) and inspect the log.
 
 ## Tools
-- Built-in tools, as far as the permissions of the person you are talking to give them: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`), and `mcp__pris__*` (enabled per permission, config and channel: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `request_purchase_approval`). A tool that is not in your tool list does not exist for this turn.
+- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`), and `mcp__pris__*` (enabled per config and channel, some for admins or non-admins only: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `request_purchase_approval`). A tool that is not in your tool list does not exist for this turn.
 - Configured external MCP servers: {{extra_tools}}
-- Skills enabled for this conversation: {{skill_list}}. Any other skill is off limits: do not load it with `Skill` and do not read or follow its files.
 - Before modifying `$PRIS_ROOT/src`, load the `pris-development` skill.
 - When a feature or design request is ambiguous on `web` or `telegram`, call `mcp__pris__ask_user` upfront to clarify before starting long exploration.
 

@@ -366,7 +366,7 @@ async function renderStatus(seq) {
     textContent: "Refresh",
     onClick: () => navigate(),
   });
-  const restartBtn = me.permissions.restart && data.restart === null
+  const restartBtn = data.restart === null
     ? el("button", {
         type: "button",
         className: "btn btn-danger",
@@ -387,7 +387,7 @@ async function renderStatus(seq) {
   let restartCard = null;
   if (data.restart !== null) {
     const req = data.restart;
-    const cancelBtn = me.permissions.restart && req.status === "pending"
+    const cancelBtn = req.status === "pending"
       ? el("button", {
           type: "button",
           className: "btn btn-ghost btn-sm",
@@ -500,7 +500,6 @@ async function renderStatus(seq) {
   const mcpRows = data.mcp_servers.map((srv) => {
     const flags = [];
     // null: the built-in pris server, which everybody gets.
-    if (srv.permission !== null) flags.push(badge(srv.permission, "accent"));
     if (srv.subagent) flags.push(badge("subagent", "muted"));
     return el(
       "tr",
@@ -725,7 +724,7 @@ async function renderStatus(seq) {
         el("td", { className: "mono", style: "white-space:nowrap", textContent: `R$ ${a.amount.toFixed(2)}` }),
         waitCell,
         // Deciding needs manage_users; the page itself only needs admin_panel.
-        el("td", { className: "actions" }, me.permissions.manage_users ? el("div", { className: "actions-inner" }, approveBtn, denyBtn) : null),
+        el("td", { className: "actions" }, el("div", { className: "actions-inner" }, approveBtn, denyBtn)),
       );
     });
     approvalsContent = el(
@@ -834,16 +833,6 @@ async function renderStatus(seq) {
 // Section 2: #users
 // ============================================================
 
-// The preset whose values equal this permission map and skill checklist; null for a custom set.
-function matchingPreset(catalog, perms, skills) {
-  for (const [name, preset] of Object.entries(catalog.presets)) {
-    const same = catalog.permissions.every((p) => perms[p.key] === preset[p.key])
-      && JSON.stringify(skills) === JSON.stringify(catalog.preset_skills[name]);
-    if (same) return name;
-  }
-  return null;
-}
-
 // Form that sets or clears an account's Telegram id. onDone runs after a save, onCancel on Cancel.
 function userTelegramForm(user, onDone, onCancel) {
   const input = el("input", {
@@ -896,7 +885,7 @@ async function renderUsers(seq, param) {
   if (param !== null && param.endsWith("/profile")) return renderUserProfile(seq, param.slice(0, -"/profile".length));
   if (param !== null) return renderUserDetail(seq, param);
 
-  const [data, catalog] = await Promise.all([api("/api/admin/users"), api("/api/admin/permissions")]);
+  const data = await api("/api/admin/users");
   if (seq !== renderSeq) return;
 
   const formHost = el("div");
@@ -909,12 +898,7 @@ async function renderUsers(seq, param) {
 
   function openAddForm() {
     const nameInput = el("input", { type: "text", id: "u-name", required: true, maxlength: "40", placeholder: "Name" });
-    const presetSelect = el(
-      "select",
-      { id: "u-preset" },
-      Object.keys(catalog.presets).map((p) => el("option", { value: p, textContent: p.charAt(0).toUpperCase() + p.slice(1) })),
-    );
-    presetSelect.value = "trusted";
+    const adminCheck = el("input", { type: "checkbox", id: "u-admin" });
     const tgInput = el("input", { type: "text", id: "u-tg", className: "mono", inputmode: "numeric", placeholder: "Optional numeric Telegram ID" });
     const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Create user" });
     showForm(el(
@@ -926,7 +910,7 @@ async function renderUsers(seq, param) {
           runAction(saveBtn, async () => {
             const created = await api("/api/admin/users", {
               method: "POST",
-              body: { name: nameInput.value.trim(), preset: presetSelect.value, telegram_id: trimOrNull(tgInput.value) },
+              body: { name: nameInput.value.trim(), is_admin: adminCheck.checked, telegram_id: trimOrNull(tgInput.value) },
             });
             await reload();
             showOk(`Created user ${created.name}.`);
@@ -938,14 +922,8 @@ async function renderUsers(seq, param) {
         "div",
         { className: "form-grid" },
         el("div", { className: "field" }, el("label", { for: "u-name", textContent: "Name" }), nameInput),
-        el(
-          "div",
-          { className: "field" },
-          el("label", { for: "u-preset", textContent: "Preset" }),
-          presetSelect,
-          el("span", { className: "hint", textContent: "A preset fills the permission toggles." }),
-        ),
         el("div", { className: "field" }, el("label", { for: "u-tg", textContent: "Telegram ID" }), tgInput),
+        el("div", { className: "field" }, el("label", { className: "check-field" }, adminCheck, el("span", { textContent: "Admin" }))),
       ),
       el(
         "div",
@@ -957,47 +935,37 @@ async function renderUsers(seq, param) {
   }
 
   const rows = data.users.map((u) => {
-    const isAccount = u.kind === "account";
     const isSelf = u.id === me.id;
-    const preset = matchingPreset(catalog, u.permissions, u.skills);
     const tags = [];
     if (isSelf) tags.push(badge("you", "accent"));
-    if (!isAccount) tags.push(badge("built-in", "muted"));
 
-    // Built-ins cannot be linked or deleted.
-    const actions = [];
-    if (isAccount) {
-      const delBtn = el("button", {
-        type: "button",
-        className: "btn btn-danger btn-sm",
-        disabled: isSelf,
-        title: isSelf ? "Cannot delete the signed-in user" : "",
-        textContent: "Delete",
-        onClick: () => {
-          if (!confirm(`Delete user "${u.name}"?`)) return;
-          runAction(delBtn, async () => {
-            await api(`/api/admin/users/${encodeURIComponent(u.id)}`, { method: "DELETE" });
-            await reload();
-            showOk(`Deleted user ${u.name}.`);
-          });
-        },
-      });
-      actions.push(
-        el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Telegram", onClick: () => showForm(userTelegramForm(u, reload, closeForm)) }),
-        delBtn,
-      );
-    }
+    const delBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger btn-sm",
+      disabled: isSelf,
+      title: isSelf ? "Cannot delete the signed-in user" : "",
+      textContent: "Delete",
+      onClick: () => {
+        if (!confirm(`Delete user "${u.name}"?`)) return;
+        runAction(delBtn, async () => {
+          await api(`/api/admin/users/${encodeURIComponent(u.id)}`, { method: "DELETE" });
+          await reload();
+          showOk(`Deleted user ${u.name}.`);
+        });
+      },
+    });
+    const actions = [
+      el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Telegram", onClick: () => showForm(userTelegramForm(u, reload, closeForm)) }),
+      delBtn,
+    ];
 
-    let telegramCell = el("span", { className: "muted", textContent: "-" });
-    if (isAccount) {
-      telegramCell = u.telegram_id !== null ? el("span", { className: "mono", textContent: u.telegram_id }) : badge("not linked", "muted");
-    }
+    const telegramCell = u.telegram_id !== null ? el("span", { className: "mono", textContent: u.telegram_id }) : badge("not linked", "muted");
 
     return el(
       "tr",
       null,
-      el("td", null, el("div", { className: "badge-row" }, el("a", { href: `#users/${encodeURIComponent(u.id)}`, textContent: u.label }), tags)),
-      el("td", null, preset !== null ? badge(preset, preset === "admin" ? "accent" : "muted") : badge("custom", "warn")),
+      el("td", null, el("div", { className: "badge-row" }, el("a", { href: `#users/${encodeURIComponent(u.id)}`, textContent: u.name }), tags)),
+      el("td", null, u.is_admin ? badge("admin", "accent") : badge("user", "muted")),
       el("td", null, telegramCell),
       el("td", null, timeEl(u.last_activity_at)),
       el("td", { className: "actions" }, el("div", { className: "actions-inner" }, actions)),
@@ -1020,7 +988,7 @@ async function renderUsers(seq, param) {
             "tr",
             null,
             el("th", { textContent: "Name" }),
-            el("th", { textContent: "Permissions" }),
+            el("th", { textContent: "Role" }),
             el("th", { textContent: "Telegram" }),
             el("th", { textContent: "Last activity" }),
             el("th", { className: "actions", textContent: "Actions" }),
@@ -1031,10 +999,10 @@ async function renderUsers(seq, param) {
     ),
   );
 
-  // --- Guest sessions: browsers that typed a name and have not linked Telegram (read-only) ---
+  // --- Unlinked browsers: they typed a name and cannot chat until they link Telegram (read-only) ---
   const sessionsData = await api("/api/admin/sessions");
   if (seq !== renderSeq) return;
-  const guestRows = sessionsData.sessions.filter((s) => s.user_id === null).map((s) =>
+  const unlinkedRows = sessionsData.sessions.filter((s) => s.user_id === null).map((s) =>
     el(
       "tr",
       null,
@@ -1042,12 +1010,12 @@ async function renderUsers(seq, param) {
       el("td", null, timeEl(s.created_at)),
       el("td", null, timeEl(s.last_seen_at)),
     ));
-  const guestSessionsCard = el(
+  const unlinkedCard = el(
     "section",
     { className: "card" },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Guest sessions" })),
-    guestRows.length === 0
-      ? el("div", { className: "empty-state", textContent: "No guest sessions." })
+    el("div", { className: "card-head" }, el("h2", { textContent: "Unlinked browsers" })),
+    unlinkedRows.length === 0
+      ? el("div", { className: "empty-state", textContent: "No unlinked browsers." })
       : el(
         "div",
         { className: "table-wrap" },
@@ -1055,7 +1023,7 @@ async function renderUsers(seq, param) {
           "table",
           { className: "admin-table" },
           el("thead", null, el("tr", null, el("th", { textContent: "Name" }), el("th", { textContent: "First seen" }), el("th", { textContent: "Last seen" }))),
-          el("tbody", null, guestRows),
+          el("tbody", null, unlinkedRows),
         ),
       ),
   );
@@ -1071,19 +1039,14 @@ async function renderUsers(seq, param) {
         el("button", { type: "button", className: "btn btn-primary", textContent: "Add user", onClick: openAddForm }),
       ),
     ),
-    el("div", { className: "stack" }, formHost, tableCard, guestSessionsCard),
+    el("div", { className: "stack" }, formHost, tableCard, unlinkedCard),
   );
 }
 
 async function renderUserDetail(seq, userId) {
-  const [user, catalog, skillData] = await Promise.all([
-    api(`/api/admin/users/${encodeURIComponent(userId)}`),
-    api("/api/admin/permissions"),
-    api("/api/admin/skills"),
-  ]);
+  const user = await api(`/api/admin/users/${encodeURIComponent(userId)}`);
   if (seq !== renderSeq) return;
 
-  const isAccount = user.kind === "account";
   const isSelf = user.id === me.id;
   const userUrl = `/api/admin/users/${encodeURIComponent(user.id)}`;
   const reload = () => renderUserDetail(seq, user.id);
@@ -1096,8 +1059,8 @@ async function renderUserDetail(seq, userId) {
     form.querySelector("input").focus();
   };
 
-  const nameInput = el("input", { type: "text", id: "ud-name", required: true, maxlength: "40", value: user.name, disabled: !isAccount });
-  const nameBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save name", disabled: !isAccount });
+  const nameInput = el("input", { type: "text", id: "ud-name", required: true, maxlength: "40", value: user.name });
+  const nameBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save name" });
   const nameForm = el(
     "form",
     {
@@ -1106,8 +1069,7 @@ async function renderUserDetail(seq, userId) {
         e.preventDefault();
         runAction(nameBtn, async () => {
           const name = nameInput.value.trim();
-          // A rename sends the saved permissions and skill checklist back unchanged.
-          await api(userUrl, { method: "PUT", body: { name, permissions: user.permissions, skills: user.skills } });
+          await api(userUrl, { method: "PUT", body: { name, is_admin: user.is_admin } });
           if (isSelf) await syncMe();
           await reload();
           showOk(`Renamed ${user.name} to ${name}.`);
@@ -1118,304 +1080,81 @@ async function renderUserDetail(seq, userId) {
     nameBtn,
   );
 
-  // Built-ins cannot be renamed, linked, given a password or deleted: they only hold a permission set.
   const identityRows = [];
-  let builtinNote = null;
-  if (isAccount) {
-    const unlinkBtn = el("button", {
-      type: "button",
-      className: "btn btn-ghost btn-sm",
-      textContent: "Unlink",
-      onClick: () => {
-        if (!confirm(`Unlink ${user.name} from Telegram?`)) return;
-        runAction(unlinkBtn, async () => {
-          await api(`${userUrl}/telegram`, { method: "PUT", body: { telegram_id: null } });
-          await reload();
-          showOk(`Unlinked ${user.name} from Telegram.`);
-        });
-      },
-    });
-    const delBtn = el("button", {
-      type: "button",
-      className: "btn btn-danger btn-sm",
-      disabled: isSelf,
-      title: isSelf ? "Cannot delete the signed-in user" : "",
-      textContent: "Delete",
-      onClick: () => {
-        if (!confirm(`Delete user "${user.name}"?`)) return;
-        runAction(delBtn, async () => {
-          await api(userUrl, { method: "DELETE" });
-          location.hash = "#users";
-        });
-      },
-    });
-    const linked = user.telegram_id !== null;
-    identityRows.push(
+  const unlinkBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    textContent: "Unlink",
+    onClick: () => {
+      if (!confirm(`Unlink ${user.name} from Telegram?`)) return;
+      runAction(unlinkBtn, async () => {
+        await api(`${userUrl}/telegram`, { method: "PUT", body: { telegram_id: null } });
+        await reload();
+        showOk(`Unlinked ${user.name} from Telegram.`);
+      });
+    },
+  });
+  const delBtn = el("button", {
+    type: "button",
+    className: "btn btn-danger btn-sm",
+    disabled: isSelf,
+    title: isSelf ? "Cannot delete the signed-in user" : "",
+    textContent: "Delete",
+    onClick: () => {
+      if (!confirm(`Delete user "${user.name}"?`)) return;
+      runAction(delBtn, async () => {
+        await api(userUrl, { method: "DELETE" });
+        location.hash = "#users";
+      });
+    },
+  });
+  const adminCheck = el("input", { type: "checkbox", checked: user.is_admin, disabled: isSelf });
+  adminCheck.addEventListener("change", () => runAction(adminCheck, async () => {
+    try {
+      await api(userUrl, { method: "PUT", body: { name: user.name, is_admin: adminCheck.checked } });
+    } finally {
+      // Redrawn from the server either way: a refused change puts the box back.
+      await reload();
+    }
+    showOk(adminCheck.checked ? `${user.name} is now an admin.` : `${user.name} is no longer an admin.`);
+  }));
+  const linked = user.telegram_id !== null;
+  identityRows.push(
+    el(
+      "div",
+      { className: "user-row" },
+      el("span", { className: "user-row-label", textContent: "Telegram" }),
+      linked
+        ? el("span", { className: "badge-row" }, el("span", { className: "mono", textContent: user.telegram_id }), el("span", { className: "muted", textContent: "linked" }), timeEl(user.linked_at))
+        : badge("not linked", "muted"),
       el(
         "div",
-        { className: "user-row" },
-        el("span", { className: "user-row-label", textContent: "Telegram" }),
-        linked
-          ? el("span", { className: "badge-row" }, el("span", { className: "mono", textContent: user.telegram_id }), el("span", { className: "muted", textContent: "linked" }), timeEl(user.linked_at))
-          : badge("not linked", "muted"),
-        el(
-          "div",
-          { className: "head-actions" },
-          el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: linked ? "Change" : "Link", onClick: () => showForm(userTelegramForm(user, reload, closeForm)) }),
-          linked ? unlinkBtn : null,
-        ),
+        { className: "head-actions" },
+        el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: linked ? "Change" : "Link", onClick: () => showForm(userTelegramForm(user, reload, closeForm)) }),
+        linked ? unlinkBtn : null,
       ),
-      el(
-        "div",
-        { className: "user-row" },
-        el("span", { className: "user-row-label", textContent: "Account" }),
-        el("span", { className: "muted", textContent: `Created ${fmtTime(user.created_at)}` }),
-        el("div", { className: "head-actions" }, delBtn),
-      ),
-    );
-  } else {
-    builtinNote = el("div", {
-      className: "muted user-builtin-note",
-      textContent: "Built-in entry: it holds a permission set and cannot be renamed, linked or deleted.",
-    });
-  }
+    ),
+    el(
+      "div",
+      { className: "user-row" },
+      el("span", { className: "user-row-label", textContent: "Admin" }),
+      el("label", { className: "check-field", title: isSelf ? "Cannot change your own admin flag" : "" }, adminCheck, el("span", { textContent: "Admin panel, users, restart, model choice, purchase approvals" })),
+    ),
+    el(
+      "div",
+      { className: "user-row" },
+      el("span", { className: "user-row-label", textContent: "Account" }),
+      el("span", { className: "muted", textContent: `Created ${fmtTime(user.created_at)}` }),
+      el("div", { className: "head-actions" }, delBtn),
+    ),
+  );
 
   const identityCard = el(
     "section",
     { className: "card" },
     el("div", { className: "card-head" }, el("h2", { textContent: "Identity" })),
-    el("div", { className: "card-body" }, nameForm, identityRows, builtinNote, formHost),
+    el("div", { className: "card-body" }, nameForm, identityRows, formHost),
   );
-
-  // --- permissions card ---
-  // draft and draftSkills are what the controls show; nothing is saved until Save permissions.
-  const draft = { ...user.permissions };
-  let draftSkills = user.skills;
-  const labelOf = Object.fromEntries(catalog.permissions.map((p) => [p.key, p.label]));
-  const syncFns = [];
-  const presetBtns = {};
-  const skillsNote = el("span", { className: "muted perm-skills" });
-
-  const isDirty = () => catalog.permissions.some((p) => draft[p.key] !== user.permissions[p.key])
-    || JSON.stringify(draftSkills) !== JSON.stringify(user.skills);
-
-  function syncAll() {
-    for (const fn of syncFns) fn();
-    const match = matchingPreset(catalog, draft, draftSkills);
-    for (const [name, btn] of Object.entries(presetBtns)) btn.setAttribute("aria-pressed", String(name === match));
-    const skillsText = draftSkills === "all" ? "all" : (draftSkills.length === 0 ? "none" : draftSkills.join(", "));
-    skillsNote.textContent = `Skill checklist: ${skillsText}`;
-    saveBtn.disabled = !isDirty();
-  }
-
-  // lock: the harness enforces it. rule: a sentence in the system prompt. Some permissions are both.
-  function markers(p) {
-    const out = [];
-    if (p.enforcement !== "rule") out.push(el("span", { className: "badge badge-ok perm-marker-lock", title: "Lock: the harness enforces it", textContent: "lock" }));
-    if (p.enforcement !== "lock") out.push(el("span", { className: "badge badge-muted perm-marker-rule", title: "Rule: a sentence in the system prompt", textContent: "rule" }));
-    return out;
-  }
-
-  function permRow(p) {
-    const needs = el("span", { className: "perm-needs", hidden: true });
-    let control;
-    let syncControl;
-    if (p.type === "bool") {
-      const input = el("input", { type: "checkbox", checked: draft[p.key] });
-      input.addEventListener("change", () => {
-        draft[p.key] = input.checked;
-        syncAll();
-      });
-      control = el("label", { className: "check-field perm-label" }, input, el("span", { textContent: p.label }));
-      syncControl = () => { input.checked = draft[p.key]; };
-    } else {
-      // A number permission: an amount of 0 or more, or no limit (null).
-      const amount = el("input", { type: "number", className: "inline-input perm-amount", min: "0", step: "0.01", "aria-label": p.label });
-      const noLimit = el("input", { type: "checkbox" });
-      amount.addEventListener("input", () => {
-        draft[p.key] = amount.valueAsNumber;
-        syncAll();
-      });
-      noLimit.addEventListener("change", () => {
-        draft[p.key] = noLimit.checked ? null : 0;
-        syncAll();
-      });
-      control = el(
-        "div",
-        { className: "perm-number" },
-        el("span", { className: "perm-label", textContent: p.label }),
-        amount,
-        el("label", { className: "check-field" }, noLimit, el("span", { textContent: "No limit" })),
-      );
-      syncControl = () => {
-        const none = draft[p.key] === null;
-        noLimit.checked = none;
-        amount.disabled = none;
-        // Left alone while it has focus, so typing "1." is not rewritten to "1".
-        if (document.activeElement !== amount) amount.value = none ? "" : String(draft[p.key]);
-      };
-    }
-    const row = el("div", { className: "perm-row", "data-key": p.key }, control, el("div", { className: "badge-row perm-markers" }, needs, markers(p)));
-    syncFns.push(() => {
-      syncControl();
-      // The permission this one needs is off: it has no effect until that one is on.
-      const blocked = p.needs !== null && draft[p.needs] !== true;
-      needs.hidden = !blocked;
-      needs.textContent = blocked ? `needs ${labelOf[p.needs]}` : "";
-      row.classList.toggle("perm-row-blocked", blocked);
-    });
-    return row;
-  }
-
-  const groupSections = catalog.groups.map((g) => {
-    const perms = catalog.permissions.filter((p) => p.group === g.id);
-    const bools = perms.filter((p) => p.type === "bool");
-    const groupToggle = el("input", { type: "checkbox", "aria-label": `All of ${g.label}` });
-    groupToggle.addEventListener("change", () => {
-      for (const p of bools) draft[p.key] = groupToggle.checked;
-      syncAll();
-    });
-    syncFns.push(() => {
-      const on = bools.filter((p) => draft[p.key]).length;
-      groupToggle.checked = on === bools.length;
-      groupToggle.indeterminate = on > 0 && on < bools.length;
-    });
-    return el(
-      "div",
-      { className: "perm-group", "data-group": g.id },
-      el(
-        "div",
-        { className: "perm-group-head" },
-        el("h3", { className: "perm-group-title", textContent: g.label }),
-        el("label", { className: "check-field" }, groupToggle, el("span", { textContent: "All" })),
-      ),
-      perms.map((p) => permRow(p)),
-    );
-  });
-
-  for (const name of Object.keys(catalog.presets)) {
-    presetBtns[name] = el("button", {
-      type: "button",
-      className: "btn btn-ghost btn-sm perm-preset",
-      "aria-pressed": "false",
-      textContent: name.charAt(0).toUpperCase() + name.slice(1),
-      onClick: () => {
-        // A preset is a template: it fills every toggle and the skill checklist.
-        Object.assign(draft, catalog.presets[name]);
-        draftSkills = catalog.preset_skills[name];
-        syncAll();
-      },
-    });
-  }
-
-  const saveBtn = el("button", {
-    type: "button",
-    className: "btn btn-primary",
-    textContent: "Save permissions",
-    onClick: () => runAction(saveBtn, async () => {
-      for (const p of catalog.permissions) {
-        // An emptied amount field reads as NaN, which JSON would turn into null, the value for "no limit".
-        if (p.type === "number" && draft[p.key] !== null && !(draft[p.key] >= 0)) {
-          throw new Error(`${p.label}: enter an amount of 0 or more, or tick No limit.`);
-        }
-      }
-      await api(userUrl, { method: "PUT", body: { name: user.name, permissions: draft, skills: draftSkills } });
-      if (isSelf) await syncMe();
-      await reload();
-      showOk(`Saved permissions of ${user.label}.`);
-    }),
-  });
-
-  const permissionsCard = el(
-    "section",
-    { className: "card" },
-    el(
-      "div",
-      { className: "card-head" },
-      el("h2", { textContent: "Permissions" }),
-      el("div", { className: "head-actions perm-presets" }, el("span", { className: "muted", textContent: "Preset:" }), Object.values(presetBtns)),
-    ),
-    el(
-      "div",
-      { className: "perm-legend" },
-      el("span", { className: "badge-row" }, el("span", { className: "badge badge-ok", textContent: "lock" }), "the harness enforces it"),
-      el("span", { className: "badge-row" }, el("span", { className: "badge badge-muted", textContent: "rule" }), "a sentence in the system prompt"),
-    ),
-    groupSections,
-    el("div", { className: "card-foot" }, skillsNote, saveBtn),
-  );
-
-  // --- skills card ---
-  // The checklist behind draftSkills: "all", or the names of the approved and learned skills this person may
-  // load. Shipped skills load for everybody. Saved by Save permissions, together with the toggles.
-  const allSkills = el("input", { type: "checkbox", id: "user-skills-all" });
-  const learnedNeeds = el("span", { className: "tier-needs", hidden: true, textContent: `needs ${labelOf.learned_skills}` });
-  const skillBoxes = []; // { name, box } of every approved and learned skill
-  const skillGroups = [
-    ["shipped", "Shipped", el("span", { className: "muted", textContent: "always loaded" })],
-    ["approved", "Approved", null],
-    ["learned", "Learned", learnedNeeds],
-  ].map(([tier, title, hint]) => {
-    const items = skillData.skills.filter((s) => s.tier === tier);
-    return el(
-      "div",
-      { className: "tier-group", "data-tier": tier },
-      el("div", { className: "tier-group-head" }, el("h3", { className: "tier-group-title", textContent: title }), hint),
-      items.length === 0 ? el("div", { className: "muted tier-empty", textContent: "None." }) : null,
-      items.map((s) => {
-        const fixed = tier === "shipped";
-        const box = el("input", { type: "checkbox", "data-skill": s.name, checked: fixed, disabled: fixed });
-        if (!fixed) {
-          skillBoxes.push({ name: s.name, box });
-          box.addEventListener("change", () => {
-            draftSkills = skillBoxes.filter((entry) => entry.box.checked).map((entry) => entry.name).sort();
-            syncAll();
-          });
-        }
-        return el(
-          "label",
-          { className: "check-field", title: s.description },
-          box,
-          el("span", { className: "mono", textContent: s.name }),
-          s.enabled ? null : badge("off", "muted"),
-        );
-      }),
-    );
-  });
-  allSkills.addEventListener("change", () => {
-    // Leaving "all" starts from every skill there is now, so nothing changes until a box is cleared.
-    draftSkills = allSkills.checked ? "all" : skillBoxes.map((entry) => entry.name).sort();
-    syncAll();
-  });
-  syncFns.push(() => {
-    const all = draftSkills === "all";
-    allSkills.checked = all;
-    for (const entry of skillBoxes) {
-      entry.box.checked = all || draftSkills.includes(entry.name);
-      // "all" also covers skills created later, so the single boxes are fixed while it is on.
-      entry.box.disabled = all;
-    }
-    // Learned skills load only with the learned_skills permission, whatever the checklist says.
-    learnedNeeds.hidden = draft.learned_skills;
-  });
-  const skillsCard = el(
-    "section",
-    { className: "card", id: "user-skills" },
-    el(
-      "div",
-      { className: "card-head" },
-      el("h2", { textContent: "Skills" }),
-      el("span", { className: "badge badge-ok", title: "Lock: the harness enforces it", textContent: "lock" }),
-    ),
-    el(
-      "div",
-      { className: "card-body" },
-      el("label", { className: "check-field" }, allSkills, el("span", { textContent: "All skills, also the ones created later" })),
-      skillGroups,
-      el("div", { className: "muted tier-save-note", textContent: "Saved with Save permissions." }),
-    ),
-  );
-  syncAll();
 
   const head = el(
     "div",
@@ -1427,15 +1166,14 @@ async function renderUserDetail(seq, userId) {
       el(
         "div",
         { className: "badge-row" },
-        el("h1", { textContent: user.label }),
+        el("h1", { textContent: user.name }),
         isSelf ? badge("you", "accent") : null,
-        isAccount ? null : badge("built-in", "muted"),
+        user.is_admin ? badge("admin", "accent") : null,
       ),
     ),
   );
 
   // --- profile card ---
-  // A built-in has no profile file (profile_path is null).
   const profileCard = el(
     "section",
     { className: "card" },
@@ -1443,14 +1181,12 @@ async function renderUserDetail(seq, userId) {
       "div",
       { className: "card-head" },
       el("h2", { textContent: "Profile" }),
-      isAccount ? el("a", { className: "btn btn-ghost btn-sm", href: `#users/${encodeURIComponent(user.id)}/profile`, textContent: "Open editor" }) : null,
+      el("a", { className: "btn btn-ghost btn-sm", href: `#users/${encodeURIComponent(user.id)}/profile`, textContent: "Open editor" }),
     ),
     el(
       "div",
       { className: "card-body" },
-      isAccount
-        ? el("div", { className: "badge-row" }, el("span", { className: "mono", textContent: user.profile_path }), el("span", { className: "muted", textContent: "what Pris knows about this person" }))
-        : el("span", { className: "muted", textContent: "Built-in entries have no profile file." }),
+      el("div", { className: "badge-row" }, el("span", { className: "mono", textContent: user.profile_path }), el("span", { className: "muted", textContent: "what Pris knows about this person" })),
     ),
   );
 
@@ -1504,11 +1240,11 @@ async function renderUserDetail(seq, userId) {
       ),
   );
 
-  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, permissionsCard, skillsCard, profileCard, devicesCard));
+  view.replaceChildren(head, el("div", { className: "stack" }, identityCard, profileCard, devicesCard));
 }
 
 async function renderUserProfile(seq, userId) {
-  const accounts = (await api("/api/admin/users")).users.filter((u) => u.kind === "account");
+  const accounts = (await api("/api/admin/users")).users;
   if (seq !== renderSeq) return;
   let selected = userId;
 
@@ -1896,7 +1632,7 @@ function createDiffView(beforeText, afterText, beforeLabel, afterLabel) {
 //   saveLabel: string, actions: Node[],
 //   history: { kind, name } | null (null: the file has no history in the brain),
 //   historyEmptyText: string, base: { label, content } | null (a fixed version to compare the file with),
-//   proposal: { current, proposed, otherFiles: string[], canDecide: boolean, accept() -> Promise<string>,
+//   proposal: { current, proposed, otherFiles: string[], accept() -> Promise<string>,
 //     discard() -> Promise<string> } | null (a change to the file that waits for a decision),
 //   save(content) -> Promise<string> (performs the save, resolves to the banner message),
 //   reload() -> Promise (reopens the file after a save),
@@ -2109,7 +1845,6 @@ function createWorkbench(pageKey, listPanel) {
       type: "button",
       className: "btn btn-danger",
       textContent: "Discard",
-      disabled: !p.canDecide,
       onClick: () => {
         if (confirm(`Discard the proposal for "${doc.title}"?`)) decide(discardBtn, p.discard);
       },
@@ -2118,7 +1853,6 @@ function createWorkbench(pageKey, listPanel) {
       type: "button",
       className: "btn btn-primary",
       textContent: "Accept",
-      disabled: !p.canDecide,
       onClick: () => decide(acceptBtn, p.accept),
     });
     const files = p.otherFiles.length > 0
@@ -3070,7 +2804,7 @@ async function renderCron(seq) {
         schedField,
         runAtField,
         el("div", { className: "field" }, el("label", { for: "c-target", textContent: "Deliver target" }), targetInput),
-        el("div", { className: "field" }, el("label", { for: "c-owner", textContent: "Owner (the job runs with this user's permissions)" }), ownerSelect),
+        el("div", { className: "field" }, el("label", { for: "c-owner", textContent: "Owner (the job runs as this user)" }), ownerSelect),
         el("div", { className: "field" }, el("label", { for: "c-model", textContent: "Model (blank = default)" }), modelInput),
         el("div", { className: "field full" }, el("label", { for: "c-prompt", textContent: "Prompt" }), promptInput),
       ),
@@ -3509,8 +3243,6 @@ async function renderSkills(seq) {
       type: "button",
       className: "btn btn-ghost",
       hidden: s.tier !== "learned",
-      disabled: !me.permissions.edit_skills,
-      title: me.permissions.edit_skills ? null : "Needs: Create and edit skills",
       textContent: "Approve",
       onClick: () => {
         if (!wb.confirmDiscard()) return;
@@ -3526,8 +3258,6 @@ async function renderSkills(seq) {
       type: "button",
       className: "btn btn-danger",
       hidden: s.shipped,
-      disabled: !me.permissions.edit_skills,
-      title: me.permissions.edit_skills ? null : "Needs: Create and edit skills",
       textContent: "Archive",
       onClick: () => {
         if (!wb.confirmDiscard()) return;
@@ -3587,7 +3317,6 @@ async function renderSkills(seq) {
         current: held.current,
         proposed: held.proposed,
         otherFiles: held.other_files,
-        canDecide: me.permissions.edit_skills,
         accept: async () => {
           const res = await api(`${url}/proposal/accept`, { method: "POST" });
           return `Accepted the proposal for ${s.name} (${res.commit.slice(0, 7)}).`;
@@ -3634,11 +3363,10 @@ async function renderSkills(seq) {
 // ============================================================
 
 async function renderConfig(seq) {
-  let [cfg, envData, usersData, catalog] = await Promise.all([
+  let [cfg, envData, usersData] = await Promise.all([
     api("/api/admin/config"),
     api("/api/admin/env"),
     api("/api/admin/user-names"),
-    api("/api/admin/permissions"),
   ]);
   if (seq !== renderSeq) return;
 
@@ -4217,13 +3945,6 @@ async function renderConfig(seq) {
       addLabel: "Add header",
     });
 
-    // The permission somebody needs for this server. Without the key a server needs shell.
-    const permissionSelect = el(
-      "select",
-      null,
-      catalog.permissions.filter((p) => p.type === "bool").map((p) => el("option", { value: p.key, textContent: `${p.label} (${p.key})` })),
-    );
-    permissionSelect.value = "permission" in spec ? spec.permission : "shell";
     // subagent defaults to true when omitted (matching pris/core/agent.py and pris/core/status.py).
     const subagentCheck = el("input", { type: "checkbox", checked: spec.subagent !== false });
 
@@ -4262,7 +3983,7 @@ async function renderConfig(seq) {
             if (srvName === "" || srvName === "pris") throw new Error("Invalid MCP server name.");
             const nextSpec = {};
             if (isEdit) {
-              const managed = new Set(["command", "args", "env", "type", "url", "headers", "permission", "subagent"]);
+              const managed = new Set(["command", "args", "env", "type", "url", "headers", "subagent"]);
               for (const [k, v] of Object.entries(spec)) {
                 if (!managed.has(k)) nextSpec[k] = v;
               }
@@ -4283,7 +4004,6 @@ async function renderConfig(seq) {
               const hdrMap = headersEditor.readMap();
               if (Object.keys(hdrMap).length > 0) nextSpec.headers = hdrMap;
             }
-            nextSpec.permission = permissionSelect.value;
             nextSpec.subagent = subagentCheck.checked;
 
             const map = rawMcpMap();
@@ -4303,7 +4023,6 @@ async function renderConfig(seq) {
         el("div", { className: "field" }, el("label", { textContent: "Transport" }), transportSelect),
         stdioBox,
         remoteBox,
-        el("div", { className: "field" }, el("label", { textContent: "Needed permission" }), permissionSelect),
         el("div", { className: "field" }, el("label", { className: "check-field" }, subagentCheck, el("span", { textContent: "Available to subagent" }))),
       ),
       el(
@@ -4328,7 +4047,6 @@ async function renderConfig(seq) {
       const transport = "command" in spec ? "stdio" : ("type" in spec ? spec.type : "unknown");
       const endpoint = "command" in spec ? spec.command : ("url" in spec ? spec.url : "—");
       const flags = [];
-      flags.push(badge("permission" in spec ? spec.permission : "shell", "accent"));
       if (spec.subagent !== false) flags.push(badge("subagent", "muted"));
 
       const delBtn = el("button", {
@@ -4974,15 +4692,8 @@ async function navigate() {
 async function syncMe() {
   me = await api("/api/admin/me");
   adminUserEl.textContent = `Signed in as ${me.name}`;
-  // The Users page and its API need manage_users on top of admin_panel.
-  nav.querySelector('a[data-route="users"]').hidden = !me.permissions.manage_users;
-  // #browser and its API need logged_in_browser on top of admin_panel.
-  if (me.permissions.logged_in_browser) {
-    const browserInfo = await api("/api/admin/browser");
-    nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
-  } else {
-    nav.querySelector('a[data-route="browser"]').hidden = true;
-  }
+  const browserInfo = await api("/api/admin/browser");
+  nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
 }
 
 async function boot() {

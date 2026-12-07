@@ -5,7 +5,6 @@ import threading
 import time
 from collections.abc import AsyncIterator, Sequence
 
-from pris.core import permissions
 from pris.core.config import Config, load_config, scrub_secrets
 
 STARTED_AT: float = time.time()
@@ -232,16 +231,15 @@ def record_mcp_servers(servers: Sequence[dict]) -> None:
 
 def get_mcp_states(cfg: Config) -> list[dict]:
     """Returns status dicts for built-in 'pris' followed by sorted cfg.mcp_servers:
-    {'name': str, 'type': str, 'permission': str | None, 'subagent': bool,
+    {'name': str, 'type': str, 'subagent': bool,
      'state': str, 'error': str | None, 'checked_at': float | None}.
-    'permission' is the permission somebody needs for the server; None for pris, which everybody gets.
     Unobserved servers have state='unknown'. 'type' is 'builtin' for pris, 'stdio' if 'command'
     in spec, else spec['type'] (or 'unknown' if neither)."""
     secrets = cfg.secret_values()
     with _state_lock:
         recorded = {k: dict(v) for k, v in _mcp_states.items()}
 
-    def _entry(name: str, server_type: str, permission: str | None, subagent: bool) -> dict:
+    def _entry(name: str, server_type: str, subagent: bool) -> dict:
         if name in recorded:
             rec = recorded[name]
             state = rec["state"]
@@ -254,14 +252,13 @@ def get_mcp_states(cfg: Config) -> list[dict]:
         return {
             "name": name,
             "type": server_type,
-            "permission": permission,
             "subagent": subagent,
             "state": state,
             "error": error,
             "checked_at": checked_at,
         }
 
-    out = [_entry("pris", "builtin", None, True)]
+    out = [_entry("pris", "builtin", True)]
     for name in sorted(cfg.mcp_servers):
         spec = cfg.mcp_servers[name]
         if "command" in spec:
@@ -272,5 +269,5 @@ def get_mcp_states(cfg: Config) -> list[dict]:
             server_type = "unknown"
         # "subagent" defaults to True (same as pris/core/agent.py).
         subagent = spec["subagent"] if "subagent" in spec else True
-        out.append(_entry(name, server_type, permissions.mcp_server_permission(spec), subagent))
+        out.append(_entry(name, server_type, subagent))
     return out

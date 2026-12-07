@@ -35,7 +35,7 @@ let menu = [];        // commands the completion menu offers for the typed word;
 let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter in the history drawer; "" = all channels
-let me = null;        // {name, linked, uploads, browser} from /api/me; null until this browser has a session
+let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
 
 const MAX_IMAGES = 5;
@@ -1213,7 +1213,6 @@ async function readFile(file) {
 }
 
 async function attach(files) {
-  if (!me.uploads) return; // the uploads permission is off for this person: the server would refuse the files
   const images = await Promise.all(files.filter((f) => RASTER.test(f.type)).map(prepare));
   const others = await Promise.all(files.filter((f) => !RASTER.test(f.type)).map(readFile));
   const imageRoom = MAX_IMAGES - attachments.filter((a) => a.kind === "image").length;
@@ -1426,7 +1425,7 @@ input.onpaste = (e) => {
 attachBtn.onclick = () => filesInput.click();
 filesInput.onchange = () => { attach([...filesInput.files]); filesInput.value = ""; };
 form.ondragover = (e) => {
-  if (!e.dataTransfer.types.includes("Files") || !me.uploads) return;
+  if (!e.dataTransfer.types.includes("Files")) return;
   e.preventDefault();
   form.classList.add("dropping");
 };
@@ -1492,15 +1491,16 @@ window.addEventListener("popstate", route);
 function applyMe(data) {
   me = data;
   who.textContent = me.name;
-  attachBtn.hidden = !me.uploads;
   linkBtn.hidden = me.linked;
   browserBtn.hidden = !me.browser;
-  adminBtn.hidden = !me.admin_panel;
+  adminBtn.hidden = !me.admin;
 }
 
 // Runs once this browser has a session: on load with a cookie, or after the name prompt.
 function start(data) {
   applyMe(data);
+  // Nothing but linking works for a browser that is not linked to an account yet.
+  if (!me.linked) { linkBtn.click(); return; }
   loadCommands();
   route();
   input.focus();
@@ -1544,7 +1544,7 @@ linkBtn.onclick = async () => {
     }
     if (!r.ok) throw new Error(`link code: HTTP ${r.status} ${await errorDetail(r)}`);
     const { code, expires_at } = await r.json();
-    linkNote.textContent = "Send this code to the bot on Telegram, in a private chat. It works once, for 10 minutes.";
+    linkNote.textContent = "Send this code to the bot on Telegram, in a private chat, from an account an admin has added. It works once, for 10 minutes.";
     linkCode.textContent = code;
     linkCode.hidden = false;
     linkDialog.showModal();
@@ -1554,10 +1554,9 @@ linkBtn.onclick = async () => {
       if (!m.ok) throw new Error(`me: HTTP ${m.status}`);
       const data = await m.json();
       if (!data.linked) return;
-      // Linked: the page now speaks as the account, with its name, permissions and commands.
-      applyMe(data);
-      loadCommands();
+      // Linked: the page now speaks as the account.
       linkDialog.close();
+      start(data);
     }, 2000);
   } finally {
     linkBtn.disabled = false;

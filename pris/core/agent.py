@@ -31,7 +31,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from pris.core import db, permissions, skills, speculation, status
+from pris.core import db, speculation, status
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.config import (
     BRAIN_DIR,
@@ -46,9 +46,10 @@ from pris.core.config import (
     Config,
     load_prompt,
 )
-from pris.core.users import SYSTEM_IDS, Actor
+from pris.core.users import Actor
 
 SRC_DIR = Path(__file__).resolve().parents[2]
+TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "Agent", "WebSearch", "WebFetch", "Skill"]
 
 log = logging.getLogger("pris.agent")
 
@@ -154,7 +155,7 @@ def _options(
                 f"TZ={cfg.timezone.key}",
                 f"PRIS_USER_ID={actor.user_id}",
                 f"PRIS_USER_NAME={actor.name}",
-                f"PRIS_PERMISSIONS={json.dumps(actor.permissions, sort_keys=True)}",
+                f"PRIS_IS_ADMIN={int(actor.is_admin)}",
                 f"PRIS_CONVERSATION_ID={conversation_id}",
                 f"PRIS_CHANNEL={channel}",
                 sys.executable,
@@ -167,12 +168,9 @@ def _options(
     for name, spec in cfg.mcp_servers.items():
         if name == "pris":
             raise ValueError("mcp_servers cannot override the built-in 'pris' server")
-        # A server is attached only for somebody who holds the permission its entry names (shell without one).
-        if not permissions.allows(actor.permissions, permissions.mcp_server_permission(spec)):
-            continue
         # "subagent" is an optional Pris-only bool (default True) controlling worker access to this server.
         include_in_subagent = spec["subagent"] if "subagent" in spec else True
-        mcp_servers[name] = {k: v for k, v in spec.items() if k not in ("subagent", "permission")}
+        mcp_servers[name] = {k: v for k, v in spec.items() if k != "subagent"}
         if include_in_subagent:
             subagent_mcp_tools.append(f"mcp__{name}__*")
 
@@ -184,30 +182,19 @@ def _options(
     if identity.exists():
         parts.append(identity.read_text(encoding="utf-8").strip())
     parts.append((BRAIN_DIR / "SOUL.md").read_text(encoding="utf-8").strip())
-    # Household memory: both files are optional, and loaded only for somebody who holds household_memory.
-    has_household_memory = permissions.allows(actor.permissions, "household_memory")
+    # Household memory: both files are optional.
     household: list[str] = []
-    if has_household_memory:
-        for fname in ("USER.md", "MEMORY.md"):
-            path = BRAIN_DIR / fname
-            if path.exists():
-                parts.append(path.read_text(encoding="utf-8").strip())
-                household.append(fname)
-    # This person's profile. None: built-ins and system actors have none. The file exists once the account
+    for fname in ("USER.md", "MEMORY.md"):
+        path = BRAIN_DIR / fname
+        if path.exists():
+            parts.append(path.read_text(encoding="utf-8").strip())
+            household.append(fname)
+    # This person's profile. None: system actors have none. The file exists once the account
     # was created or the profile was saved. A profile that is one of the files above is not loaded twice.
     profile_file = None if actor.profile_path is None else BRAIN_DIR / actor.profile_path
     if profile_file is not None and profile_file.exists() and actor.profile_path not in household:
         parts.append(profile_file.read_text(encoding="utf-8").strip())
 
-    # What the CLI is told to enable and what the prompt names: every skill, some names, or nothing (no shipped
-    # skill and an empty checklist).
-    loadable_skills = skills.loadable(actor.skills, permissions.allows(actor.permissions, "learned_skills"))
-    if loadable_skills == "all":
-        skill_list = "every skill"
-    elif loadable_skills:
-        skill_list = ", ".join(f"`{name}`" for name in loadable_skills)
-    else:
-        skill_list = "none"
     extra_tools = ", ".join(external_names) if external_names else "none"
     parts.append(load_prompt(
         "harness",
@@ -215,12 +202,7 @@ def _options(
         brain=str(BRAIN_DIR),
         memory=str(MEMORY_DIR),
         # iterdir, not glob: a missing memory directory raises instead of reading as "no topics".
-        # Household memory topic filenames are omitted when household_memory is off.
-        memory_topics=(
-            ", ".join(sorted(p.name for p in MEMORY_DIR.iterdir() if p.suffix == ".md"))
-            if has_household_memory
-            else "none"
-        ),
+        memory_topics=", ".join(sorted(p.name for p in MEMORY_DIR.iterdir() if p.suffix == ".md")),
         skills=str(SKILLS_DIR),
         scripts=str(SCRIPTS_DIR),
         config=str(CONFIG_PATH),
@@ -229,7 +211,6 @@ def _options(
         user_name=actor.name,
         profile="none" if profile_file is None else str(profile_file),
         extra_tools=extra_tools,
-        skill_list=skill_list,
     ))
     if channel == "voice":
         # Empty as shipped: a deployment fills brain/prompts/voice-context.md with reference context for spoken
@@ -238,9 +219,8 @@ def _options(
         if voice_context:
             parts.append(voice_context)
         parts.append(load_prompt("voice"))
-    # What this person may and may not ask for. System turns (cron, reflect) are nobody's: no block.
-    if actor.user_id not in SYSTEM_IDS:
-        parts.append(permissions.render_block(actor.name, actor.permissions))
+    if not actor.is_admin:
+        parts.append(load_prompt("non-admin", name=actor.name))
     sys_prompt = "\n\n---\n\n".join(parts)
     prompt_path = conversation / "system_prompt.md"
     fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -254,24 +234,18 @@ def _options(
             os.close(fd)
 
     external_mcp_tools = [f"mcp__{name}__*" for name in external_names]
-    tools = permissions.cli_tools(actor.permissions)
-    disallowed_tools = [t for t in permissions.ALL_TOOLS if t not in tools]
     # The pris server registers only the tools this person may use, so its whole namespace is allowed.
-    # No bare "Skill" here: from skills= the SDK adds "Skill" for "all" or one "Skill(<name>)" per listed skill,
-    # and a bare entry next to those would allow every skill.
-    allowed_tools = [t for t in tools if t != "Skill"] + ["mcp__pris__*"] + external_mcp_tools
-    # The worker subagent exists only with the Agent tool, which comes with the shell permission.
-    agents: dict[str, AgentDefinition] | None = None
-    if "Agent" in tools:
-        agents = {
-            "worker": AgentDefinition(
-                description=load_prompt("worker-description"),
-                prompt=sys_prompt + "\n\n" + load_prompt("worker"),
-                tools=[t for t in tools if t != "Agent"] + subagent_mcp_tools,
-                model=profile.subagent.model,
-                effort=profile.subagent.effort,
-            )
-        }
+    # No "Skill" in allowed_tools: the SDK adds it from skills="all".
+    allowed_tools = [t for t in TOOLS if t != "Skill"] + ["mcp__pris__*"] + external_mcp_tools
+    agents = {
+        "worker": AgentDefinition(
+            description=load_prompt("worker-description"),
+            prompt=sys_prompt + "\n\n" + load_prompt("worker"),
+            tools=[t for t in TOOLS if t != "Agent"] + subagent_mcp_tools,
+            model=profile.subagent.model,
+            effort=profile.subagent.effort,
+        )
+    }
 
     if resume_at is not None:
         # Rewind after /undo: fork the CLI transcript at the last message of the kept turn.
@@ -303,14 +277,13 @@ def _options(
         model=profile.model,
         effort=profile.effort,
         system_prompt={"type": "file", "path": str(prompt_path)},
-        tools=tools,
+        tools=TOOLS,
         allowed_tools=allowed_tools,
-        disallowed_tools=disallowed_tools,
         mcp_servers=mcp_servers,
         permission_mode="dontAsk",
         cwd=str(WORKSPACE_DIR),
         setting_sources=["project"],
-        skills=loadable_skills,
+        skills="all",
         strict_mcp_config=True,
         env=cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")},
         agents=agents,
@@ -490,9 +463,7 @@ def _warm_key(
     prompt_sha = hashlib.sha256(prompt_path.read_bytes()).hexdigest()
     mcp_json = json.dumps(options.mcp_servers, sort_keys=True)
     env_json = json.dumps(options.env, sort_keys=True)
-    # The voice user is edited in the admin panel while a client is parked. Its permissions are part of
-    # mcp_json (PRIS_PERMISSIONS in the pris server's arguments); its skill list is only in options.skills.
-    return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json, json.dumps(options.skills))
+    return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json)
 
 
 async def _evict_warm_voice() -> None:

@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from pris.core import permissions
 
 PRIS_ROOT = Path(os.environ["PRIS_ROOT"])
 CONFIG_PATH = PRIS_ROOT / "config.json"
@@ -430,7 +429,7 @@ def _parse_webhook(raw_wh: dict, telegram: TelegramConfig | None) -> WebhookConf
         if not isinstance(raw_hook["user"], str) or not raw_hook["user"]:
             raise ValueError(f"{path}.user must be a non-empty string")
         if "full_access" in raw_hook:
-            raise ValueError(f"{path}.full_access is gone: the hook runs with its user's permissions")
+            raise ValueError(f"{path}.full_access is gone: the hook runs as its user")
         if not isinstance(raw_hook["announce_to_telegram"], bool):
             raise ValueError(f"{path}.announce_to_telegram must be a bool")
         if not isinstance(raw_hook["prompt_template"], str) or not raw_hook["prompt_template"]:
@@ -544,17 +543,9 @@ def _parse_config(raw: dict) -> Config:
             if "subagent" in spec and not isinstance(spec["subagent"], bool):
                 raise ValueError(f"mcp_servers.{name}.subagent must be a bool, found {spec['subagent']!r}")
             if "restricted" in spec:
-                raise ValueError(f'mcp_servers.{name}.restricted is gone: set "permission" instead')
-            # "permission" is an optional Pris-only key: the bool permission somebody needs for this server.
-            # Without it the server needs shell.
+                raise ValueError(f"mcp_servers.{name}.restricted is gone: every user gets every server")
             if "permission" in spec:
-                value = spec["permission"]
-                if (
-                    not isinstance(value, str)
-                    or value not in permissions.BY_KEY
-                    or permissions.BY_KEY[value].type != "bool"
-                ):
-                    raise ValueError(f"mcp_servers.{name}.permission must be a bool permission key, found {value!r}")
+                raise ValueError(f"mcp_servers.{name}.permission is gone: every user gets every server")
             mcp_servers[str(name)] = dict(spec)
 
     telegram = None if raw_tg is None else _parse_telegram(raw_tg)

@@ -456,7 +456,7 @@ if __name__ == "__main__":
             sys.exit(1)
     else:
         print(
-            "usage: python -m pris [init <root> | useradd <name> <admin|trusted|guest> [telegram_id]]",
+            "usage: python -m pris [init <root> | useradd <name> <admin|user> [telegram_id]]",
             file=sys.stderr,
         )
         sys.exit(2)

@@ -12,8 +12,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
-from pris.channels.web.auth import require_admin, require_permission
-from pris.core import brain, db, permissions, restart, runtime, skills, status, users, websessions
+from pris.channels.web.auth import require_admin
+from pris.core import brain, db, restart, runtime, skills, status, users, websessions
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
     AGENT_NAMES,
@@ -55,15 +55,13 @@ def _memory_entry(path: Path) -> dict:
 
 class UserCreateIn(BaseModel):
     name: str
-    preset: str
+    is_admin: bool
     telegram_id: str | None
 
 
 class UserUpdateIn(BaseModel):
     name: str
-    # Checked by permissions.validate and permissions.validate_skills, which name the problem in a 400.
-    permissions: dict[str, Any]
-    skills: Any
+    is_admin: bool
 
 
 class TelegramIn(BaseModel):
@@ -137,27 +135,14 @@ def _user_view(user: User, last_activity: dict[str, float]) -> dict:
     return {
         "id": user.id,
         "name": user.name,
-        "kind": user.kind,
-        "label": users.BUILTIN_LABELS[user.id] if user.kind == "builtin" else user.name,
         "telegram_id": user.telegram_id,
-        "permissions": user.permissions,
-        "skills": user.skills,
+        "is_admin": user.is_admin,
         "profile_path": user.profile_path,
         "created_at": user.created_at,
         "linked_at": user.linked_at,
         # A user with no conversation yet has no entry.
         "last_activity_at": last_activity[user.id] if user.id in last_activity else None,
     }
-
-
-def _require_brain_edit(admin: User, rel_path: str) -> None:
-    """The check a turn's brain edits get, applied to an admin panel save of rel_path."""
-    key = permissions.brain_path_permission(rel_path, admin.profile_path)
-    # None: a path only the harness writes.
-    if key is None:
-        raise HTTPException(403, "this path is not editable")
-    if not permissions.allows(admin.permissions, key):
-        raise HTTPException(403, f"missing permission: {key}")
 
 
 def _agents_view(cfg: Config) -> dict:
@@ -262,7 +247,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return db.usage_report(days)
 
     @app.get("/api/admin/browser")
-    def admin_browser(admin: User = Depends(require_permission("logged_in_browser"))) -> dict:
+    def admin_browser(admin: User = Depends(require_admin)) -> dict:
         browser = load_config().browser
         if browser is None:
             return {"configured": False}
@@ -283,7 +268,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/memory/{name:path}")
     def admin_memory_put(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
-        _require_brain_edit(admin, name)
         path = _memory_path(name)
         with brain.lock:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -303,7 +287,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.delete("/api/admin/memory/{name:path}", status_code=204)
     def admin_memory_delete(name: str, admin: User = Depends(require_admin)) -> Response:
-        _require_brain_edit(admin, name)
         path = _memory_path(name)
         if name in _MEMORY_ROOT_FILES:
             raise HTTPException(400, f"{name} cannot be deleted")
@@ -315,7 +298,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return Response(status_code=204)
 
     @app.post("/api/admin/restart", status_code=202)
-    async def admin_restart(admin: User = Depends(require_permission("restart"))) -> dict:
+    async def admin_restart(admin: User = Depends(require_admin)) -> dict:
         try:
             restart.request_restart(requested_by=admin.name)
         except FileExistsError as e:
@@ -327,7 +310,7 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @app.delete("/api/admin/restart")
-    async def admin_cancel_restart(admin: User = Depends(require_permission("restart"))) -> dict:
+    async def admin_cancel_restart(admin: User = Depends(require_admin)) -> dict:
         try:
             cancelled = restart.cancel_request()
         except RuntimeError as e:
@@ -365,7 +348,7 @@ def install_admin_routes(app: FastAPI) -> None:
     async def admin_decide_approval(
         approval_id: str,
         body: ApprovalDecideIn,
-        admin: User = Depends(require_permission("manage_users")),
+        admin: User = Depends(require_admin),
     ) -> dict:
         try:
             row = db.decide_purchase_approval(
@@ -377,23 +360,19 @@ def install_admin_routes(app: FastAPI) -> None:
         runtime.notify_conversation(row["conversation_id"])
         return {"id": row["id"], "status": row["status"], "decided_by": admin.name}
 
-    @app.get("/api/admin/permissions")
-    def admin_permissions(admin: User = Depends(require_admin)) -> dict:
-        return permissions.catalog_view()
-
     @app.get("/api/admin/user-names")
     def admin_user_names(admin: User = Depends(require_admin)) -> dict:
-        return {"users": [{"id": u.id, "name": u.name, "kind": u.kind} for u in users.list_users()]}
+        return {"users": [{"id": u.id, "name": u.name} for u in users.list_users()]}
 
     @app.get("/api/admin/users")
-    def admin_users(admin: User = Depends(require_permission("manage_users"))) -> dict:
+    def admin_users(admin: User = Depends(require_admin)) -> dict:
         last_activity = db.last_activity_by_user()
         return {"users": [_user_view(u, last_activity) for u in users.list_users()]}
 
     @app.post("/api/admin/users", status_code=201)
-    def admin_create_user(body: UserCreateIn, admin: User = Depends(require_permission("manage_users"))) -> dict:
+    def admin_create_user(body: UserCreateIn, admin: User = Depends(require_admin)) -> dict:
         try:
-            user = users.create_user(body.name, preset=body.preset, telegram_id=body.telegram_id)
+            user = users.create_user(body.name, is_admin=body.is_admin, telegram_id=body.telegram_id)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except FileExistsError as e:
@@ -401,7 +380,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return _user_view(user, db.last_activity_by_user())
 
     @app.get("/api/admin/users/{user_id}")
-    def admin_get_user(user_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
+    def admin_get_user(user_id: str, admin: User = Depends(require_admin)) -> dict:
         try:
             user = users.get_user(user_id)
         except KeyError as e:
@@ -412,30 +391,14 @@ def install_admin_routes(app: FastAPI) -> None:
     def admin_update_user(
         user_id: str,
         body: UserUpdateIn,
-        admin: User = Depends(require_permission("manage_users")),
+        admin: User = Depends(require_admin),
     ) -> dict:
         try:
-            user = users.get_user(user_id)
-            # Check permissions, skills and admin guards before renaming so a rejected update leaves nothing behind.
-            perms = permissions.validate(body.permissions)
-            skills = permissions.validate_skills(body.skills)
-            if (
-                user.kind == "account"
-                and permissions.allows(user.permissions, "manage_users")
-                and not permissions.allows(perms, "manage_users")
-            ):
-                if admin.id == user_id:
-                    raise ValueError("cannot remove your own admin permissions")
-                if not any(
-                    u.kind == "account" and permissions.allows(u.permissions, "manage_users")
-                    for u in users.list_users()
-                    if u.id != user_id
-                ):
-                    raise ValueError("cannot remove the last admin")
+            # The admin guards run first, so a rejected update leaves no rename behind.
+            user = users.set_admin(user_id, body.is_admin, acting_user_id=admin.id)
             # The name is always sent; only a changed one is a rename.
             if body.name != user.name:
-                users.rename_user(user_id, body.name)
-            user = users.update_user(user_id, permissions=perms, skills=skills, acting_user_id=admin.id)
+                user = users.rename_user(user_id, body.name)
         except KeyError as e:
             raise HTTPException(404, "user not found") from e
         except ValueError as e:
@@ -448,7 +411,7 @@ def install_admin_routes(app: FastAPI) -> None:
     def admin_set_user_telegram(
         user_id: str,
         body: TelegramIn,
-        admin: User = Depends(require_permission("manage_users")),
+        admin: User = Depends(require_admin),
     ) -> dict:
         try:
             user = users.set_telegram_id(user_id, body.telegram_id)
@@ -461,7 +424,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return _user_view(user, db.last_activity_by_user())
 
     @app.delete("/api/admin/users/{user_id}")
-    def admin_delete_user(user_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
+    def admin_delete_user(user_id: str, admin: User = Depends(require_admin)) -> dict:
         try:
             users.delete_user(user_id, acting_user_id=admin.id)
         except KeyError as e:
@@ -472,16 +435,12 @@ def install_admin_routes(app: FastAPI) -> None:
 
     def _profile_user(user_id: str) -> User:
         try:
-            user = users.get_user(user_id)
+            return users.get_user(user_id)
         except KeyError as e:
             raise HTTPException(404, "user not found") from e
-        # Built-ins have no profile file.
-        if user.profile_path is None:
-            raise HTTPException(400, "a built-in user has no profile")
-        return user
 
     @app.get("/api/admin/users/{user_id}/profile")
-    def admin_get_profile(user_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
+    def admin_get_profile(user_id: str, admin: User = Depends(require_admin)) -> dict:
         user = _profile_user(user_id)
         path = BRAIN_DIR / user.profile_path
         # No file: a profile path set by hand, or a file somebody removed. The editor starts empty.
@@ -491,10 +450,9 @@ def install_admin_routes(app: FastAPI) -> None:
     def admin_put_profile(
         user_id: str,
         body: ContentIn,
-        admin: User = Depends(require_permission("manage_users")),
+        admin: User = Depends(require_admin),
     ) -> dict:
         user = _profile_user(user_id)
-        _require_brain_edit(admin, user.profile_path)
         path = BRAIN_DIR / user.profile_path
         with brain.lock:
             path.parent.mkdir(exist_ok=True)
@@ -503,7 +461,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"path": user.profile_path, "commit": None if committed is None else committed.commit}
 
     @app.get("/api/admin/sessions")
-    def admin_sessions(admin: User = Depends(require_permission("manage_users"))) -> dict:
+    def admin_sessions(admin: User = Depends(require_admin)) -> dict:
         names = {u.id: u.name for u in users.list_users()}
         return {
             "sessions": [
@@ -511,7 +469,7 @@ def install_admin_routes(app: FastAPI) -> None:
                     "id": s.id,
                     "display_name": s.display_name,
                     "user_id": s.user_id,
-                    # user_id is None for an unlinked guest session.
+                    # user_id is None for a session that is not linked yet.
                     "user_name": None if s.user_id is None else names[s.user_id],
                     "created_at": s.created_at,
                     "last_seen_at": s.last_seen_at,
@@ -521,7 +479,7 @@ def install_admin_routes(app: FastAPI) -> None:
         }
 
     @app.delete("/api/admin/sessions/{session_id}")
-    def admin_delete_session(session_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:
+    def admin_delete_session(session_id: str, admin: User = Depends(require_admin)) -> dict:
         try:
             websessions.delete_session(session_id)
         except KeyError as e:
@@ -540,15 +498,13 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, str(e)) from e
         return _agents_view(cfg)
 
-    def _history_paths(kind: str, name: str, admin: User) -> tuple[str, ...]:
+    def _history_paths(kind: str, name: str) -> tuple[str, ...]:
         # The client names a page and a file; the path inside the brain is derived here.
         if kind == "memory":
             _memory_path(name)
             return (name,)
-        # A profile is named by its user's id. It belongs to the Users page, which needs manage_users.
+        # A profile is named by its user's id.
         if kind == "profile":
-            if not permissions.allows(admin.permissions, "manage_users"):
-                raise HTTPException(403, "missing permission: manage_users")
             return (_profile_user(name).profile_path,)
         try:
             return brain.history_paths(kind, name)
@@ -559,12 +515,12 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.get("/api/admin/file-history")
     def admin_file_history(kind: str, name: str, admin: User = Depends(require_admin)) -> dict:
-        return {"entries": [asdict(c) for c in brain.file_history(BRAIN_DIR, _history_paths(kind, name, admin))]}
+        return {"entries": [asdict(c) for c in brain.file_history(BRAIN_DIR, _history_paths(kind, name))]}
 
     @app.get("/api/admin/file-history/{sha}")
     def admin_file_change(sha: str, kind: str, name: str, admin: User = Depends(require_admin)) -> dict:
         try:
-            return brain.file_change(BRAIN_DIR, _history_paths(kind, name, admin), sha)
+            return brain.file_change(BRAIN_DIR, _history_paths(kind, name), sha)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
@@ -588,7 +544,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/prompts/{name}")
     def admin_save_prompt(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
-        _require_brain_edit(admin, f"prompts/{name}.md")
         try:
             committed = brain.save_prompt_override(name, body.content)
             prompt = brain.get_prompt(name)
@@ -600,7 +555,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.delete("/api/admin/prompts/{name}")
     def admin_reset_prompt(name: str, admin: User = Depends(require_admin)) -> dict:
-        _require_brain_edit(admin, f"prompts/{name}.md")
         try:
             committed = brain.reset_prompt_override(name)
             prompt = brain.get_prompt(name)
@@ -620,7 +574,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/persona/{name}")
     def admin_save_persona(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
-        _require_brain_edit(admin, name)
         try:
             committed = brain.save_persona_file(name, body.content)
             persona = brain.get_persona_file(name)
@@ -820,9 +773,6 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
             raise HTTPException(404, _key_detail(e)) from e
-        # Reverting a commit writes every file it touched.
-        for rel_path in detail.files:
-            _require_brain_edit(admin, rel_path)
         try:
             reverted = brain.revert_commits(BRAIN_DIR, [detail.commit], prefix="admin")
         except BrainRevertError as e:
@@ -857,7 +807,7 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, _key_detail(e)) from e
 
     @app.post("/api/admin/skills/{name}/approve")
-    def admin_approve_skill(name: str, admin: User = Depends(require_permission("edit_skills"))) -> dict:
+    def admin_approve_skill(name: str, admin: User = Depends(require_admin)) -> dict:
         try:
             committed = skills.approve(name)
         except ValueError as e:
@@ -867,7 +817,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"skill": _skill_detail(name), "commit": committed.commit}
 
     @app.post("/api/admin/skills/{name}/archive")
-    def admin_archive_skill(name: str, admin: User = Depends(require_permission("edit_skills"))) -> dict:
+    def admin_archive_skill(name: str, admin: User = Depends(require_admin)) -> dict:
         try:
             committed = skills.archive(name)
         except ValueError as e:
@@ -886,7 +836,7 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, f"no proposal for skill: {_key_detail(e)}") from e
 
     @app.post("/api/admin/skills/{name}/proposal/accept")
-    def admin_accept_proposal(name: str, admin: User = Depends(require_permission("edit_skills"))) -> dict:
+    def admin_accept_proposal(name: str, admin: User = Depends(require_admin)) -> dict:
         try:
             committed = skills.accept_proposal(name)
         except KeyError as e:
@@ -894,7 +844,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return {"skill": _skill_detail(name), "commit": committed.commit}
 
     @app.post("/api/admin/skills/{name}/proposal/discard")
-    def admin_discard_proposal(name: str, admin: User = Depends(require_permission("edit_skills"))) -> dict:
+    def admin_discard_proposal(name: str, admin: User = Depends(require_admin)) -> dict:
         try:
             committed = skills.discard_proposal(name)
         except KeyError as e:
@@ -903,7 +853,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.put("/api/admin/skills/{name}")
     def admin_save_skill(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
-        _require_brain_edit(admin, f"skills/{name}/SKILL.md")
         try:
             committed = brain.save_skill(name, body.content)
             skill = _skill_detail(name)
@@ -915,7 +864,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     @app.post("/api/admin/skills/{name}/enabled")
     def admin_set_skill_enabled(name: str, body: SkillEnabledIn, admin: User = Depends(require_admin)) -> dict:
-        _require_brain_edit(admin, f"skills/{name}/SKILL.md")
         try:
             committed = brain.set_skill_enabled(name, body.enabled)
             skill = _skill_detail(name)

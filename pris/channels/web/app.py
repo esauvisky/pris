@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
-from pris.core import db, permissions, status
+from pris.core import db, status
 from pris.core.commands import commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
@@ -222,10 +222,6 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
         raise RuntimeError("web is not configured")
     actor = ident.actor
     chat_key = f"web:{actor.user_id}"
-    if not permissions.allows(actor.permissions, "web_chat"):
-        raise HTTPException(403, "web chat is not allowed")
-    if (body.images or body.files) and not permissions.allows(actor.permissions, "uploads"):
-        raise HTTPException(403, "uploads are not allowed")
     if body.conversation_id is not None:
         _owned(body.conversation_id, ident)
 

@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from pris.core import brain, db, permissions, restart, users
+from pris.core import brain, db, restart, users
 from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config, fetch_models
 from pris.core.runtime import RUNS, is_running, stop_turn
 from pris.core.speculation import READ_ONLY_TOOLS
@@ -25,6 +25,7 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("status", "Show status"),
     ("restart", "Restart the gateway"),
 )
+ADMIN_COMMANDS: frozenset[str] = frozenset({"model", "effort", "restart"})
 
 @dataclass(frozen=True)
 class Choice:
@@ -144,14 +145,9 @@ def parse_command(text: str) -> tuple[str, str] | None:
 
 def commands_for(actor: Actor) -> tuple[tuple[str, str], ...]:
     """The slash commands this person may run: for the command menu, the "available" list and the lock."""
-    hidden: set[str] = set()
-    if not permissions.allows(actor.permissions, "choose_model"):
-        hidden |= {"model", "effort"}
-    if not permissions.allows(actor.permissions, "restart"):
-        hidden.add("restart")
-    if not permissions.allows(actor.permissions, "reminders_own"):
-        hidden.add("cron")
-    return tuple((name, description) for name, description in KNOWN_COMMANDS if name not in hidden)
+    if actor.is_admin:
+        return KNOWN_COMMANDS
+    return tuple((name, description) for name, description in KNOWN_COMMANDS if name not in ADMIN_COMMANDS)
 
 
 async def execute_command(
@@ -168,7 +164,7 @@ async def execute_command(
     profile = cfg.agents["chat"]
 
     # A command this person may not run is refused before it does anything. A /model or /effort override
-    # stored before the permission was taken away keeps applying.
+    # stored while the person was an admin keeps applying.
     allowed = {name for name, _ in commands_for(actor)}
     if cmd not in allowed and any(cmd == name for name, _ in KNOWN_COMMANDS):
         return CommandResult(reply="not allowed.", ok=False)
@@ -277,8 +273,8 @@ async def execute_command(
         return CommandResult(reply=f"effort: {value}")
 
     if cmd == "cron":
-        # With reminders_all every job is listed; without it only the caller's own.
-        jobs = db.list_cron_jobs(None if permissions.allows(actor.permissions, "reminders_all") else actor.user_id)
+        # An admin sees every job, anybody else their own.
+        jobs = db.list_cron_jobs(None if actor.is_admin else actor.user_id)
         if not jobs:
             return CommandResult(reply="no scheduled jobs.")
         lines = []

@@ -1,55 +1,39 @@
-"""Admin panel auth: a linked web session whose account holds admin_panel."""
-from collections.abc import Callable
+"""Admin panel auth: a linked web session of an admin account."""
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pris.channels.web.identity import SESSION_COOKIE_NAME, current_session, is_secure_request
-from pris.core import permissions, users, websessions
+from pris.core import users, websessions
 from pris.core.users import User
 
 
 def _resolve_admin(request: Request) -> tuple[User | None, int]:
-    """Returns (user, 200) when the caller has a linked session with admin_panel;
-    (None, 401) with no session or an unlinked guest session; (None, 403) when linked without admin_panel."""
+    """Returns (user, 200) when the caller has a linked session of an admin;
+    (None, 401) with no session or an unlinked one; (None, 403) when linked to a non-admin."""
     session = current_session(request)
     if session is None or session.user_id is None:
         return None, 401
-    try:
-        user = users.get_user(session.user_id)
-    except KeyError:
-        return None, 401
-    if user.kind != "account" or not permissions.allows(user.permissions, "admin_panel"):
+    user = users.get_user(session.user_id)
+    if not user.is_admin:
         return None, 403
     return user, 200
 
 
 def current_admin(request: Request) -> User | None:
-    """Returns the linked User if it holds admin_panel, else None."""
+    """Returns the linked User if it is an admin, else None."""
     user, _ = _resolve_admin(request)
     return user
 
 
 def require_admin(request: Request) -> User:
-    """FastAPI dependency for /api/admin/* routes: 401 without a linked session, 403 without admin_panel."""
+    """FastAPI dependency for /api/admin/* routes: 401 without a linked session, 403 for a non-admin."""
     user, status = _resolve_admin(request)
     if user is None:
-        detail = "admin authentication required" if status == 401 else "missing permission: admin_panel"
+        detail = "admin authentication required" if status == 401 else "admins only"
         raise HTTPException(status, detail)
     return user
-
-
-def require_permission(key: str) -> Callable[[Request], User]:
-    """FastAPI dependency factory: an admin session whose account also holds the bool permission key.
-    Raises HTTPException(403) without it."""
-    def dependency(request: Request) -> User:
-        user = require_admin(request)
-        if not permissions.allows(user.permissions, key):
-            raise HTTPException(403, f"missing permission: {key}")
-        return user
-
-    return dependency
 
 
 class _AdminAuthMiddleware:
@@ -62,7 +46,7 @@ class _AdminAuthMiddleware:
             if path == "/api/admin" or path.startswith("/api/admin/"):
                 user, status = _resolve_admin(Request(scope))
                 if user is None:
-                    detail = "admin authentication required" if status == 401 else "missing permission: admin_panel"
+                    detail = "admin authentication required" if status == 401 else "admins only"
                     response = JSONResponse({"detail": detail}, status_code=status)
                     await response(scope, receive, send)
                     return
@@ -72,7 +56,7 @@ class _AdminAuthMiddleware:
                     if status == 401:
                         response = RedirectResponse("/", status_code=303)
                     else:
-                        response = PlainTextResponse("Forbidden: admin_panel permission required.", status_code=403)
+                        response = PlainTextResponse("Forbidden: admins only.", status_code=403)
                     await response(scope, receive, send)
                     return
         await self.app(scope, receive, send)
@@ -99,4 +83,4 @@ def install_admin_auth(app: FastAPI) -> None:
 
     @app.get("/api/admin/me")
     def admin_me(user: User = Depends(require_admin)) -> dict:
-        return {"id": user.id, "name": user.name, "permissions": user.permissions}
+        return {"id": user.id, "name": user.name}

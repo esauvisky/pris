@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from pris.core import permissions, websessions
+from pris.core import users, websessions
 from pris.core.config import Config, load_config
 from pris.core.users import Actor
 from pris.core.websessions import WebSession
@@ -40,30 +40,35 @@ def current_session(request: Request) -> WebSession | None:
     return websessions.session_by_token(request.cookies[SESSION_COOKIE_NAME])
 
 
-def require_session(request: Request) -> WebIdentity:
-    """FastAPI dependency of every web chat route: the caller's session and the actor its turns run as."""
+def _require_any_session(request: Request) -> WebSession:
     session = current_session(request)
     if session is None:
         raise HTTPException(401, "no session")
-    return WebIdentity(session, websessions.actor_for_session(session))
+    return session
 
 
-def me_view(cfg: Config, ident: WebIdentity) -> dict:
-    perms = ident.actor.permissions
-    linked = ident.session.user_id is not None
-    return {
-        "name": ident.actor.name,
-        "linked": linked,
-        "uploads": permissions.allows(perms, "uploads"),
-        "browser": permissions.allows(perms, "logged_in_browser") and cfg.browser is not None,
-        "admin_panel": linked and permissions.allows(perms, "admin_panel"),
-    }
+def require_session(request: Request) -> WebIdentity:
+    """FastAPI dependency of every web chat route: the caller's linked session and the actor its turns run as.
+    403 until a Telegram link code attaches the session to an account."""
+    session = _require_any_session(request)
+    if session.user_id is None:
+        raise HTTPException(403, "link Telegram first")
+    return WebIdentity(session, users.actor_for_user(users.get_user(session.user_id)))
+
+
+def me_view(cfg: Config, session: WebSession) -> dict:
+    # user_id is None until a Telegram link code attaches the session to an account.
+    if session.user_id is None:
+        return {"name": session.display_name, "linked": False, "browser": False, "admin": False}
+    user = users.get_user(session.user_id)
+    # The browser section is optional in config.json.
+    return {"name": user.name, "linked": True, "browser": cfg.browser is not None, "admin": user.is_admin}
 
 
 def install_identity_routes(app: FastAPI) -> None:
     @app.get("/api/me")
-    def me(ident: WebIdentity = Depends(require_session)) -> dict:
-        return me_view(load_config(), ident)
+    def me(session: WebSession = Depends(_require_any_session)) -> dict:
+        return me_view(load_config(), session)
 
     @app.post("/api/session", status_code=201)
     def create_session(body: SessionIn, request: Request, response: Response) -> dict:
@@ -82,22 +87,20 @@ def install_identity_routes(app: FastAPI) -> None:
             samesite="lax",
             secure=is_secure_request(request),
         )
-        return me_view(load_config(), WebIdentity(session, websessions.actor_for_session(session)))
+        return me_view(load_config(), session)
 
     @app.post("/api/link-code")
-    def link_code(ident: WebIdentity = Depends(require_session)) -> dict:
-        if ident.session.user_id is not None:
+    def link_code(session: WebSession = Depends(_require_any_session)) -> dict:
+        if session.user_id is not None:
             raise HTTPException(409, "already linked")
         # The code is redeemed by the Telegram bot: without the telegram section nobody could use one.
         if load_config().telegram is None:
             raise HTTPException(409, "telegram is not configured")
-        code, expires_at = websessions.create_link_code(ident.session)
+        code, expires_at = websessions.create_link_code(session)
         return {"code": code, "expires_at": expires_at}
 
     @app.get("/api/browser")
     def browser(ident: WebIdentity = Depends(require_session)) -> dict:
-        if not permissions.allows(ident.actor.permissions, "logged_in_browser"):
-            raise HTTPException(403, "missing permission: logged_in_browser")
         # The browser section is optional: a server without the remote browser has no view to open.
         cfg = load_config()
         if cfg.browser is None:

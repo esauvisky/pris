@@ -3,7 +3,7 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -11,7 +11,7 @@ from aiogram import Bot
 from aiogram.types import FSInputFile
 
 from pris.channels.telegram.format import clip, one_line, send_admin_notices, send_answer
-from pris.core import brain, db, permissions, status, users
+from pris.core import brain, db, status, users
 from pris.core.config import (
     BRAIN_DIR,
     MEMORY_DIR,
@@ -94,17 +94,6 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
         actor = users.system_actor("cron")
     else:
         actor = users.actor_for_user(users.get_user(owner_id))
-        # The owner lost the permission after the job was created: it does not run and the home channel is told.
-        if not permissions.allows(actor.permissions, "reminders_own"):
-            log.error("Cron job %s (%s) skipped: owner %s lacks reminders_own", job["id"], job["name"], actor.name)
-            db.mark_cron_ran(job, "error: owner lacks reminders_own")
-            home_chat, home_topic = users.resolve_telegram_target(cfg, cfg.telegram.home_channel)
-            await bot.send_message(
-                chat_id=home_chat,
-                message_thread_id=home_topic,
-                text=f"cron {job['name']} ({job['id']}) skipped: owner {actor.name} lacks reminders_own",
-            )
-            return
     async with _turn_lock:
         if stop_event.is_set():
             # Not marked as run, so the job is still due after the restart.
@@ -116,7 +105,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             cfg,
             str(uuid.uuid4()),
             source="cron",
-            # The owner's permissions, skills and profile; the system user for a job with no owner.
+            # The owner; the system user for a job with no owner.
             actor=actor,
             prompt=load_prompt("cron", name=job["name"], prompt=job["prompt"], silence_token=SILENCE_TOKEN),
             images=[],
@@ -222,22 +211,18 @@ async def scheduler_loop(bot: Bot, stop_event: asyncio.Event) -> None:
         status.set_channel_state("cron", "down")
 
 
-def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple[str, int, bool]:
+def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple[str, int]:
     """Formats turns whose user event timestamp satisfies start_ts <= at < end_ts across all
     conversations from db.conversations_in_window(start_ts, end_ts, exclude_sources=('reflect',)).
-    Leaves out conversations of somebody who no longer resolves to an actor or who lacks learn_from_chats.
-    Scrubs cfg.secret_values() from the output. Returns (markdown_text, conversation_count, may_edit_skills):
-    the third is true when an included conversation is of somebody who holds edit_skills."""
+    Leaves out conversations of somebody who no longer resolves to an actor.
+    Scrubs cfg.secret_values() from the output. Returns (markdown_text, conversation_count)."""
     convs = db.conversations_in_window(start_ts, end_ts, exclude_sources=("reflect",))
     sections: list[str] = []
-    may_edit_skills = False
     for conv in convs:
         try:
             actor = users.actor_for_id(conv["user_id"])
         except KeyError:
-            # A deleted account or a user id from before accounts existed: nobody to learn about.
-            continue
-        if not permissions.allows(actor.permissions, "learn_from_chats"):
+            # A deleted account: nobody to learn about.
             continue
         events = db.conversation_events(conv["id"])
         turns: list[list[dict]] = []
@@ -252,12 +237,9 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
         if not window_turns:
             continue
         first_ts = datetime.fromtimestamp(window_turns[0][0]["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M %Z")
-        # None: a system actor or a built-in has no profile file.
+        # None: a system actor has no profile file.
         profile = "none" if actor.profile_path is None else actor.profile_path
-        # Reflection may create or change skills only from conversations of people who may edit skills.
-        can_skill = permissions.allows(actor.permissions, "edit_skills")
-        may_edit_skills = may_edit_skills or can_skill
-        lines = [f"## [{conv['source']}] {actor.name} - {conv['title']} ({conv['id']}, {first_ts}) [profile: {profile}] [skills: {'yes' if can_skill else 'no'}]"]
+        lines = [f"## [{conv['source']}] {actor.name} - {conv['title']} ({conv['id']}, {first_ts}) [profile: {profile}]"]
         for turn in window_turns:
             user_ev = turn[0]
             user_ts = datetime.fromtimestamp(user_ev["at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M")
@@ -335,7 +317,7 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
         sections.append("\n\n".join(lines))
     if not sections:
         return "", 0, False
-    return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections), may_edit_skills
+    return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections)
 
 
 async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> ReflectionResult:
@@ -356,7 +338,7 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             start_ts = end_ts - 86400.0
             label = now_dt.date().isoformat()
 
-        transcripts, count, may_edit_skills = format_day_transcripts(cfg, start_ts, end_ts)
+        transcripts, count = format_day_transcripts(cfg, start_ts, end_ts)
         if count == 0:
             log.info("Nightly reflection %s skipped: no conversations in window", label)
             return ReflectionResult(
@@ -385,14 +367,11 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             shipped_skills=", ".join(shipped) if shipped else "none",
         )
         log.info("Running nightly reflection %s (%d conversations, %s)", label, count, conversation_id)
-        # Reflection is not a person, but it may touch skills only on a day with a conversation of somebody who may.
-        reflect_actor = users.system_actor("reflect")
-        reflect_actor = replace(reflect_actor, permissions=reflect_actor.permissions | {"edit_skills": may_edit_skills})
         started = await start_or_steer(
             cfg,
             conversation_id,
             source="reflect",
-            actor=reflect_actor,
+            actor=users.system_actor("reflect"),
             prompt=prompt,
             images=[],
             user_event={

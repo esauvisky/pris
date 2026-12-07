@@ -14,20 +14,17 @@ POLL_INTERVAL_SECONDS = 0.15
 APPROVAL_TIMEOUT_SECONDS = 600.0
 
 
-def register(mcp: MCPServer, cfg: Config, *, conversation_id: str, user_id: str, user_name: str, limit: float) -> None:
+def register(mcp: MCPServer, cfg: Config, *, conversation_id: str, user_id: str, user_name: str) -> None:
     if cfg.telegram is None:
         raise RuntimeError("telegram is not configured")
 
-    @mcp.tool(description=load_prompt("tool-request_purchase_approval", limit=f"{limit:.2f}"))
+    @mcp.tool(description=load_prompt("tool-request_purchase_approval"))
     async def request_purchase_approval(summary: str, amount: float) -> str:
         text = summary.strip()
         if not text:
             raise ToolError("summary must not be empty")
         if not math.isfinite(amount) or amount <= 0:
             raise ToolError("amount must be a number above 0")
-        # At or under the limit the person may buy without asking anybody.
-        if amount <= limit:
-            return json.dumps({"status": "approved", "decided_by": None})
         try:
             approver_ids = users.admin_telegram_ids()
         except RuntimeError as e:

@@ -88,7 +88,7 @@ async def webhook_post(name: str, request: Request, authorization: str | None = 
     except ValueError:
         raise HTTPException(400, "body must be valid JSON")
     prompt = hook.prompt_template.replace("{{body}}", json.dumps(parsed, ensure_ascii=False))
-    # The hook names an account or a built-in; it is looked up now, so a rename or a delete shows here.
+    # The hook names an account; it is looked up now, so a rename or a delete shows here.
     user = users.user_by_name(hook.user)
     if user is None:
         raise RuntimeError(f"webhook hook {name!r} names unknown user {hook.user!r}")

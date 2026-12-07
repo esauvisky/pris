@@ -775,20 +775,18 @@ def shipped_skill_names(shipped_dir: Path | None = None) -> frozenset[str]:
     )
 
 
-def is_reflect_allowed(rel_path: str, *, shipped_skills: frozenset[str] | None = None, allow_skills: bool = True) -> bool:
-    """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection. With
-    allow_skills false every skills/ path is refused; with allow_skills true only non-shipped skills under
-    skills/learned/ are allowed."""
+def is_reflect_allowed(rel_path: str) -> bool:
+    """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection. Under skills/
+    only non-shipped skills under skills/learned/ are allowed."""
     if rel_path in REFLECT_ALLOWED_FILES:
         return True
     if not rel_path.startswith(REFLECT_ALLOWED_PREFIXES):
         return False
     if rel_path.startswith("skills/"):
-        if not allow_skills or not rel_path.startswith("skills/learned/"):
+        if not rel_path.startswith("skills/learned/"):
             return False
         parts = rel_path.split("/")
-        shipped = shipped_skill_names() if shipped_skills is None else shipped_skills
-        return len(parts) >= 3 and bool(parts[2]) and parts[2] not in shipped
+        return len(parts) >= 3 and bool(parts[2]) and parts[2] not in shipped_skill_names()
     return True
 
 

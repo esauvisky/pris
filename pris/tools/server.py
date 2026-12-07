@@ -1,10 +1,8 @@
-import json
 import logging
 import os
 
 from mcp.server.mcpserver import MCPServer
 
-from pris.core import permissions
 from pris.core.config import INTERACTIVE_CHANNELS, load_config
 from pris.tools import cron, interaction, purchases, sessions, speech, system, telegram
 
@@ -17,28 +15,25 @@ def build_server() -> MCPServer:
     user_name = os.environ["PRIS_USER_NAME"]
     conversation_id = os.environ["PRIS_CONVERSATION_ID"]
     channel = os.environ["PRIS_CHANNEL"]
-    perms = permissions.validate(json.loads(os.environ["PRIS_PERMISSIONS"]))
+    is_admin = {"1": True, "0": False}[os.environ["PRIS_IS_ADMIN"]]
     cfg = load_config()
-    # search_all sees every conversation, search_own only the caller's; with neither there is no search tool.
-    if permissions.allows(perms, "search_all"):
-        sessions.register(mcp, cfg, user_id=None)
-    elif permissions.allows(perms, "search_own"):
-        sessions.register(mcp, cfg, user_id=user_id)
+    # An admin searches every conversation, anybody else their own.
+    sessions.register(mcp, cfg, user_id=None if is_admin else user_id)
     # Clarifying questions exist on interactive channels only, for everyone.
     if channel in INTERACTIVE_CHANNELS:
         interaction.register(mcp, cfg, conversation_id=conversation_id)
-    if permissions.allows(perms, "restart"):
+    if is_admin:
         system.register(mcp, cfg, conversation_id=conversation_id, user_name=user_name)
     # Each tool module below also needs its config section.
-    if cfg.cron_enabled and permissions.allows(perms, "reminders_own"):
-        cron.register(mcp, cfg, user_id=user_id, perms=perms)
-    if cfg.telegram is not None and permissions.allows(perms, "message_people"):
+    if cfg.cron_enabled:
+        cron.register(mcp, cfg, user_id=user_id, is_admin=is_admin)
+    if cfg.telegram is not None:
         telegram.register(mcp, cfg)
-    if cfg.speech is not None and cfg.speech.elevenlabs_api_key is not None and permissions.allows(perms, "paid_generation"):
+    if cfg.speech is not None and cfg.speech.elevenlabs_api_key is not None:
         speech.register(mcp, cfg)
-    # A person with no limit never needs an approval; approvals are sent over Telegram.
-    if cfg.telegram is not None and permissions.allows(perms, "purchases") and perms["purchase_limit"] is not None:
-        purchases.register(mcp, cfg, conversation_id=conversation_id, user_id=user_id, user_name=user_name, limit=perms["purchase_limit"])
+    # An admin never needs an approval; approvals are sent over Telegram.
+    if cfg.telegram is not None and not is_admin:
+        purchases.register(mcp, cfg, conversation_id=conversation_id, user_id=user_id, user_name=user_name)
     return mcp
 
 

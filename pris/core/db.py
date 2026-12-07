@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
-from pris.core import permissions
 from pris.core.config import DB_PATH, load_config
 
 DELIVER_TARGET = re.compile(r"-?\d+(:\d+)?")
@@ -117,14 +116,12 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS usage_created ON usage (created_at);
 
 CREATE TABLE IF NOT EXISTS users (
-    id            TEXT PRIMARY KEY,            -- str(uuid.uuid4()) for accounts; 'voice' and 'guest' for built-ins
+    id            TEXT PRIMARY KEY,            -- str(uuid.uuid4())
     name          TEXT NOT NULL,
     name_key      TEXT NOT NULL UNIQUE,        -- name.casefold()
-    kind          TEXT NOT NULL CHECK (kind IN ('account', 'builtin')),
-    telegram_id   TEXT UNIQUE,                 -- numeric string; NULL = no Telegram; always NULL for built-ins
-    permissions   TEXT NOT NULL,               -- JSON object with every catalog key
-    skills        TEXT NOT NULL,               -- JSON: "all" or a sorted list of skill names
-    profile_path  TEXT,                        -- brain-relative POSIX path; NULL for built-ins
+    telegram_id   TEXT UNIQUE,                 -- numeric string; NULL = no Telegram
+    is_admin      INTEGER NOT NULL,            -- 0 | 1
+    profile_path  TEXT NOT NULL,               -- brain-relative POSIX path
     created_at    REAL NOT NULL,
     linked_at     REAL                         -- when telegram_id was last set; NULL = never
 );
@@ -184,20 +181,6 @@ class _ThreadLocalConn:
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 _conn = _ThreadLocalConn()
 _conn.executescript(SCHEMA)
-
-
-def _seed_builtin_users() -> None:
-    now = time.time()
-    for user_id, preset_name in (("voice", "trusted"), ("guest", "guest")):
-        _conn.execute(
-            "INSERT OR IGNORE INTO users (id, name, name_key, kind, telegram_id, permissions, skills, "
-            "profile_path, created_at, linked_at) VALUES (?, ?, ?, 'builtin', NULL, ?, ?, NULL, ?, NULL)",
-            (user_id, user_id, user_id, json.dumps(permissions.preset(preset_name)),
-             json.dumps(permissions.PRESET_SKILLS[preset_name]), now),
-        )
-
-
-_seed_builtin_users()
 
 
 def _tz() -> ZoneInfo:
@@ -1136,17 +1119,15 @@ def conversations_in_window(
 
 
 _USER_UPDATABLE = frozenset(
-    {"name", "name_key", "telegram_id", "permissions", "skills", "profile_path", "linked_at"}
+    {"name", "name_key", "telegram_id", "is_admin", "profile_path", "linked_at"}
 )
 
 
 def insert_user(row: dict) -> None:
-    """row has the 10 users columns. permissions and skills are JSON strings. sqlite3.IntegrityError on a
-    duplicate id, name_key or telegram_id."""
+    """row has the 8 users columns. sqlite3.IntegrityError on a duplicate id, name_key or telegram_id."""
     _conn.execute(
-        "INSERT INTO users (id, name, name_key, kind, telegram_id, permissions, skills, "
-        "profile_path, created_at, linked_at) VALUES (:id, :name, :name_key, :kind, :telegram_id, "
-        ":permissions, :skills, :profile_path, :created_at, :linked_at)",
+        "INSERT INTO users (id, name, name_key, telegram_id, is_admin, profile_path, created_at, linked_at) "
+        "VALUES (:id, :name, :name_key, :telegram_id, :is_admin, :profile_path, :created_at, :linked_at)",
         row,
     )
 
@@ -1167,10 +1148,8 @@ def get_user_row_by_telegram_id(telegram_id: str) -> dict | None:
 
 
 def list_user_rows() -> list[dict]:
-    """Accounts by name_key, then the built-ins: voice, guest."""
-    rows = _conn.execute(
-        "SELECT * FROM users ORDER BY kind = 'builtin', kind = 'builtin' AND id = 'guest', name_key"
-    ).fetchall()
+    """Accounts by name_key."""
+    rows = _conn.execute("SELECT * FROM users ORDER BY name_key").fetchall()
     return [dict(r) for r in rows]
 
 
@@ -1268,18 +1247,3 @@ def take_link_code(code: str) -> str | None:
     if row is None or row["expires_at"] <= time.time():
         return None
     return row["session_id"]
-
-
-def reassign_user_id(old: str, new: str) -> None:
-    """Moves every conversation, audit row, usage row and purchase approval of user id old to new, and drops old's web chat state."""
-    _conn.execute("BEGIN IMMEDIATE")
-    try:
-        _conn.execute("UPDATE conversations SET user_id = ? WHERE user_id = ?", (new, old))
-        _conn.execute("UPDATE audit SET user_id = ? WHERE user_id = ?", (new, old))
-        _conn.execute("UPDATE usage SET user_id = ? WHERE user_id = ?", (new, old))
-        _conn.execute("UPDATE purchase_approvals SET user_id = ? WHERE user_id = ?", (new, old))
-        _conn.execute("DELETE FROM chat_state WHERE chat_key = ?", (f"web:{old}",))
-        _conn.execute("COMMIT")
-    except BaseException:
-        _conn.execute("ROLLBACK")
-        raise

@@ -267,18 +267,3 @@ def archived_names() -> list[str]:
     if not ARCHIVE_DIR.is_dir():
         return []
     return sorted(entry.name for entry in ARCHIVE_DIR.iterdir() if entry.is_dir())
-
-
-def loadable(skills: str | list[str], learned_ok: bool) -> str | list[str]:
-    """What the CLI is told to enable for a person: "all", or the sorted names of every shipped skill, the approved
-    skills in the checklist and, with learned_ok, the learned ones in it. A switched-off skill is never in the list."""
-    if skills == "all" and learned_ok:
-        return "all"
-    approved = approved_names()
-    names: list[str] = []
-    for item in brain.list_skills():
-        if not item["enabled"]:
-            continue
-        if item["shipped"] or ((skills == "all" or item["name"] in skills) and (learned_ok or item["name"] in approved)):
-            names.append(item["name"])
-    return names

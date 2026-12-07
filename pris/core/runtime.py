@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, permissions, restart, skills
+from pris.core import brain, db, restart, skills
 from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
 from pris.core.users import Actor
@@ -300,8 +300,9 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
 def _turn_may_change(turn: Turn, rel_path: str) -> bool:
     # Reflection is not a person: it has its own list of paths.
     if turn.channel == "reflect":
-        return brain.is_reflect_allowed(rel_path, allow_skills=turn.actor.permissions["edit_skills"])
-    return permissions.may_change_brain_path(turn.actor.permissions, rel_path, turn.actor.profile_path)
+        return brain.is_reflect_allowed(rel_path)
+    # Under skills/ a turn writes only learned skills: the admin panel owns the other tiers.
+    return not rel_path.startswith("skills/") or rel_path.startswith("skills/learned/")
 
 
 def _gate_brain(conversation_id: str, run: Run) -> None:
@@ -477,7 +478,7 @@ async def start_or_steer(
 
     # A finished or failing turn keeps its entry while the CLI closes. Never steer across people: a steered
     # message shares the running CLI process, its tool set, its system prompt and its pris MCP server's
-    # permissions, so a message of another actor waits for the running turn to end. RUNS is read again after
+    # rights, so a message of another actor waits for the running turn to end. RUNS is read again after
     # each wait, and nothing below awaits before the new run is registered, so of two messages of one actor
     # waiting here the second steers the turn the first one started.
     while (run := RUNS.get(conversation_id)) is not None and (

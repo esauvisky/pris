@@ -123,9 +123,7 @@ def _scrub_secrets(text: str, secret_values: tuple[str, ...]) -> str:
 
 
 _ADMIN_IDS_SQL = (
-    "SELECT telegram_id FROM users WHERE kind = 'account' AND telegram_id IS NOT NULL "
-    "AND json_extract(permissions, '$.admin_panel') = 1 AND json_extract(permissions, '$.manage_users') = 1 "
-    "ORDER BY name_key"
+    "SELECT telegram_id FROM users WHERE is_admin = 1 AND telegram_id IS NOT NULL ORDER BY name_key"
 )
 
 
