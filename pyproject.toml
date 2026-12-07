@@ -18,6 +18,12 @@ dependencies = [
     "websockify",
 ]
 
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.setuptools.packages.find]
 include = ["pris*", "prompts", "templates", "skills*"]
 
