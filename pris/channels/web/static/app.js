@@ -305,7 +305,7 @@ class Turn {
     d.className = "brain-diff";
     d.open = true;
     const s = document.createElement("summary");
-    s.textContent = `Brain · ${ev.commit.slice(0, 7)} · ${ev.files.join(", ")}`;
+    s.textContent = `Brain · uncommitted · ${ev.files.join(", ")}`;
     const pre = document.createElement("pre");
     pre.className = "diff";
     for (const line of ev.diff.replace(/\n$/, "").split("\n")) {

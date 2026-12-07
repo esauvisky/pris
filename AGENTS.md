@@ -68,10 +68,13 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Brain Versioning
 
-- `$PRIS_ROOT/brain` is a git repository committed by the harness (`external changes` before a turn, `<channel> <user>: <title>` after a `result`).
-- Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (the DM of every admin for voice, cron and webhook turns).
-- `/undo` reverts the turn's brain commits, deletes its events, and rewinds the CLI session (`resume_session_at` + `fork_session`); `/retry` undoes and resends with current model/effort.
-- At the end of every turn (`runtime._gate_brain`) the harness reverts the brain changes a turn may not make and stores `{type: "notice", text: "reverted disallowed brain changes: ..."}`: a person's turn may change every brain path; only reflection is limited, to its own list (`brain.is_reflect_allowed`). Turns share one working tree: a path is kept while any running turn may change it. The notice shows in the web chat, as a Telegram message after the answer, and in the admins' DM for turns without a chat.
+- `$PRIS_ROOT/brain` is a git repository. `HEAD` is what an admin approved; the working tree is what is live. Turns and reflection never commit: what they change stays uncommitted, takes effect at once, and waits in the admin panel's `#inbox`.
+- Each stretch of a turn (up to a `result`) is framed by two snapshots of the working tree (`brain.snapshot`, a tree object written through a scratch index). `runtime._settle_brain` stores what differs as `{type: "brain", files, diff}`, announced on the turn's channel (the DM of every admin for voice, cron and webhook turns).
+- A person's turn may change every brain path; only reflection is limited, to its own list (`brain.is_reflect_allowed`). `_settle_brain` puts a path a reflection turn may not change back to the turn's starting snapshot (`brain.restore`), never to `HEAD`, so earlier uncommitted changes survive, and stores `{type: "notice", text: "reverted disallowed brain changes: ..."}`. Turns share one working tree: a path is kept while any running turn may change it.
+- Only the admin panel commits (`brain.commit_admin`, `brain.approve`, `brain.revert_commits`): every editor save commits just its own paths, and `brain.own_head` remembers the newest such commit. A `PreToolUse` hook on `Bash` (`agent.brain_git_write`) denies git commands that change the brain repository. When `HEAD` moved during a turn to a commit that is not `own_head`, the turn stores the notice `brain was committed outside the harness: <old> -> <new>`.
+- `#inbox` (`GET /api/admin/inbox`, `GET|PUT /api/admin/inbox/file`, `POST /api/admin/inbox/commit`, `POST /api/admin/inbox/discard`) lists the uncommitted files with a side-by-side view of the committed and the live text. Commit keeps one or many (`admin: approve ...`); an edited right pane commits as edited. Discard puts the committed version back after saving the change as one `git apply` patch in `$PRIS_ROOT/data/brain-archive/`. The nav link shows the count.
+- `#brain` lists the commits; reverting one makes a new commit and leaves uncommitted changes to other files alone (git refuses when the revert touches a file with an uncommitted change).
+- `/retry` removes the last turn's events, rewinds the CLI session (`resume_session_at` + `fork_session`) and resends the message with the current model and effort. What the removed turn did, brain edits included, is not undone.
 
 ## Model and Effort Choices
 
@@ -111,14 +114,14 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Admin Panel
 
-- `/admin` is a hash-routed SPA (`#status`, `#users`, `#agents`, `#prompts`, `#history`, `#usage`, `#memory`, `#browser`, `#cron`, `#brain`, `#skills`, `#config`, `#logs`) backed by `/api/admin/*` and protected by admin session auth.
+- `/admin` is a hash-routed SPA (`#status`, `#users`, `#agents`, `#prompts`, `#history`, `#usage`, `#memory`, `#browser`, `#cron`, `#inbox`, `#brain`, `#skills`, `#config`, `#logs`) backed by `/api/admin/*` and protected by admin session auth.
 - `#users` lists the accounts. `#users/<id>` edits name, Telegram id and the admin flag (not the signed-in admin's own, and not the last admin's). `#users/<id>/profile` edits the person's profile file in the file workbench.
 - Every write goes through `pris.core`; `config.json` and `.env` are written atomically with mode `0o600`.
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
 - `#prompts`, `#skills` and `#memory` share one file workbench (`createWorkbench` in `admin.js`): resizable list, history and editor columns. The history lists the brain commits that touched the file (`GET /api/admin/file-history?kind=&name=`, `kind` is `persona`, `prompt`, `skill`, `memory` or `profile` (`name` is then the user id)); an entry opens a side-by-side before/after view (`GET /api/admin/file-history/{sha}`) whose right side is editable and saves as the current file in a new commit. The server derives the brain path from `kind` and `name`.
 - Disabled skills are stored as `$PRIS_ROOT/brain/skills/<name>/SKILL.md.disabled`. Symlinked shipped skills are read-only and cannot be edited or disabled.
 - `#usage` shows token and cost totals per day, model, and channel (`GET /api/admin/usage?days=N`) from the `usage` table, one row per turn written by `runtime._drive` from the `result` event.
-- `#memory` edits `brain/MEMORY.md`, `brain/USER.md`, and `brain/memory/*.md` (atomic writes, other paths rejected); the next turn's external-change commit records edits.
+- `#memory` edits `brain/MEMORY.md`, `brain/USER.md`, and `brain/memory/*.md` (atomic writes, other paths rejected) and commits each save.
 - `#browser` embeds noVNC from `browser.novnc_url` (shown only when set); the VNC password is returned unmasked only by `GET /api/admin/browser`, never by the config view.
 - `#status` lists the per-chat `/model` and `/effort` overrides read-only.
 - `#cron` shows each job's owner and sets it in the job form (any user; "no owner" only on an existing job). `POST /api/admin/cron` without `owner_user_id` makes the signed-in admin the owner.
@@ -128,7 +131,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 - Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`) and `agents.reflect`; `reflection_loop` runs independently of `cron.enabled`.
 - Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`. Each header names the speaker and their profile file: `## [<source>] <name> - <title> (<id>, <time>) [profile: <path or none>]`.
-- Only `brain/MEMORY.md`, `brain/USER.md`, `brain/memory/`, `brain/users/` (profiles), and non-shipped `brain/skills/` directories may be modified; the harness reverts any other change in `brain/` (`brain.revert_disallowed`) and reports it alongside the single brain commit diff to the Telegram DM of every admin.
+- Only `brain/MEMORY.md`, `brain/USER.md`, `brain/memory/`, `brain/users/` (profiles), and non-shipped `brain/skills/` directories may be modified; the harness puts any other change of the reflection turn back to how it was when the turn started and reports it, alongside the diff of what reflection changed, to the Telegram DM of every admin. Nothing is committed: reflection's changes wait in `#inbox` like any turn's.
 
 ## Safe Restart with Rollback
 

@@ -27,8 +27,8 @@ Python package `pris/`:
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
 - `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
-- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain commit/revert hooks, `active_turns`, restart notifications.
-- `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/undo`, `/retry`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
+- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications.
+- `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/retry`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
 - `pris/core/brain.py`: brain git versioning, disallowed-edit revert, shipped-skill symlink sync, skill CRUD/enable-disable, prompt override helpers.
 - `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`) and skill origins.
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.

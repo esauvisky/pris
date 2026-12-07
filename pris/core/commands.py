@@ -5,8 +5,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from pris.core import brain, db, restart, users
-from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, EFFORTS, WORKSPACE_DIR, Config, fetch_models
+from pris.core import db, restart, users
+from pris.core.config import CONVERSATIONS_DIR, EFFORTS, Config, fetch_models
 from pris.core.runtime import RUNS, is_running, stop_turn
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.users import Actor
@@ -17,7 +17,6 @@ COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]+)(?:@\S+)?(?:\s+(.*))?$", re.DOTALL)
 KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("new", "New session"),
     ("stop", "Stop current run"),
-    ("undo", "Undo last turn"),
     ("retry", "Retry last turn"),
     ("model", "Show or switch model"),
     ("effort", "Show or switch effort"),
@@ -47,28 +46,27 @@ class CommandResult:
     ok: bool = True
     reset_conversation: bool = False
     choices: tuple[Choice, ...] = ()
-    brain: dict | None = None      # brain revert event from /undo or /retry, if any
-    undone: bool = False           # True when /undo or /retry removed the last turn
     retry: RetryTurn | None = None # set by /retry: channel starts this turn with current model/effort
 
 
 @dataclass(frozen=True)
-class _UndoneTurn:
+class _RewoundTurn:
     user_event: dict
-    reverted: brain.BrainCommit | None
     note: str
 
 
-def _undo_last_turn(active_conversation_id: str | None) -> _UndoneTurn | CommandResult:
+def _rewind_last_turn(active_conversation_id: str | None) -> _RewoundTurn | CommandResult:
+    """Removes the last turn from the conversation and rewinds the CLI session to before it. What the turn did
+    (brain edits included) stays done."""
     if active_conversation_id is None:
-        return CommandResult(reply="nothing to undo.", ok=False)
-    # Reject while the turn is running or still disconnecting after a failure so _drive() cannot write onto undone history.
+        return CommandResult(reply="nothing to retry.", ok=False)
+    # Reject while the turn is running or still disconnecting after a failure so _drive() cannot write onto removed history.
     run = RUNS.get(active_conversation_id)
     if run is not None and not run.turn.finished:
-        return CommandResult(reply="cannot undo while a turn is running; /stop first.", ok=False)
+        return CommandResult(reply="cannot retry while a turn is running; /stop first.", ok=False)
     conv = db.get_conversation(active_conversation_id)
     if conv is None:
-        return CommandResult(reply="nothing to undo.", ok=False)
+        return CommandResult(reply="nothing to retry.", ok=False)
 
     rows = db.conversation_events_with_seq(active_conversation_id)
     last_user_idx: int | None = None
@@ -77,7 +75,7 @@ def _undo_last_turn(active_conversation_id: str | None) -> _UndoneTurn | Command
             last_user_idx = idx
             break
     if last_user_idx is None:
-        return CommandResult(reply="nothing to undo.", ok=False)
+        return CommandResult(reply="nothing to retry.", ok=False)
 
     kept = rows[:last_user_idx]
     tail = rows[last_user_idx:]
@@ -86,51 +84,29 @@ def _undo_last_turn(active_conversation_id: str | None) -> _UndoneTurn | Command
     if kept:
         target_msg_id: str | None = None
         for _, ev in reversed(kept):
-            # Only top-level AssistantMessage/UserMessage events recorded after brain versioning carry msg_id.
+            # Only top-level AssistantMessage/UserMessage events carry msg_id.
             if "msg_id" in ev and ev["msg_id"] is not None:
                 target_msg_id = ev["msg_id"]
                 break
         if target_msg_id is None:
-            return CommandResult(
-                reply="cannot undo: earlier turn has no message id (pre-upgrade conversation).",
-                ok=False,
-            )
+            return CommandResult(reply="cannot retry: earlier turn has no message id.", ok=False)
         new_session_id = conv["session_id"]
         new_resume_at: str | None = target_msg_id
     else:
-        # Undoing turn 1 leaves no kept exchange: rotate session_id so the next turn starts a fresh CLI session.
+        # Removing turn 1 leaves no kept exchange: rotate session_id so the next turn starts a fresh CLI session.
         new_session_id = str(uuid.uuid4())
         new_resume_at = None
 
-    external_tools: list[str] = []
-    brain_root = BRAIN_DIR.resolve()
+    side_effects: list[str] = []
     for _, ev in tail:
-        if ev["type"] != "tool_use":
-            continue
-        name = ev["name"]
-        if name in READ_ONLY_TOOLS:
-            continue
-        if name in ("Write", "Edit"):
-            # ToolUseBlock.input comes straight from the model and can omit or mistype file_path before the CLI rejects it.
-            file_path = ev["input"].get("file_path")
-            if isinstance(file_path, str) and (WORKSPACE_DIR / file_path).resolve().is_relative_to(brain_root):
-                continue
-        if name not in external_tools:
-            external_tools.append(name)
-
-    commits = [ev["commit"] for _, ev in tail if ev["type"] == "brain"]
-    reverted: brain.BrainCommit | None = None
-    if commits:
-        try:
-            reverted = brain.revert_commits(BRAIN_DIR, commits)
-        except brain.BrainRevertError as e:
-            return CommandResult(reply=f"cannot undo: brain revert failed: {e}", ok=False)
+        if ev["type"] == "tool_use" and ev["name"] not in READ_ONLY_TOOLS and ev["name"] not in side_effects:
+            side_effects.append(ev["name"])
 
     db.delete_events_from(active_conversation_id, from_seq)
     db.set_conversation_session(active_conversation_id, new_session_id, resume_at=new_resume_at)
 
-    note = f"note: actions outside brain/ were not undone ({', '.join(external_tools)})" if external_tools else ""
-    return _UndoneTurn(user_event=undone_user, reverted=reverted, note=note)
+    note = f"note: what the removed turn did was not undone ({', '.join(side_effects)})" if side_effects else ""
+    return _RewoundTurn(user_event=undone_user, note=note)
 
 
 def parse_command(text: str) -> tuple[str, str] | None:
@@ -180,19 +156,8 @@ async def execute_command(
             return CommandResult(reply="nothing running.")
         return CommandResult(reply="stopped.")
 
-    if cmd == "undo":
-        undone = _undo_last_turn(active_conversation_id)
-        if isinstance(undone, CommandResult):
-            return undone
-        reply = "undone." if not undone.note else f"undone.\n{undone.note}"
-        return CommandResult(
-            reply=reply,
-            brain=None if undone.reverted is None else undone.reverted.to_event(),
-            undone=True,
-        )
-
     if cmd == "retry":
-        undone = _undo_last_turn(active_conversation_id)
+        undone = _rewind_last_turn(active_conversation_id)
         if isinstance(undone, CommandResult):
             return undone
         ev = undone.user_event
@@ -216,8 +181,6 @@ async def execute_command(
         }
         return CommandResult(
             reply=undone.note,
-            brain=None if undone.reverted is None else undone.reverted.to_event(),
-            undone=True,
             retry=RetryTurn(
                 conversation_id=active_conversation_id,
                 prompt=prompt,

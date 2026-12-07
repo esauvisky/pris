@@ -59,7 +59,7 @@ class TurnOutput:
     files: list[Path]  # out/ files absent from out_before or with a changed mtime, oldest first
     error: str | None  # failure message; None = the turn did not fail
     interrupted: bool  # the last result seen was ended by a stop or by shutdown
-    brain: list[dict]  # {"type": "brain", "commit", "files", "diff"} events from this turn
+    brain: list[dict]  # {"type": "brain", "files", "diff"} events from this turn
     notices: list[str]  # text of every {"type": "notice", "text": ...} event from this turn
 
 
@@ -302,19 +302,35 @@ def _turn_may_change(turn: Turn, rel_path: str) -> bool:
     return turn.channel != "reflect" or brain.is_reflect_allowed(rel_path)
 
 
-def _gate_brain(conversation_id: str, run: Run) -> None:
-    """Reverts the brain changes no running turn may make. All turns share one working tree, so a path is kept
-    when any turn still running may change it; that turn's own end checks again."""
+def _settle_brain(conversation_id: str, run: Run, before: str, head_before: str) -> str:
+    """Ends a stretch of a turn: puts back the brain changes no running turn may make, stores what the stretch
+    changed as a brain event, and reports a commit made behind the harness's back. Nothing is committed: the
+    changes wait in the admin inbox. Returns the snapshot the next stretch starts from. All turns share one
+    working tree, so a path is kept when any turn still running may change it; that turn's own end checks again."""
     def is_allowed(rel: str) -> bool:
         return any(_turn_may_change(r.turn, rel) for r in RUNS.values() if r is run or not r.turn.finished)
 
-    reverted = brain.revert_disallowed(BRAIN_DIR, is_allowed)
-    if reverted and not run.turn.finished:
-        db.append_event(conversation_id, {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"})
+    with brain.lock:
+        changed = brain.changes_between(BRAIN_DIR, before, brain.snapshot(BRAIN_DIR))
+        reverted = () if changed is None else tuple(rel for rel in changed.files if not is_allowed(rel))
+        brain.restore(BRAIN_DIR, before, reverted)
+        after = brain.snapshot(BRAIN_DIR)
+        kept = brain.changes_between(BRAIN_DIR, before, after)
+        head_now = brain.head(BRAIN_DIR)
     skills.sync_workspace_skills()
+    if not run.turn.finished:
+        if reverted:
+            db.append_event(conversation_id, {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"})
+        if kept is not None:
+            db.append_event(conversation_id, kept.to_event())
+        # The admin panel commits while turns run; any other new commit was made by a tool call.
+        if head_now != head_before and head_now != brain.own_head:
+            log.error("Brain HEAD moved during turn %s: %s -> %s", conversation_id, head_before, head_now)
+            db.append_event(conversation_id, {"type": "notice", "text": f"brain was committed outside the harness: {head_before[:7]} -> {head_now[:7]}"})
+    return after
 
 
-async def _drive(conversation_id: str, run: Run, title: str) -> None:
+async def _drive(conversation_id: str, run: Run) -> None:
     active_ask_user: set[str] = set()
     question_watcher: asyncio.Task | None = None
 
@@ -328,11 +344,9 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                     run.notify()
             await asyncio.sleep(_QUESTION_WATCH_INTERVAL)
 
+    before = brain.snapshot(BRAIN_DIR)
+    head_before = brain.head(BRAIN_DIR)
     try:
-        # Commit external edits only when no other turn is still running, so another turn's dirty files stay uncommitted.
-        with brain.lock:
-            if not any(r is not run and not r.turn.finished for r in RUNS.values()):
-                brain.commit_external(BRAIN_DIR)
         async with contextlib.aclosing(run.turn.events()) as events:
             async for event in events:
                 if event["type"] == "delta":
@@ -365,21 +379,11 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
                     # None on a synthetic interrupted result (stopped before the CLI answered): nothing was spent.
                     if usage is not None:
                         _insert_usage_delta(conversation_id, run, usage, event["total_cost_usd"])
-                    with brain.lock:
-                        _gate_brain(conversation_id, run)
-                        committed = brain.commit_turn(
-                            BRAIN_DIR,
-                            run.turn.channel,
-                            run.turn.actor.name,
-                            title,
-                            is_allowed=lambda rel: _turn_may_change(run.turn, rel),
-                        )
-                    if committed is not None:
-                        db.append_event(conversation_id, committed.to_event())
+                    before = _settle_brain(conversation_id, run, before, head_before)
+                    head_before = brain.head(BRAIN_DIR)
                 run.notify()
     except asyncio.CancelledError:
-        with brain.lock:
-            _gate_brain(conversation_id, run)
+        _settle_brain(conversation_id, run, before, head_before)
         if not run.turn.finished and run.stop_requested:
             db.append_event(
                 conversation_id,
@@ -403,8 +407,7 @@ async def _drive(conversation_id: str, run: Run, title: str) -> None:
             _store_failure(conversation_id, run, "interrupted by shutdown")
         raise
     except Exception as e:
-        with brain.lock:
-            _gate_brain(conversation_id, run)
+        _settle_brain(conversation_id, run, before, head_before)
         # A teardown error after the last result must not write into a finished or already-undone conversation.
         if not run.turn.finished:
             _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")
@@ -514,7 +517,7 @@ async def start_or_steer(
     )
     run = RUNS[conversation_id] = Run(turn)
     db.mark_turn_running(conversation_id)
-    run.task = asyncio.create_task(_drive(conversation_id, run, conv["title"]))
+    run.task = asyncio.create_task(_drive(conversation_id, run))
     run.task.add_done_callback(_log_failure)
     return Started(conversation_id, after, False, out_before)
 

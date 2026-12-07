@@ -17,6 +17,7 @@ from pris.core import brain, db, restart, runtime, skills, status, users, webses
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
     AGENT_NAMES,
+    BRAIN_ARCHIVE_DIR,
     BRAIN_DIR,
     EFFORTS,
     Config,
@@ -84,6 +85,15 @@ class AgentsIn(BaseModel):
 
 
 class ContentIn(BaseModel):
+    content: str
+
+
+class InboxPathsIn(BaseModel):
+    paths: list[str]
+
+
+class InboxFileIn(BaseModel):
+    path: str
     content: str
 
 
@@ -775,7 +785,7 @@ def install_admin_routes(app: FastAPI) -> None:
         except KeyError as e:
             raise HTTPException(404, _key_detail(e)) from e
         try:
-            reverted = brain.revert_commits(BRAIN_DIR, [detail.commit], prefix="admin")
+            reverted = brain.revert_commits(BRAIN_DIR, [detail.commit])
         except BrainRevertError as e:
             raise HTTPException(409, str(e)) from e
         return {
@@ -784,6 +794,49 @@ def install_admin_routes(app: FastAPI) -> None:
             "files": [] if reverted is None else list(reverted.files),
             "diff": "" if reverted is None else reverted.diff,
         }
+
+    @app.get("/api/admin/inbox")
+    def admin_inbox(admin: User = Depends(require_admin)) -> dict:
+        return {"files": brain.pending(BRAIN_DIR)}
+
+    @app.get("/api/admin/inbox/file")
+    def admin_inbox_file(path: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return brain.pending_file(BRAIN_DIR, path)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+
+    @app.put("/api/admin/inbox/file")
+    def admin_inbox_approve_edited(body: InboxFileIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.approve_edited(BRAIN_DIR, body.path, body.content)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        skills.sync_workspace_skills()
+        return {"commit": committed.commit, "files": list(committed.files)}
+
+    @app.post("/api/admin/inbox/commit")
+    def admin_inbox_commit(body: InboxPathsIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.approve(BRAIN_DIR, body.paths)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"commit": committed.commit, "files": list(committed.files)}
+
+    @app.post("/api/admin/inbox/discard")
+    def admin_inbox_discard(body: InboxPathsIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            patch_path = brain.discard(BRAIN_DIR, body.paths, BRAIN_ARCHIVE_DIR)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        skills.sync_workspace_skills()
+        return {"discarded": body.paths, "archive": str(patch_path)}
 
     @app.get("/api/admin/skills")
     def admin_skills(admin: User = Depends(require_admin)) -> dict:

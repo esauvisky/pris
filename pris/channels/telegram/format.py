@@ -118,21 +118,20 @@ async def send_answer(bot: Bot, chat_id: int, topic_id: int | None, text: str) -
 
 
 async def send_brain_notice(bot: Bot, chat_id: int, topic_id: int | None, event: dict) -> None:
-    """Sends a brain commit notice: file list + diff as a code block in a collapsed quote,
+    """Sends what a turn changed in the brain: file list + diff as a code block in a collapsed quote,
     or as a .diff document when len(diff) > 3500 or the rendered HTML exceeds MAX_TG_LEN."""
-    short = event["commit"][:7]
     files = ", ".join(event["files"])
     diff = event["diff"]
     inline = (
-        f"<b>brain</b> <code>{short}</code>: {html.escape(files, quote=False)}\n"
+        f"<b>brain</b> (uncommitted): {html.escape(files, quote=False)}\n"
         f'<blockquote expandable><pre><code class="language-diff">{html.escape(diff, quote=False)}</code></pre></blockquote>'
     )
     if len(diff) > MAX_INLINE_DIFF_CHARS or rendered_tg_len(inline) > MAX_TG_LEN:
         await send_api(bot, SendDocument(
             chat_id=chat_id,
             message_thread_id=topic_id,
-            document=BufferedInputFile(diff.encode("utf-8"), filename=f"brain-{short}.diff"),
-            caption=clip(f"brain {short}: {files}", 1024),
+            document=BufferedInputFile(diff.encode("utf-8"), filename="brain.diff"),
+            caption=clip(f"brain (uncommitted): {files}", 1024),
         ))
         return
     await send_api(bot, SendMessage(
@@ -145,7 +144,7 @@ async def send_brain_notice(bot: Bot, chat_id: int, topic_id: int | None, event:
 
 
 async def send_admin_notices(bot: Bot, brain_events: list[dict], notices: list[str]) -> None:
-    """Sends what a turn without a chat of its own has to report (brain commits, then plain notices) to the
+    """Sends what a turn without a chat of its own has to report (brain changes, then plain notices) to the
     DM of every admin with a Telegram id. RuntimeError when there is no such admin."""
     for chat_id in users.admin_telegram_ids():
         for event in brain_events:

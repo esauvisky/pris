@@ -49,7 +49,6 @@ class ReflectionResult:
     day: str
     skipped: bool
     conversation_id: str | None
-    commit: str | None
     reverted: tuple[str, ...]
     error: str | None
 
@@ -300,7 +299,7 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
                     by = "" if ev["decided_by"] is None else f" by {ev['decided_by']}"
                     lines.append(f"- Purchase approval {ev['status']}{by}")
                 elif etype == "brain":
-                    lines.append(f"- Brain commit `{ev['commit'][:7]}`: {', '.join(ev['files'])}")
+                    lines.append(f"- Brain changed: {', '.join(ev['files'])}")
                 elif etype == "error":
                     lines.append(f"- Error: {ev['message']}")
                 elif etype == "notice":
@@ -344,7 +343,6 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
                 day=label,
                 skipped=True,
                 conversation_id=None,
-                commit=None,
                 reverted=(),
                 error=None,
             )
@@ -406,7 +404,6 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             day=label,
             skipped=False,
             conversation_id=conversation_id,
-            commit=out.brain[-1]["commit"] if out.brain else None,
             reverted=reverted,
             error=out.error,
         )

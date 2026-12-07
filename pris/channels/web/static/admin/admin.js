@@ -2183,22 +2183,10 @@ function buildTranscript(convId, events) {
           break;
         }
         case "brain": {
-          const shortSha = ev.commit.slice(0, 7);
           const d = el(
             "details",
             { className: "brain-diff", open: true },
-            el(
-              "summary",
-              null,
-              el("span", { textContent: `Brain · ${shortSha} · ${ev.files.join(", ")}` }),
-              el("a", {
-                href: `#brain/${encodeURIComponent(ev.commit)}`,
-                className: "btn btn-ghost btn-sm",
-                style: "margin-left:auto",
-                textContent: "Inspect",
-                onClick: (e) => e.stopPropagation(),
-              }),
-            ),
+            el("summary", null, el("span", { textContent: `Brain · ${ev.files.join(", ")}` })),
             renderDiffPre(ev.diff),
           );
           turnBody.append(d);
@@ -3065,6 +3053,167 @@ async function renderBrain(seq, initialSha) {
     drawCommitList(commits.length === limit);
     await loadCommit(selectedSha);
   }
+}
+
+// ============================================================
+// Section 7b: #inbox
+// ============================================================
+
+// How many uncommitted brain changes wait for a decision, shown on the nav link.
+async function syncInboxCount() {
+  const n = (await api("/api/admin/inbox")).files.length;
+  nav.querySelector('a[data-route="inbox"]').textContent = n > 0 ? `Inbox (${n})` : "Inbox";
+}
+
+// The uncommitted changes of the brain: what turns and reflection changed since the last commit. Each one is
+// already in effect; committing keeps it, discarding puts the committed version back.
+async function renderInbox(seq) {
+  const STATUS_VARIANT = { new: "ok", modified: "accent", deleted: "err" };
+  let files = [];
+  let selectedPath = null;
+  const checked = new Set();
+  let closeDetail = () => {};
+
+  const listScroll = el("div", { className: "list-scroll" });
+  const detailHost = el("div");
+  const allCheck = el("input", { type: "checkbox", "aria-label": "Select all" });
+  const commitSel = el("button", { type: "button", className: "btn btn-primary btn-sm", textContent: "Commit selected" });
+  const discardSel = el("button", { type: "button", className: "btn btn-danger btn-sm", textContent: "Discard selected" });
+
+  function syncControls() {
+    allCheck.checked = files.length > 0 && checked.size === files.length;
+    allCheck.indeterminate = checked.size > 0 && checked.size < files.length;
+    commitSel.disabled = checked.size === 0;
+    discardSel.disabled = checked.size === 0;
+  }
+
+  function drawList() {
+    listScroll.replaceChildren();
+    if (files.length === 0) listScroll.append(el("div", { className: "empty-state", textContent: "Nothing uncommitted." }));
+    for (const f of files) {
+      const box = el("input", { type: "checkbox", checked: checked.has(f.path), "aria-label": `Select ${f.path}` });
+      box.addEventListener("change", () => {
+        if (box.checked) checked.add(f.path); else checked.delete(f.path);
+        syncControls();
+      });
+      listScroll.append(
+        el(
+          "div",
+          { className: "inbox-row" },
+          box,
+          el(
+            "button",
+            { type: "button", className: "list-btn", "aria-current": f.path === selectedPath ? "true" : "false", onClick: () => openFile(f.path) },
+            el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: f.path }), badge(f.status, STATUS_VARIANT[f.status])),
+          ),
+        ),
+      );
+    }
+    syncControls();
+  }
+
+  async function reload() {
+    files = (await api("/api/admin/inbox")).files;
+    if (seq !== renderSeq) return;
+    const paths = new Set(files.map((f) => f.path));
+    for (const p of [...checked]) if (!paths.has(p)) checked.delete(p);
+    await syncInboxCount();
+    if (!paths.has(selectedPath)) selectedPath = files.length > 0 ? files[0].path : null;
+    if (selectedPath !== null) {
+      await openFile(selectedPath);
+    } else {
+      closeDetail();
+      closeDetail = () => {};
+      detailHost.replaceChildren();
+      drawList();
+    }
+  }
+
+  const commit = (btn, paths) => runAction(btn, async () => {
+    const res = await api("/api/admin/inbox/commit", { method: "POST", body: { paths } });
+    showOk(`Committed ${res.files.length} file${res.files.length === 1 ? "" : "s"} (${res.commit.slice(0, 7)}).`);
+    await reload();
+  });
+  const discard = (btn, paths) => {
+    const what = paths.length === 1 ? `the change to "${paths[0]}"` : `${paths.length} changes`;
+    if (!confirm(`Discard ${what}? The committed version comes back; the discarded change is kept as a patch in data/brain-archive/.`)) return;
+    runAction(btn, async () => {
+      const res = await api("/api/admin/inbox/discard", { method: "POST", body: { paths } });
+      showOk(`Discarded ${res.discarded.length} change${res.discarded.length === 1 ? "" : "s"}. Patch: ${res.archive}`);
+      await reload();
+    });
+  };
+  commitSel.onclick = () => commit(commitSel, [...checked]);
+  discardSel.onclick = () => discard(discardSel, [...checked]);
+  allCheck.addEventListener("change", () => {
+    checked.clear();
+    if (allCheck.checked) for (const f of files) checked.add(f.path);
+    drawList();
+  });
+
+  async function openFile(path) {
+    selectedPath = path;
+    drawList();
+    const f = await api(`/api/admin/inbox/file?path=${encodeURIComponent(path)}`);
+    if (seq !== renderSeq || selectedPath !== path) return;
+    closeDetail();
+    closeDetail = () => {};
+
+    const discardBtn = el("button", { type: "button", className: "btn btn-danger", textContent: "Discard", onClick: () => discard(discardBtn, [path]) });
+    const commitBtn = el("button", { type: "button", className: "btn btn-primary", textContent: "Commit" });
+    let body;
+    if (f.binary) {
+      body = el("div", { className: "empty-state", textContent: "Binary file: no diff to show." });
+      commitBtn.onclick = () => commit(commitBtn, [path]);
+    } else if (f.status === "deleted") {
+      body = renderDiffPre(f.before.replace(/\n$/, "").split("\n").map((line) => `-${line}`).join("\n"));
+      commitBtn.onclick = () => commit(commitBtn, [path]);
+    } else {
+      // The right pane is editable: Commit keeps what it shows, so a change can be trimmed before it is kept.
+      const diff = createDiffView(f.status === "new" ? "" : f.before, f.after, f.status === "new" ? "Nothing committed" : "Committed", "Uncommitted");
+      body = diff.root;
+      closeDetail = diff.destroy;
+      commitBtn.onclick = () => {
+        const text = diff.getText();
+        if (text === f.after) { commit(commitBtn, [path]); return; }
+        runAction(commitBtn, async () => {
+          const res = await api("/api/admin/inbox/file", { method: "PUT", body: { path, content: text } });
+          showOk(`Committed ${path} as edited (${res.commit.slice(0, 7)}).`);
+          await reload();
+        });
+      };
+      queueMicrotask(diff.layout);
+    }
+    detailHost.replaceChildren(
+      el(
+        "section",
+        { className: "card" },
+        el(
+          "div",
+          { className: "card-head" },
+          el("div", { className: "badge-row" }, el("h2", { className: "mono", textContent: path }), badge(f.status, STATUS_VARIANT[f.status])),
+          el("div", { className: "head-actions" }, discardBtn, commitBtn),
+        ),
+        el("div", { className: "card-body" }, body),
+      ),
+    );
+  }
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Inbox" })),
+    el(
+      "div",
+      { className: "split split-wide" },
+      el(
+        "section",
+        { className: "card list-panel" },
+        el("div", { className: "list-controls inbox-actions" }, el("label", { className: "check-field" }, allCheck, el("span", { textContent: "All" })), commitSel, discardSel),
+        listScroll,
+      ),
+      detailHost,
+    ),
+  );
+  await reload();
 }
 
 // ============================================================
@@ -4560,6 +4709,7 @@ async function navigate() {
       case "memory": await renderMemory(seq); break;
       case "history": await renderHistory(seq, param); break;
       case "cron": await renderCron(seq); break;
+      case "inbox": await renderInbox(seq); break;
       case "brain": await renderBrain(seq, param); break;
       case "skills": await renderSkills(seq); break;
       case "config": await renderConfig(seq); break;
@@ -4578,6 +4728,7 @@ async function syncMe() {
   adminUserEl.textContent = `Signed in as ${me.name}`;
   const browserInfo = await api("/api/admin/browser");
   nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
+  await syncInboxCount();
 }
 
 async function boot() {

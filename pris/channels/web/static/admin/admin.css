@@ -628,6 +628,11 @@
 }
 .wb-usage, .wb-note { font-size: .8rem; }
 .skill-origin { margin-top: 3px; }
+
+/* ---------- inbox ---------- */
+.inbox-row { display: flex; align-items: center; gap: 6px; padding-left: 8px; }
+.inbox-row .list-btn { flex: 1; min-width: 0; }
+.inbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .wb-body {
   flex: 1;
   min-height: 0;

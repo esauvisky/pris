@@ -54,6 +54,19 @@ TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "Agent", "WebSearch", 
 log = logging.getLogger("pris.agent")
 
 
+_GIT_WRITE_RE = re.compile(
+    r"\bgit\b[^|;&\n]*?\s(commit|add|rm|mv|reset|checkout|restore|switch|clean|stash|revert|rebase|merge|"
+    r"cherry-pick|am|apply|branch|tag|push|pull|fetch|gc|update-ref|update-index|read-tree|filter-branch|init)\b"
+)
+# How a command can name the brain directory. The CLI starts in WORKSPACE_DIR, next to it.
+_BRAIN_REFS = (str(BRAIN_DIR), "../brain", "PRIS_ROOT/brain", "PRIS_ROOT}/brain")
+
+
+def brain_git_write(command: str) -> bool:
+    """Whether a shell command looks like a git command that changes the brain repository."""
+    return _GIT_WRITE_RE.search(command) is not None and any(ref in command for ref in _BRAIN_REFS)
+
+
 def cli_session_exists(session_id: str) -> bool:
     """Whether the CLI has a transcript for this id, which is what its --resume needs. The directory name is
     the CLI's own encoding of the working directory."""
@@ -92,6 +105,17 @@ def _options(
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": "superseded by a newer voice request",
+        }}
+
+    async def guard_brain_git(hook_input, tool_use_id, context):
+        # Only the admin panel commits, reverts or discards in the brain. This stops the accidental command; a
+        # commit made some other way is reported at the end of the turn (runtime._settle_brain).
+        if not brain_git_write(hook_input["tool_input"]["command"]):
+            return {}
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "git commands that change the brain repository are not allowed: brain changes stay uncommitted for an admin to review",
         }}
 
     # agent_id is sent only for a call made inside a subagent, duration_ms only when the CLI timed the call.
@@ -268,11 +292,12 @@ def _options(
         opt_session_id = session_id
 
     hooks = {
+        "PreToolUse": [HookMatcher(matcher="Bash", hooks=[guard_brain_git])],
         "PostToolUse": [HookMatcher(hooks=[post_tool_use])],
         "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_failure])],
     }
     if channel == "voice":
-        hooks["PreToolUse"] = [HookMatcher(hooks=[pre_tool_use], timeout=cfg.voice.confirm_seconds + 30)]
+        hooks["PreToolUse"].append(HookMatcher(hooks=[pre_tool_use], timeout=cfg.voice.confirm_seconds + 30))
     return ClaudeAgentOptions(
         model=profile.model,
         effort=profile.effort,

@@ -1,13 +1,18 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
+import time
+import uuid
 
 lock = threading.RLock()
+# The newest commit the harness itself made in this process. None: it has made none yet.
+own_head: str | None = None
 
 PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
 REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md", "USER.md"})
@@ -36,13 +41,15 @@ class BrainCommit:
     files: tuple[str, ...]  # changed paths relative to brain_dir
     diff: str  # unified diff (`git show --format= --patch <sha>`)
 
+
+@dataclass(frozen=True)
+class BrainChange:
+    """What a turn changed in the working tree. Nothing of it is committed: it waits in the admin inbox."""
+    files: tuple[str, ...]  # changed paths relative to brain_dir
+    diff: str  # unified diff between the snapshot before the turn and the one after it
+
     def to_event(self) -> dict:
-        return {
-            "type": "brain",
-            "commit": self.commit,
-            "files": list(self.files),
-            "diff": self.diff,
-        }
+        return {"type": "brain", "files": list(self.files), "diff": self.diff}
 
 
 @dataclass(frozen=True)
@@ -74,7 +81,8 @@ class FileChange:
     removed: int          # lines this commit removed from the file
 
 
-def _run_git(brain_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_git(brain_dir: Path, *args: str, index: Path | None = None) -> subprocess.CompletedProcess[str]:
+    # index: a scratch index file, so a snapshot or a restore never touches the repository's own index.
     return subprocess.run(
         [
             "git",
@@ -92,6 +100,7 @@ def _run_git(brain_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=None if index is None else os.environ | {"GIT_INDEX_FILE": str(index)},
     )
 
 
@@ -100,8 +109,8 @@ def _git_output(res: subprocess.CompletedProcess[str]) -> str:
     return "\n".join(parts)
 
 
-def git(brain_dir: Path, *args: str) -> str:
-    res = _run_git(brain_dir, *args)
+def git(brain_dir: Path, *args: str, index: Path | None = None) -> str:
+    res = _run_git(brain_dir, *args, index=index)
     if res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed ({res.returncode}): {_git_output(res)}")
     return res.stdout
@@ -118,6 +127,13 @@ def has_staged(brain_dir: Path) -> bool:
     if res.returncode == 1:
         return True
     raise RuntimeError(f"git diff --cached --quiet failed ({res.returncode}): {_git_output(res)}")
+
+
+def _own_commit(brain_dir: Path) -> BrainCommit:
+    """The commit the harness just made, remembered so a turn can tell it from a commit made behind its back."""
+    global own_head
+    own_head = _head_sha(brain_dir)
+    return _read_commit(brain_dir, own_head)
 
 
 def _read_commit(brain_dir: Path, sha: str) -> BrainCommit:
@@ -164,42 +180,46 @@ def init_repo(brain_dir: Path) -> str:
         return _head_sha(brain_dir)
 
 
-def commit_external(brain_dir: Path) -> str | None:
-    """Runs `git add -A`. If `git diff --cached --quiet` exits 0, returns None.
-    If it exits 1, commits with message 'external changes' and returns HEAD SHA."""
-    with lock:
-        git(brain_dir, "add", "-A")
-        if not has_staged(brain_dir):
-            return None
-        git(brain_dir, "commit", "-m", "external changes")
-        return _head_sha(brain_dir)
+def snapshot(brain_dir: Path) -> str:
+    """The tree SHA of the working tree as it is now: tracked, changed and new files, ignored ones left out."""
+    with lock, tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp) / "index"
+        # Starting from the repository's index lets git skip the files whose stat data did not change.
+        shutil.copyfile(brain_dir / ".git" / "index", index)
+        git(brain_dir, "add", "-A", index=index)
+        return git(brain_dir, "write-tree", index=index).strip()
 
 
-def commit_turn(
-    brain_dir: Path,
-    channel: str,
-    user: str,
-    title: str,
-    *,
-    is_allowed: Callable[[str], bool] | None = None,
-) -> BrainCommit | None:
-    """Stages dirty paths (all, or only those where is_allowed(rel_path) is True). If nothing is staged,
-    returns None. Otherwise commits with subject '<channel> <user>: <one-line title>' (whitespace collapsed;
-    '<channel> <user>' if title is blank) and returns BrainCommit."""
+def changes_between(brain_dir: Path, before: str, after: str) -> BrainChange | None:
+    """What differs between two snapshot trees. None when nothing does."""
+    files = tuple(p for p in git(brain_dir, "diff", "--name-only", "-z", before, after).split("\x00") if p)
+    if not files:
+        return None
+    return BrainChange(files=files, diff=git(brain_dir, "diff", before, after))
+
+
+def head(brain_dir: Path) -> str:
+    return _head_sha(brain_dir)
+
+
+def pending(brain_dir: Path) -> list[dict]:
+    """The uncommitted changes, by path: {"path", "status": "new" | "modified" | "deleted"}."""
     with lock:
-        if is_allowed is None:
-            git(brain_dir, "add", "-A")
-        else:
-            paths = [rel for _, rel in _dirty_paths(brain_dir) if is_allowed(rel)]
-            if not paths:
-                return None
-            git(brain_dir, "add", "-A", "--", *paths)
-        if not has_staged(brain_dir):
-            return None
-        clean_title = " ".join(title.split())
-        message = f"{channel} {user}: {clean_title}" if clean_title else f"{channel} {user}"
-        git(brain_dir, "commit", "-m", message)
-        return _read_commit(brain_dir, _head_sha(brain_dir))
+        entries = _dirty_paths(brain_dir)
+    out = []
+    for xy, rel_path in entries:
+        status = "new" if xy == "??" else ("deleted" if "D" in xy else "modified")
+        out.append({"path": rel_path, "status": status})
+    return sorted(out, key=lambda item: item["path"])
+
+
+def pending_patch(brain_dir: Path, paths: Sequence[str]) -> str:
+    """A binary-safe patch (for `git apply`) of the uncommitted changes to paths, new files included."""
+    with lock, tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp) / "index"
+        shutil.copyfile(brain_dir / ".git" / "index", index)
+        git(brain_dir, "add", "-A", "--", *paths, index=index)
+        return git(brain_dir, "diff", "--cached", "--binary", "HEAD", "--", *paths, index=index)
 
 
 def commit_admin(brain_dir: Path, message: str, *, paths: Sequence[str] | None = None) -> BrainCommit | None:
@@ -229,40 +249,97 @@ def commit_admin(brain_dir: Path, message: str, *, paths: Sequence[str] | None =
         if not has_staged(brain_dir):
             return None
         git(brain_dir, "commit", "-m", f"admin: {message}")
-        return _read_commit(brain_dir, _head_sha(brain_dir))
+        return _own_commit(brain_dir)
 
 
-def revert_commits(brain_dir: Path, commits: Sequence[str], *, prefix: str = "undo") -> BrainCommit | None:
-    """If commits is empty, returns None. Otherwise calls commit_external(brain_dir) first,
-    then runs `git revert --no-commit` on `reversed(commits)` (newest first).
-    On failure: if (brain_dir / '.git' / 'REVERT_HEAD').exists(), runs `git revert --abort`;
-    raises BrainRevertError with stderr/stdout.
-    If `git diff --cached --quiet` exits 0 (no net diff): runs `git revert --quit` when
-    REVERT_HEAD exists and returns None.
-    Otherwise commits with message '<prefix>: revert <short1>, <short2>, ...' (7-char SHAs in
-    the order given) and returns BrainCommit."""
+def _require_pending(brain_dir: Path, paths: Sequence[str]) -> None:
+    if not paths:
+        raise ValueError("no paths given")
+    known = {item["path"] for item in pending(brain_dir)}
+    missing = sorted(set(paths) - known)
+    if missing:
+        raise KeyError(f"not an uncommitted change: {', '.join(missing)}")
+
+
+def pending_file(brain_dir: Path, rel_path: str) -> dict:
+    """One uncommitted change: {"path", "status", "binary", "before", "after"}. before is the committed text
+    (None for a new file), after the working tree's (None for a deleted file); both None for a binary file.
+    KeyError when rel_path is not an uncommitted change."""
+    with lock:
+        _require_pending(brain_dir, [rel_path])
+        status = next(item["status"] for item in pending(brain_dir) if item["path"] == rel_path)
+        raw = None if status == "deleted" else (brain_dir / rel_path).read_bytes()
+        before = None if status == "new" else git(brain_dir, "show", f"HEAD:{rel_path}")
+    # NUL bytes or invalid UTF-8: not a text file, so there is no diff to show.
+    binary = raw is not None and (b"\x00" in raw or _decodes(raw) is None)
+    if binary:
+        return {"path": rel_path, "status": status, "binary": True, "before": None, "after": None}
+    after = None if raw is None else raw.decode("utf-8")
+    return {"path": rel_path, "status": status, "binary": False, "before": before, "after": after}
+
+
+def _decodes(raw: bytes) -> str | None:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def approve(brain_dir: Path, paths: Sequence[str]) -> BrainCommit:
+    """Commits the uncommitted changes to paths as 'admin: approve ...'. ValueError on no paths, KeyError when a
+    path is not an uncommitted change."""
+    with lock:
+        _require_pending(brain_dir, paths)
+        what = paths[0] if len(paths) == 1 else f"{len(paths)} changes"
+        return commit_admin(brain_dir, f"approve {what}", paths=paths)
+
+
+def approve_edited(brain_dir: Path, rel_path: str, content: str) -> BrainCommit:
+    """Replaces an uncommitted change's file with content and commits it as 'admin: approve <path> (edited)'.
+    KeyError when rel_path is not an uncommitted change."""
+    with lock:
+        _require_pending(brain_dir, [rel_path])
+        (brain_dir / rel_path).write_text(content.replace("\r\n", "\n"), encoding="utf-8")
+        committed = commit_admin(brain_dir, f"approve {rel_path} (edited)", paths=(rel_path,))
+        if committed is None:
+            raise ValueError("the edited file equals the committed one: discard the change instead")
+        return committed
+
+
+def discard(brain_dir: Path, paths: Sequence[str], archive_dir: Path) -> Path:
+    """Puts paths back to the last commit. The discarded changes are first saved in archive_dir as one patch
+    that `git apply` restores. Returns the patch file. ValueError on no paths, KeyError when a path is not an
+    uncommitted change."""
+    with lock:
+        _require_pending(brain_dir, paths)
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        patch_path = archive_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.patch"
+        patch_path.write_text(pending_patch(brain_dir, paths), encoding="utf-8")
+        restore(brain_dir, "HEAD", paths)
+        return patch_path
+
+
+def revert_commits(brain_dir: Path, commits: Sequence[str]) -> BrainCommit | None:
+    """Reverts commits (newest first) in one commit 'admin: revert <short1>, <short2>, ...'. Uncommitted changes
+    to other files stay as they are. None when commits is empty or the revert has no net diff. BrainRevertError
+    when git refuses: a conflict with later commits, or an uncommitted change to a file the revert touches."""
     if not commits:
         return None
     with lock:
-        commit_external(brain_dir)
+        git(brain_dir, "reset", "--mixed", "HEAD")
         res = _run_git(brain_dir, "revert", "--no-commit", *reversed(commits))
-        revert_head = brain_dir / ".git" / "REVERT_HEAD"
-        sequencer = brain_dir / ".git" / "sequencer"
         if res.returncode != 0:
-            if revert_head.exists() or sequencer.exists():
+            # Nothing to abort when git refused before it started (a dirty file in the way).
+            if (brain_dir / ".git" / "REVERT_HEAD").exists() or (brain_dir / ".git" / "sequencer").exists():
                 git(brain_dir, "revert", "--abort")
-            # Older git omits REVERT_HEAD on `revert --no-commit` conflicts; reset and clean guarantee brain_dir is clean.
-            git(brain_dir, "reset", "--hard", "HEAD")
-            git(brain_dir, "clean", "-fd")
-            detail = _git_output(res)
-            raise BrainRevertError(detail if detail else f"git revert failed ({res.returncode})")
+            raise BrainRevertError(_git_output(res))
         if not has_staged(brain_dir):
-            if revert_head.exists() or sequencer.exists():
-                git(brain_dir, "revert", "--quit")
+            # The reverts cancel each other out: git still waits for a commit.
+            git(brain_dir, "revert", "--quit")
             return None
         shorts = ", ".join(sha[:7] for sha in commits)
-        git(brain_dir, "commit", "-m", f"{prefix}: revert {shorts}")
-        return _read_commit(brain_dir, _head_sha(brain_dir))
+        git(brain_dir, "commit", "-m", f"admin: revert {shorts}")
+        return _own_commit(brain_dir)
 
 
 def log_commits(brain_dir: Path, limit: int = 50, offset: int = 0) -> list[BrainLogEntry]:
@@ -771,54 +848,35 @@ def is_reflect_allowed(rel_path: str) -> bool:
     return True
 
 
-def revert_disallowed(brain_dir: Path, is_allowed: Callable[[str], bool]) -> tuple[str, ...]:
-    """Reverts every dirty or untracked path in brain_dir for which is_allowed(rel_path) is False."""
-    with lock:
-        entries = _dirty_paths(brain_dir)
-        if not entries:
-            return ()
-
-        untracked: list[str] = []
-        tracked: list[str] = []
-        for xy, rel_path in entries:
-            if is_allowed(rel_path):
-                continue
-            if xy == "??":
-                untracked.append(rel_path)
-            else:
-                tracked.append(rel_path)
-
+def restore(brain_dir: Path, tree: str, paths: Sequence[str]) -> None:
+    """Puts each of paths (files, brain-relative) back to what it is in tree (a snapshot tree or "HEAD"): its
+    content there, or gone when the tree has no such file. Nothing else in the working tree changes."""
+    if not paths:
+        return
+    with lock, tempfile.TemporaryDirectory() as tmp:
+        in_tree = {p for p in git(brain_dir, "ls-tree", "-r", "--name-only", "-z", tree, "--", *paths).split("\x00") if p}
         brain_resolved = brain_dir.resolve()
         protected = {brain_resolved, *(brain_resolved / d for d in _STANDARD_BRAIN_DIRS)}
-        reverted: set[str] = set()
 
-        # Remove untracked paths first so directories/files blocking tracked checkouts are cleared before git checkout.
-        for rel_path in untracked:
+        # Files the tree does not have go first, so nothing of them blocks a file that is written back below.
+        for rel_path in paths:
+            if rel_path in in_tree:
+                continue
             target = brain_resolved / rel_path
-            if target.is_symlink():
-                target.unlink()
-            elif target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                target.unlink()
+            target.unlink()
             parent = target.parent
-            while True:
-                if parent.is_symlink() or not parent.is_dir():
-                    break
-                parent_resolved = parent.resolve()
-                if parent_resolved in protected or not parent_resolved.is_relative_to(brain_resolved):
-                    break
-                if any(parent.iterdir()):
-                    break
+            while parent.resolve() not in protected and not any(parent.iterdir()):
                 parent.rmdir()
                 parent = parent.parent
-            reverted.add(rel_path)
 
-        for rel_path in tracked:
+        wanted = [p for p in paths if p in in_tree]
+        if not wanted:
+            return
+        for rel_path in wanted:
             target = brain_resolved / rel_path
-            if not target.is_symlink() and target.is_dir():
+            # A directory now sits where the tree has a file.
+            if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target)
-            git(brain_dir, "checkout", "HEAD", "--", rel_path)
-            reverted.add(rel_path)
-
-        return tuple(sorted(reverted))
+        index = Path(tmp) / "index"
+        git(brain_dir, "read-tree", tree, index=index)
+        git(brain_dir, "checkout-index", "-f", "--", *wanted, index=index)

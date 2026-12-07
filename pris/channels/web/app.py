@@ -260,8 +260,6 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                     yield {"type": "undone"}
                     if res.reply:
                         yield {"type": "notice", "text": res.reply}
-                    if res.brain is not None:
-                        yield res.brain
                     yield {"type": "conversation", "id": retry.conversation_id}
                     async for event in follow(retry.conversation_id, started.after, heartbeat=30):
                         yield event
@@ -271,11 +269,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
             async def cmd_events():
                 if res.reset_conversation:
                     yield {"type": "conversation", "id": None}
-                if res.undone:
-                    yield {"type": "undone"}
                 yield {"type": "text", "agent": None, "text": res.reply}
-                if res.brain is not None:
-                    yield res.brain
                 if res.choices:
                     yield {
                         "type": "choices",

@@ -387,15 +387,13 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         cmd, args = parse_command(msg.text)
         ck = _chat_key(msg)
         tid = _topic_id(msg)
-        if cmd in ("new", "undo", "retry"):
+        if cmd in ("new", "retry"):
             started: Started | None = None
             async with chat_locks.setdefault(ck, asyncio.Lock()):
                 res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
                 if res.retry is not None:
                     if res.reply:
                         await reply_plain(bot, msg, res.reply)
-                    if res.brain is not None:
-                        await send_brain_notice(bot, msg.chat.id, tid, res.brain)
                     st = db.get_chat_state(ck)
                     # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
                     model = None if st is None else st["model"]
@@ -418,8 +416,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         else:
             res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         await reply_plain(bot, msg, res.reply, reply_markup=_choices_markup(res.choices))
-        if res.brain is not None:
-            await send_brain_notice(bot, msg.chat.id, tid, res.brain)
 
     @dp.callback_query(F.data.startswith("ans:"))
     async def handle_question_callback(callback: CallbackQuery) -> None:
@@ -509,7 +505,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         cmd, args = parsed
         msg = callback.message
         ck = _chat_key(msg)
-        if cmd in ("new", "undo", "retry"):
+        if cmd in ("new", "retry"):
             async with chat_locks.setdefault(ck, asyncio.Lock()):
                 res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         else:
@@ -534,8 +530,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             for i, chunk in enumerate(chunks[1:], start=1):
                 chunk_markup = markup if i == len(chunks) - 1 else None
                 await send_api(bot, msg.answer(chunk, reply_markup=chunk_markup))
-        if res.brain is not None:
-            await send_brain_notice(bot, msg.chat.id, _topic_id(msg), res.brain)
         await callback.answer()
 
     @dp.message(F.text | F.caption | F.photo | F.voice | F.audio | F.document)
