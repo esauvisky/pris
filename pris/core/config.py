@@ -108,6 +108,7 @@ class VoiceConfig:
     merge_seconds: float
     confirm_seconds: float
     follow_up: VoiceAnnounceConfig | None
+    working: VoiceAnnounceConfig | None
 
 
 @dataclass(frozen=True)
@@ -265,6 +266,8 @@ class Config:
                 candidates.extend(_header_secrets(self.voice.announce.headers))
             if self.voice.follow_up is not None:
                 candidates.extend(_header_secrets(self.voice.follow_up.headers))
+            if self.voice.working is not None:
+                candidates.extend(_header_secrets(self.voice.working.headers))
         if self.webhook is not None:
             candidates.extend(hook.token for hook in self.webhook.hooks.values())
         if self.browser is not None and self.browser.vnc_password is not None:
@@ -398,6 +401,8 @@ def _parse_voice(raw_voice: dict) -> VoiceConfig:
     raw_ann = raw_voice["announce"] if "announce" in raw_voice else None
     # follow_up is optional by design: when omitted, a late answer that ends with a question is announced like any other.
     raw_follow_up = raw_voice["follow_up"] if "follow_up" in raw_voice else None
+    # working is optional by design: when omitted, nothing is told that a late answer is being worked on.
+    raw_working = raw_voice["working"] if "working" in raw_voice else None
     return VoiceConfig(
         host=raw_voice["host"],
         port=int(raw_voice["port"]),
@@ -410,6 +415,7 @@ def _parse_voice(raw_voice: dict) -> VoiceConfig:
         merge_seconds=_voice_seconds(raw_voice, "merge_seconds", 4.0),
         confirm_seconds=_voice_seconds(raw_voice, "confirm_seconds", 2.0),
         follow_up=None if raw_follow_up is None else _parse_voice_webhook(raw_follow_up, "voice.follow_up"),
+        working=None if raw_working is None else _parse_voice_webhook(raw_working, "voice.working"),
     )
 
 
@@ -956,6 +962,9 @@ def update_config_sections(patch: dict) -> Config:
                 new_voice["announce"] = _resolve_voice_webhook(voice["announce"], old_announce, "voice.announce")
             if "follow_up" in voice and voice["follow_up"] is not None:
                 new_voice["follow_up"] = _resolve_voice_webhook(voice["follow_up"], old_follow_up, "voice.follow_up")
+            # The admin form has no field for working, so a save carries the stored one over.
+            if cfg.voice is not None and cfg.voice.working is not None:
+                new_voice["working"] = raw["voice"]["working"]
             raw["voice"] = new_voice
 
     if "webhook" in patch:

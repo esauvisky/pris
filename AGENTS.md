@@ -174,6 +174,7 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 - `$PRIS_ROOT/config.json["mcp_servers"]` (dynamically registered MCP servers)
 - `$PRIS_ROOT/config.json["voice"]["announce"]` (generic HTTP webhook for late voice replies)
 - `$PRIS_ROOT/config.json["voice"]["follow_up"]` (optional second generic webhook with the same `{url, headers, body}` shape and `{{message}}` substitution, called instead of `announce` when the late reply ends with a question mark so the satellite can reopen the mic)
+- `$PRIS_ROOT/config.json["voice"]["working"]` (optional third generic webhook with the same shape: `{{message}}` is `on` when a late reply starts being worked on and `off` when its turn ends, before the reply is announced; it has no field in the admin form and a save keeps it)
 - `$PRIS_ROOT/config.json["webhook"]` (inbound hooks, see Webhook Channel) and `$PRIS_ROOT/config.json["browser"]` (`novnc_url`, `vnc_password`)
 
 ## Testing

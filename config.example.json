@@ -81,6 +81,13 @@
       "body": {
         "message": "{{message}}"
       }
+    },
+    "working": {
+      "url": "http://127.0.0.1:8080/working",
+      "headers": {},
+      "body": {
+        "state": "{{message}}"
+      }
     }
   },
   "webhook": {

@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from pris.channels.telegram.format import send_admin_notices
 from pris.core import db, speculation, status, users
-from pris.core.config import Config, VoiceConfig, load_config
+from pris.core.config import Config, VoiceAnnounceConfig, VoiceConfig, load_config
 from pris.core.runtime import (
     Started,
     TurnOutput,
@@ -132,8 +132,22 @@ def _check_voice_auth(authorization: str | None) -> Config:
     return cfg
 
 
+async def _post_voice_hook(hook: VoiceAnnounceConfig, message: str) -> None:
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        r = await client.post(hook.url, headers=hook.headers, json=_substitute_message(hook.body, message))
+    r.raise_for_status()
+
+
 async def _announce_when_done(collecting: asyncio.Task[TurnOutput], voice_cfg: VoiceConfig) -> None:
-    out = await collecting
+    # working is optional by design: when set, it hears "on" while the late answer is being worked on and "off"
+    # once the turn is over, before the answer is announced and also when there is nothing to announce.
+    if voice_cfg.working is not None:
+        await _post_voice_hook(voice_cfg.working, "on")
+    try:
+        out = await collecting
+    finally:
+        if voice_cfg.working is not None:
+            await _post_voice_hook(voice_cfg.working, "off")
     # A turn ended by a stop or by shutdown has no answer to speak.
     if out.error is None and out.interrupted:
         log.warning("Voice turn interrupted: nothing to announce")
@@ -142,10 +156,7 @@ async def _announce_when_done(collecting: asyncio.Task[TurnOutput], voice_cfg: V
     # follow_up is optional by design: a reply that ends with a question is sent to it instead of announce so
     # the satellite can reopen the mic.
     hook = voice_cfg.follow_up if voice_cfg.follow_up is not None and spoken.endswith("?") else voice_cfg.announce
-    payload = _substitute_message(hook.body, spoken)
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        r = await client.post(hook.url, headers=hook.headers, json=payload)
-    r.raise_for_status()
+    await _post_voice_hook(hook, spoken)
 
 
 def _log_late_failure(task: asyncio.Task) -> None:
