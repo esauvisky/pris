@@ -114,7 +114,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Admin Panel
 
-- `/admin` is a hash-routed SPA (`#status`, `#users`, `#agents`, `#prompts`, `#history`, `#usage`, `#memory`, `#browser`, `#cron`, `#inbox`, `#brain`, `#skills`, `#config`, `#logs`) backed by `/api/admin/*` and protected by admin session auth.
+- `/admin` is a hash-routed SPA (`#status`, `#users`, `#agents`, `#prompts`, `#history`, `#usage`, `#memory`, `#cron`, `#inbox`, `#brain`, `#skills`, `#config`, `#logs`) backed by `/api/admin/*` and protected by admin session auth.
 - `#users` lists the accounts. `#users/<id>` edits name, Telegram id and the admin flag (not the signed-in admin's own, and not the last admin's). `#users/<id>/profile` edits the person's profile file in the file workbench.
 - Every write goes through `pris.core`; `config.json` and `.env` are written atomically with mode `0o600`.
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
@@ -122,7 +122,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Disabled skills are stored as `$PRIS_ROOT/brain/skills/<name>/SKILL.md.disabled`. Symlinked shipped skills are read-only and cannot be edited or disabled.
 - `#usage` shows token and cost totals per day, model, and channel (`GET /api/admin/usage?days=N`) from the `usage` table, one row per turn written by `runtime._drive` from the `result` event.
 - `#memory` edits `brain/MEMORY.md`, `brain/USER.md`, and `brain/memory/*.md` (atomic writes, other paths rejected) and commits each save.
-- `#browser` embeds noVNC from `browser.novnc_url` (shown only when set); the VNC password is returned unmasked only by `GET /api/admin/browser`, never by the config view.
+- The nav's Browser link (shown only when `browser.novnc_url` is set) opens noVNC in a new tab on its own origin; it is never framed inside the admin panel, whose origin would then display other sites' pages. The VNC password is returned unmasked only by `GET /api/admin/browser`, never by the config view.
 - `#status` lists the per-chat `/model` and `/effort` overrides read-only.
 - `#cron` shows each job's owner and sets it in the job form (any user; "no owner" only on an existing job). `POST /api/admin/cron` without `owner_user_id` makes the signed-in admin the owner.
 - Live service logs and recent errors are served from the in-memory `pris.core.status.LOG_BUFFER` ring buffer with secrets scrubbed.

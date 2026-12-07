@@ -4537,20 +4537,6 @@ async function renderUsage(seq) {
   await load();
 }
 
-async function renderBrowser(seq) {
-  const data = await api("/api/admin/browser");
-  if (seq !== renderSeq) return;
-  if (!data.configured) throw new Error("browser.novnc_url is not configured");
-  const sep = data.url.includes("?") ? "&" : "?";
-  let src = `${data.url}${sep}autoconnect=1`;
-  // Scale the remote screen to the frame unless the configured URL already picks a resize mode.
-  if (!/[?&]resize=/.test(data.url)) src += "&resize=scale";
-  if (data.password !== null) src += `&password=${encodeURIComponent(data.password)}`;
-  view.classList.add("view-wide", "view-browser");
-  registerTeardown(() => view.classList.remove("view-wide", "view-browser"));
-  view.replaceChildren(el("iframe", { className: "browser-frame", src, title: "noVNC browser" }));
-}
-
 async function renderMemory(seq) {
   const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
   const PROTECTED = ["MEMORY.md", "USER.md"];
@@ -4705,7 +4691,6 @@ async function navigate() {
       case "agents": await renderAgents(seq); break;
       case "prompts": await renderPrompts(seq); break;
       case "usage": await renderUsage(seq); break;
-      case "browser": await renderBrowser(seq); break;
       case "memory": await renderMemory(seq); break;
       case "history": await renderHistory(seq, param); break;
       case "cron": await renderCron(seq); break;
@@ -4726,8 +4711,17 @@ async function navigate() {
 async function syncMe() {
   me = await api("/api/admin/me");
   adminUserEl.textContent = `Signed in as ${me.name}`;
+  // The remote browser opens in its own tab on its own origin: its screen shows other sites, which must not
+  // be framed inside this one.
   const browserInfo = await api("/api/admin/browser");
-  nav.querySelector('a[data-route="browser"]').hidden = !browserInfo.configured;
+  const browserLink = document.getElementById("browser-link");
+  browserLink.hidden = !browserInfo.configured;
+  if (browserInfo.configured) {
+    let target = `${browserInfo.url}${browserInfo.url.includes("?") ? "&" : "?"}autoconnect=1`;
+    // browser.vnc_password is optional in config.json: null means the view asks for none.
+    if (browserInfo.password !== null) target += `&password=${encodeURIComponent(browserInfo.password)}`;
+    browserLink.href = target;
+  }
   await syncInboxCount();
 }
 
