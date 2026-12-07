@@ -1290,7 +1290,6 @@ async function renderUserProfile(seq, userId) {
       history: { kind: "profile", name: id },
       historyEmptyText: "No changes recorded yet.",
       base: null,
-      proposal: null,
       save: async (content) => {
         const res = await api(url, { method: "PUT", body: { content } });
         return res.commit !== null ? `Saved ${profile.path} (${res.commit.slice(0, 7)}).` : `No changes in ${profile.path}.`;
@@ -1632,8 +1631,6 @@ function createDiffView(beforeText, afterText, beforeLabel, afterLabel) {
 //   saveLabel: string, actions: Node[],
 //   history: { kind, name } | null (null: the file has no history in the brain),
 //   historyEmptyText: string, base: { label, content } | null (a fixed version to compare the file with),
-//   proposal: { current, proposed, otherFiles: string[], accept() -> Promise<string>,
-//     discard() -> Promise<string> } | null (a change to the file that waits for a decision),
 //   save(content) -> Promise<string> (performs the save, resolves to the banner message),
 //   reload() -> Promise (reopens the file after a save),
 // }
@@ -1659,7 +1656,7 @@ function createWorkbench(pageKey, listPanel) {
 
   let doc = null;
   let entries = [];
-  let selected = "current"; // "current" | "proposal" | "base" | commit sha
+  let selected = "current"; // "current" | "base" | commit sha
   let isDirty = () => false;
   let closeMain = () => {};
   let openSeq = 0;
@@ -1729,15 +1726,6 @@ function createWorkbench(pageKey, listPanel) {
   function drawHistory(loading) {
     const rows = el("div", { className: "list-scroll" });
     rows.append(histButton("current", el("span", { className: "list-btn-title", textContent: "Current" }), null));
-    if (doc.proposal !== null) {
-      rows.append(
-        histButton(
-          "proposal",
-          [el("span", { className: "list-btn-title", textContent: "Proposal" }), badge("waiting", "warn")],
-          el("div", { className: "hist-subject", textContent: "A change held for an admin's decision" }),
-        ),
-      );
-    }
     for (const e of entries) {
       rows.append(
         histButton(
@@ -1830,43 +1818,6 @@ function createWorkbench(pageKey, listPanel) {
     diff.layout();
   }
 
-  function showProposal() {
-    const p = doc.proposal;
-    const diff = createDiffView(p.current, p.proposed, "Approved", "Proposed");
-    // Accept applies the proposal as it was written, so its pane is not for typing.
-    diff.root.querySelector(".diff-edit").readOnly = true;
-    isDirty = () => false;
-    const decide = (btn, run) => runAction(btn, async () => {
-      showOk(await run());
-      await doc.reload();
-    });
-    const back = el("button", { type: "button", className: "btn btn-ghost", textContent: "Back to current", onClick: () => select("current") });
-    const discardBtn = el("button", {
-      type: "button",
-      className: "btn btn-danger",
-      textContent: "Discard",
-      onClick: () => {
-        if (confirm(`Discard the proposal for "${doc.title}"?`)) decide(discardBtn, p.discard);
-      },
-    });
-    const acceptBtn = el("button", {
-      type: "button",
-      className: "btn btn-primary",
-      textContent: "Accept",
-      onClick: () => decide(acceptBtn, p.accept),
-    });
-    const files = p.otherFiles.length > 0
-      ? el("div", { className: "inline-notice proposal-files", textContent: `Accept also replaces these files of the skill: ${p.otherFiles.join(", ")}` })
-      : null;
-    setMain(
-      [back, discardBtn, acceptBtn],
-      el("div", { className: "wb-sub", textContent: "A change to an approved skill. Accept replaces the approved version with it." }),
-      [files, diff.root],
-    );
-    closeMain = diff.destroy;
-    diff.layout();
-  }
-
   async function select(key) {
     if (key === selected || !confirmDiscard()) return;
     selected = key;
@@ -1874,8 +1825,6 @@ function createWorkbench(pageKey, listPanel) {
     try {
       if (key === "current") {
         showCurrent();
-      } else if (key === "proposal") {
-        showProposal();
       } else if (key === "base") {
         showDiff({
           before: doc.base.content,
@@ -2034,7 +1983,6 @@ async function renderPrompts(seq) {
       history: { kind: "persona", name },
       historyEmptyText: "No changes recorded yet.",
       base: null,
-      proposal: null,
       save: async (content) => {
         const res = await api(url, { method: "PUT", body: { content } });
         return res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
@@ -2080,7 +2028,6 @@ async function renderPrompts(seq) {
       history: { kind: "prompt", name },
       historyEmptyText: pr.has_override ? "No changes recorded yet." : "No override yet: this prompt uses the shipped default.",
       base: pr.shipped !== null ? { label: "Shipped default", content: pr.shipped } : null,
-      proposal: null,
       save: async (content) => {
         const res = await api(url, { method: "PUT", body: { content } });
         return res.commit !== null ? `Saved prompt ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
@@ -3124,10 +3071,8 @@ async function renderBrain(seq, initialSha) {
 // Section 8: #skills
 // ============================================================
 
-const TIER_VARIANT = { shipped: "accent", approved: "ok", learned: "muted" };
-
 async function renderSkills(seq) {
-  let { skills, archived } = await api("/api/admin/skills");
+  let { skills } = await api("/api/admin/skills");
   if (seq !== renderSeq) return;
 
   let filterText = "";
@@ -3158,14 +3103,13 @@ async function renderSkills(seq) {
     const cutoff = Date.now() / 1000 - 30 * 86400;
     const visible = skills.filter((s) =>
       (s.name.toLowerCase().includes(q) || (s.description !== null && s.description.toLowerCase().includes(q)))
-      // The cleanup filter. A shipped skill cannot be archived, so it is left out. null: never used.
+      // The cleanup filter. A shipped skill cannot be disabled, so it is left out. null: never used.
       && (!unusedOnly || (!s.shipped && (s.last_used_at === null || s.last_used_at < cutoff))),
     );
     if (visible.length === 0) listScroll.append(el("div", { className: "empty-state", textContent: "No skills match." }));
     for (const s of visible) {
       const badges = [];
-      badges.push(badge(s.tier, TIER_VARIANT[s.tier]));
-      if (s.has_proposal) badges.push(badge("proposal", "warn"));
+      if (s.shipped) badges.push(badge("shipped", "accent"));
       if (!s.enabled) badges.push(badge("disabled", "muted"));
       if (s.model !== null) badges.push(badge(`model: ${s.model}`, "muted"));
       if (s.effort !== null) badges.push(badge(`effort: ${s.effort}`, "muted"));
@@ -3193,11 +3137,6 @@ async function renderSkills(seq) {
         ),
       );
     }
-    // Archived skills are in brain/skills/archive/: listed by name only, the page cannot restore one.
-    if (archived.length > 0) {
-      listScroll.append(el("div", { className: "list-group-title", textContent: "Archived" }));
-      for (const name of archived) listScroll.append(el("div", { className: "tier-archived mono", textContent: name }));
-    }
   }
 
   async function selectSkill(name) {
@@ -3210,7 +3149,7 @@ async function renderSkills(seq) {
   }
 
   async function reload(name) {
-    ({ skills, archived } = await api("/api/admin/skills"));
+    ({ skills } = await api("/api/admin/skills"));
     await openSkill(name);
   }
 
@@ -3219,8 +3158,6 @@ async function renderSkills(seq) {
     drawList();
     const url = `/api/admin/skills/${encodeURIComponent(name)}`;
     const s = await api(url);
-    // The change a turn tried to make to this approved skill, when one is waiting.
-    const held = s.has_proposal ? await api(`${url}/proposal`) : null;
     if (seq !== renderSeq) return;
 
     const toggleBtn = el("button", {
@@ -3239,50 +3176,11 @@ async function renderSkills(seq) {
         });
       },
     });
-    const approveBtn = el("button", {
-      type: "button",
-      className: "btn btn-ghost",
-      hidden: s.tier !== "learned",
-      textContent: "Approve",
-      onClick: () => {
-        if (!wb.confirmDiscard()) return;
-        if (!confirm(`Approve "${s.name}"? From then on a change made in a chat or by reflection waits as a proposal.`)) return;
-        runAction(approveBtn, async () => {
-          const res = await api(`${url}/approve`, { method: "POST" });
-          showOk(`Approved ${s.name} (${res.commit.slice(0, 7)}).`);
-          await reload(s.name);
-        });
-      },
-    });
-    const archiveBtn = el("button", {
-      type: "button",
-      className: "btn btn-danger",
-      hidden: s.shipped,
-      textContent: "Archive",
-      onClick: () => {
-        if (!wb.confirmDiscard()) return;
-        if (!confirm(`Archive "${s.name}"? It moves to brain/skills/archive/ and Pris can no longer load it.`)) return;
-        runAction(archiveBtn, async () => {
-          const res = await api(`${url}/archive`, { method: "POST" });
-          showOk(`Archived ${s.name} (${res.commit.slice(0, 7)}).`);
-          ({ skills, archived } = await api("/api/admin/skills"));
-          // The archived skill left the list: show the first one that is still there.
-          if (skills.length > 0) {
-            await openSkill(skills[0].name);
-          } else {
-            selectedName = null;
-            drawList();
-            wb.empty("No skills installed.");
-          }
-        });
-      },
-    });
     await wb.open({
       title: s.name,
       badges: [
         s.enabled ? badge("enabled", "ok") : badge("disabled", "muted"),
-        badge(s.shipped ? "shipped (read-only)" : s.tier, TIER_VARIANT[s.tier]),
-        s.has_proposal ? badge("proposal waiting", "warn") : null,
+        s.shipped ? badge("shipped (read-only)", "accent") : null,
         s.model !== null ? badge(`model: ${s.model}`, "muted") : null,
         s.effort !== null ? badge(`effort: ${s.effort}`, "muted") : null,
         el("span", {
@@ -3299,7 +3197,7 @@ async function renderSkills(seq) {
         // null: a shipped skill lives in the source tree, and a directory newer than the last brain commit has none yet.
         s.origin !== null
           ? el("div", {
-              className: "tier-origin",
+              className: "skill-origin",
               title: s.origin.commit,
               textContent: `Origin: ${s.origin.subject} · ${fmtTime(s.origin.timestamp).slice(0, 16)}`,
             })
@@ -3308,24 +3206,11 @@ async function renderSkills(seq) {
       content: s.content,
       readOnly: s.shipped,
       saveLabel: "Save SKILL.md",
-      actions: [approveBtn, archiveBtn, toggleBtn],
+      actions: [toggleBtn],
       // A shipped skill is a link into the source tree: the brain holds no versions of it.
       history: s.shipped ? null : { kind: "skill", name: s.name },
       historyEmptyText: s.shipped ? "Shipped skill: read-only, no history here." : "No changes recorded yet.",
       base: null,
-      proposal: held === null ? null : {
-        current: held.current,
-        proposed: held.proposed,
-        otherFiles: held.other_files,
-        accept: async () => {
-          const res = await api(`${url}/proposal/accept`, { method: "POST" });
-          return `Accepted the proposal for ${s.name} (${res.commit.slice(0, 7)}).`;
-        },
-        discard: async () => {
-          const res = await api(`${url}/proposal/discard`, { method: "POST" });
-          return `Discarded the proposal for ${s.name} (${res.commit.slice(0, 7)}).`;
-        },
-      },
       save: async (content) => {
         const res = await api(url, { method: "PUT", body: { content } });
         return res.commit !== null ? `Saved skill ${s.name} (${res.commit.slice(0, 7)}).` : `No changes in ${s.name}.`;
@@ -4592,7 +4477,6 @@ async function renderMemory(seq) {
       history: { kind: "memory", name },
       historyEmptyText: "No changes recorded yet.",
       base: null,
-      proposal: null,
       save: async (text) => {
         const res = await api(fileUrl(name), { method: "PUT", body: { content: text } });
         return res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;

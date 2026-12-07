@@ -15,10 +15,6 @@ REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("memory/", "skills/", "users/")
 _STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({
     "memory",
     "skills",
-    "skills/approved",
-    "skills/learned",
-    "skills/proposals",
-    "skills/archive",
     "prompts",
     "scripts",
     "users",
@@ -341,12 +337,7 @@ def history_paths(kind: str, name: str) -> tuple[str, ...]:
     if kind == "skill":
         if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
             raise ValueError(f"invalid skill name: {name!r}")
-        return (
-            f"skills/approved/{name}/SKILL.md",
-            f"skills/approved/{name}/SKILL.md.disabled",
-            f"skills/learned/{name}/SKILL.md",
-            f"skills/learned/{name}/SKILL.md.disabled",
-        )
+        return (f"skills/{name}/SKILL.md", f"skills/{name}/SKILL.md.disabled")
     raise ValueError(f"unknown history kind: {kind!r}")
 
 
@@ -644,39 +635,31 @@ def _skill_file_in(skill_dir: Path, name: str) -> tuple[Path, bool] | None:
 
 
 def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
-    from pris.core.config import APPROVED_SKILLS_DIR, LEARNED_SKILLS_DIR, SHIPPED_SKILLS_DIR
+    from pris.core.config import SHIPPED_SKILLS_DIR, SKILLS_DIR
 
     if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
         raise ValueError(f"invalid skill name: {name!r}")
     matches: list[tuple[Path, Path, bool, bool]] = []
-    for base, is_shipped in (
-        (SHIPPED_SKILLS_DIR, True),
-        (APPROVED_SKILLS_DIR, False),
-        (LEARNED_SKILLS_DIR, False),
-    ):
+    for base, is_shipped in ((SHIPPED_SKILLS_DIR, True), (SKILLS_DIR, False)):
         found = _skill_file_in(base / name, name)
         if found is not None:
             matches.append((base / name, found[0], found[1], is_shipped))
     if len(matches) > 1:
-        raise RuntimeError(f"skill {name!r} exists in multiple tiers")
+        raise RuntimeError(f"skill {name!r} is both shipped and in the brain")
     if not matches:
         raise KeyError(name)
     return matches[0]
 
 
 def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
-    """Lists skills across shipped, approved and learned directories sorted by name. Each item:
+    """Lists the shipped skills and the brain's skills sorted by name. Each item:
     {'name': str, 'description': str | None, 'model': str | None, 'effort': str | None,
      'enabled': bool, 'shipped': bool, 'last_used_at': float | None, 'use_count': int}."""
-    from pris.core.config import APPROVED_SKILLS_DIR, LEARNED_SKILLS_DIR, SHIPPED_SKILLS_DIR
+    from pris.core.config import SHIPPED_SKILLS_DIR, SKILLS_DIR
 
     seen: set[str] = set()
     out: list[dict] = []
-    for base, is_shipped in (
-        (SHIPPED_SKILLS_DIR, True),
-        (APPROVED_SKILLS_DIR, False),
-        (LEARNED_SKILLS_DIR, False),
-    ):
+    for base, is_shipped in ((SHIPPED_SKILLS_DIR, True), (SKILLS_DIR, False)):
         if not base.is_dir():
             continue
         for entry in sorted(base.iterdir(), key=lambda p: p.name):
@@ -685,7 +668,7 @@ def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
                 continue
             name = entry.name
             if name in seen:
-                raise RuntimeError(f"skill {name!r} exists in multiple tiers")
+                raise RuntimeError(f"skill {name!r} is both shipped and in the brain")
             seen.add(name)
             file_path, enabled = found
             meta = _parse_skill_frontmatter(file_path.read_text(encoding="utf-8"))
@@ -777,16 +760,14 @@ def shipped_skill_names(shipped_dir: Path | None = None) -> frozenset[str]:
 
 def is_reflect_allowed(rel_path: str) -> bool:
     """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection. Under skills/
-    only non-shipped skills under skills/learned/ are allowed."""
+    only files inside a skill directory that is not a shipped skill's name are allowed."""
     if rel_path in REFLECT_ALLOWED_FILES:
         return True
     if not rel_path.startswith(REFLECT_ALLOWED_PREFIXES):
         return False
     if rel_path.startswith("skills/"):
-        if not rel_path.startswith("skills/learned/"):
-            return False
         parts = rel_path.split("/")
-        return len(parts) >= 3 and bool(parts[2]) and parts[2] not in shipped_skill_names()
+        return len(parts) >= 3 and parts[1] not in shipped_skill_names()
     return True
 
 

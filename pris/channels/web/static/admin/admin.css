@@ -627,9 +627,7 @@
   white-space: nowrap;
 }
 .wb-usage, .wb-note { font-size: .8rem; }
-.tier-origin { margin-top: 3px; }
-.proposal-files { font-size: .8rem; }
-.tier-archived { padding: 5px 10px; color: var(--muted); }
+.skill-origin { margin-top: 3px; }
 .wb-body {
   flex: 1;
   min-height: 0;

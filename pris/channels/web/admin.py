@@ -179,14 +179,15 @@ def _config_view(cfg: Config) -> dict:
     return view
 
 
-def _skill_view(item: dict, origin: dict | None, has_proposal: bool) -> dict:
-    """SkillView: a brain.list_skills or brain.get_skill item plus its tier, origin and has_proposal."""
-    return {**item, "tier": skills.tier(item["name"]), "origin": origin, "has_proposal": has_proposal}
+def _skill_view(item: dict, origins: dict[str, dict]) -> dict:
+    """SkillView: a brain.list_skills or brain.get_skill item plus its origin (None for a skill never committed)."""
+    name = item["name"]
+    return {**item, "origin": origins[name] if name in origins else None}
 
 
 def _skill_detail(name: str) -> dict:
     """SkillView plus content of one skill. ValueError on a bad name, KeyError on an unknown skill."""
-    return _skill_view(brain.get_skill(name, db.skill_usage()), skills.origin(name), name in skills.proposal_names())
+    return _skill_view(brain.get_skill(name, db.skill_usage()), skills.origins())
 
 
 def install_admin_routes(app: FastAPI) -> None:
@@ -787,15 +788,7 @@ def install_admin_routes(app: FastAPI) -> None:
     @app.get("/api/admin/skills")
     def admin_skills(admin: User = Depends(require_admin)) -> dict:
         origins = skills.origins()
-        proposals = skills.proposal_names()
-        return {
-            "skills": [
-                # A skill that was never committed has no origin.
-                _skill_view(item, origins[item["name"]] if item["name"] in origins else None, item["name"] in proposals)
-                for item in brain.list_skills(db.skill_usage())
-            ],
-            "archived": skills.archived_names(),
-        }
+        return {"skills": [_skill_view(item, origins) for item in brain.list_skills(db.skill_usage())]}
 
     @app.get("/api/admin/skills/{name}")
     def admin_get_skill(name: str, admin: User = Depends(require_admin)) -> dict:
@@ -805,51 +798,6 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
             raise HTTPException(404, _key_detail(e)) from e
-
-    @app.post("/api/admin/skills/{name}/approve")
-    def admin_approve_skill(name: str, admin: User = Depends(require_admin)) -> dict:
-        try:
-            committed = skills.approve(name)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        except KeyError as e:
-            raise HTTPException(404, _key_detail(e)) from e
-        return {"skill": _skill_detail(name), "commit": committed.commit}
-
-    @app.post("/api/admin/skills/{name}/archive")
-    def admin_archive_skill(name: str, admin: User = Depends(require_admin)) -> dict:
-        try:
-            committed = skills.archive(name)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        except KeyError as e:
-            raise HTTPException(404, _key_detail(e)) from e
-        except FileExistsError as e:
-            raise HTTPException(409, str(e)) from e
-        return {"archived": name, "commit": committed.commit}
-
-    @app.get("/api/admin/skills/{name}/proposal")
-    def admin_get_proposal(name: str, admin: User = Depends(require_admin)) -> dict:
-        try:
-            return skills.get_proposal(name)
-        except KeyError as e:
-            raise HTTPException(404, f"no proposal for skill: {_key_detail(e)}") from e
-
-    @app.post("/api/admin/skills/{name}/proposal/accept")
-    def admin_accept_proposal(name: str, admin: User = Depends(require_admin)) -> dict:
-        try:
-            committed = skills.accept_proposal(name)
-        except KeyError as e:
-            raise HTTPException(404, f"no proposal for skill: {_key_detail(e)}") from e
-        return {"skill": _skill_detail(name), "commit": committed.commit}
-
-    @app.post("/api/admin/skills/{name}/proposal/discard")
-    def admin_discard_proposal(name: str, admin: User = Depends(require_admin)) -> dict:
-        try:
-            committed = skills.discard_proposal(name)
-        except KeyError as e:
-            raise HTTPException(404, f"no proposal for skill: {_key_detail(e)}") from e
-        return {"discarded": name, "commit": committed.commit}
 
     @app.put("/api/admin/skills/{name}")
     def admin_save_skill(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:

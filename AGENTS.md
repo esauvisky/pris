@@ -71,7 +71,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `$PRIS_ROOT/brain` is a git repository committed by the harness (`external changes` before a turn, `<channel> <user>: <title>` after a `result`).
 - Each turn commit emits `{type: "brain", commit, files, diff}`, announced on the turn's channel (the DM of every admin for voice, cron and webhook turns).
 - `/undo` reverts the turn's brain commits, deletes its events, and rewinds the CLI session (`resume_session_at` + `fork_session`); `/retry` undoes and resends with current model/effort.
-- At the end of every turn (`runtime._gate_brain`) the harness reverts the brain changes a turn may not make and stores `{type: "notice", text: "reverted disallowed brain changes: ..."}`: under `skills/` a turn writes only `skills/learned/`; every other brain path is open to every user. Reflection has its own list (`brain.is_reflect_allowed`). Turns share one working tree: a path is kept while any running turn may change it. The notice shows in the web chat, as a Telegram message after the answer, and in the admins' DM for turns without a chat.
+- At the end of every turn (`runtime._gate_brain`) the harness reverts the brain changes a turn may not make and stores `{type: "notice", text: "reverted disallowed brain changes: ..."}`: a person's turn may change every brain path; only reflection is limited, to its own list (`brain.is_reflect_allowed`). Turns share one working tree: a path is kept while any running turn may change it. The notice shows in the web chat, as a Telegram message after the answer, and in the admins' DM for turns without a chat.
 
 ## Model and Effort Choices
 
@@ -115,7 +115,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `#users` lists the accounts. `#users/<id>` edits name, Telegram id and the admin flag (not the signed-in admin's own, and not the last admin's). `#users/<id>/profile` edits the person's profile file in the file workbench.
 - Every write goes through `pris.core`; `config.json` and `.env` are written atomically with mode `0o600`.
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
-- `#prompts`, `#skills` and `#memory` share one file workbench (`createWorkbench` in `admin.js`): resizable list, history and editor columns. The history lists the brain commits that touched the file (`GET /api/admin/file-history?kind=&name=`, `kind` is `persona`, `prompt`, `skill`, `memory` or `profile` (`name` is then the user id)); an entry opens a side-by-side before/after view (`GET /api/admin/file-history/{sha}`) whose right side is editable and saves as the current file in a new commit. The server derives the brain path from `kind` and `name`. A doc may carry a proposal (only `#skills` does): a held change shown side by side with Accept and Discard.
+- `#prompts`, `#skills` and `#memory` share one file workbench (`createWorkbench` in `admin.js`): resizable list, history and editor columns. The history lists the brain commits that touched the file (`GET /api/admin/file-history?kind=&name=`, `kind` is `persona`, `prompt`, `skill`, `memory` or `profile` (`name` is then the user id)); an entry opens a side-by-side before/after view (`GET /api/admin/file-history/{sha}`) whose right side is editable and saves as the current file in a new commit. The server derives the brain path from `kind` and `name`.
 - Disabled skills are stored as `$PRIS_ROOT/brain/skills/<name>/SKILL.md.disabled`. Symlinked shipped skills are read-only and cannot be edited or disabled.
 - `#usage` shows token and cost totals per day, model, and channel (`GET /api/admin/usage?days=N`) from the `usage` table, one row per turn written by `runtime._drive` from the `result` event.
 - `#memory` edits `brain/MEMORY.md`, `brain/USER.md`, and `brain/memory/*.md` (atomic writes, other paths rejected); the next turn's external-change commit records edits.
@@ -129,7 +129,6 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`) and `agents.reflect`; `reflection_loop` runs independently of `cron.enabled`.
 - Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`. Each header names the speaker and their profile file: `## [<source>] <name> - <title> (<id>, <time>) [profile: <path or none>]`.
 - Only `brain/MEMORY.md`, `brain/USER.md`, `brain/memory/`, `brain/users/` (profiles), and non-shipped `brain/skills/` directories may be modified; the harness reverts any other change in `brain/` (`brain.revert_disallowed`) and reports it alongside the single brain commit diff to the Telegram DM of every admin.
-- Skills: reflection may edit `skills/learned/` directly, and a change to `skills/approved/` becomes a proposal under `skills/proposals/`.
 
 ## Safe Restart with Rollback
 
@@ -144,14 +143,10 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - A non-symlink brain skill with the same name raises `FileExistsError` and stops startup for manual resolution.
 - Shipped skills are read-only in the admin panel and excluded from nightly reflection edits.
 
-## Skill Tiers
+## Skills
 
-- `pris/core/skills.py` organizes skills by directory: shipped (`src/skills/<name>/`), approved (`brain/skills/approved/<name>/`) and learned (`brain/skills/learned/<name>/`). All active skills are symlinked flat into `workspace/.claude/skills/<name>` by `skills.sync_workspace_skills()`. A new skill is created under `brain/skills/learned/`.
-- Approving a learned skill (`POST /api/admin/skills/{name}/approve`) moves it from `brain/skills/learned/` to `brain/skills/approved/` and updates the workspace symlink.
-- `#skills` shows each skill's tier and origin (the oldest brain commit that touched it) next to its use count and last use.
-- A change a turn or reflection makes to an approved skill under `brain/skills/approved/` is not applied. `runtime._gate_brain` calls `skills.divert_approved_changes` first: the changed directory is copied to `brain/skills/proposals/<name>/` and committed (`proposal: <names>`), `skills/approved/<name>` goes back to the last commit, and the turn gets the notice `approved skill changes held as proposals: <names>`. This holds for admins' own chats too; a deleted approved skill is restored without a proposal. The admin panel's own skill editor writes an approved skill directly.
-- `#skills` shows a waiting proposal as a "Proposal" entry in the history column: the side-by-side view with Accept (`POST /api/admin/skills/{name}/proposal/accept`, replaces the whole skill directory) and Discard (`.../proposal/discard`).
-- Archive (`POST /api/admin/skills/{name}/archive`) moves a skill to `brain/skills/archive/<name>/`, removes its workspace symlink and drops a waiting proposal. `#skills` lists the archived names and has a "Not used in 30 days" filter on last use; restoring is done by hand in the brain.
+- The brain's skills live flat in `brain/skills/<name>/`, shipped ones in `src/skills/<name>/`. `skills.sync_workspace_skills()` symlinks all of them into `workspace/.claude/skills/<name>`. There are no tiers: turns, reflection and the admin panel edit a brain skill in place.
+- `#skills` shows each skill's origin (the oldest brain commit that touched `skills/<name>/`) next to its use count and last use, and has a "Not used in 30 days" filter on last use.
 - Every turn loads every active skill (`skills="all"`). A skill switched off in the admin panel is loaded by nobody.
 
 ## Terse English Defaults

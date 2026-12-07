@@ -30,7 +30,7 @@ Python package `pris/`:
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain commit/revert hooks, `active_turns`, restart notifications.
 - `pris/core/commands.py`: shared slash commands (`/new`, `/stop`, `/undo`, `/retry`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
 - `pris/core/brain.py`: brain git versioning, disallowed-edit revert, shipped-skill symlink sync, skill CRUD/enable-disable, prompt override helpers.
-- `pris/core/skills.py`: skill directory tiers (`brain/skills/{approved,learned,proposals,archive}/`), `sync_workspace_skills()` into `workspace/.claude/skills/`, approve, origin, proposals, archive, and the skill list a person's turn may load.
+- `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`) and skill origins.
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
 - `pris/core/speech.py`: STT and TTS HTTP clients.
 - `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py` and `commands.py`, imports nothing from them.

@@ -28,7 +28,6 @@ log = logging.getLogger("pris.cron")
 # A cron turn whose final answer is exactly this token sends no text. prompts/cron.md tells the model about it.
 SILENCE_TOKEN = "[SILENT]"
 REFLECT_REVERT_PREFIX = "reverted disallowed brain changes: "
-HELD_PREFIX = "approved skill changes held as proposals: "
 
 _TOOL_SUMMARY_KEYS = (
     "command",
@@ -394,15 +393,13 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
                 reverted_items.extend(part.strip() for part in tail.split(",") if part.strip())
         reverted = tuple(reverted_items)
 
-        held = [notice for notice in out.notices if notice.startswith(HELD_PREFIX)]
         # Telegram is optional by design: reflection reports go to the admins' DMs when Telegram is configured.
-        if bot is not None and cfg.telegram is not None and (out.error is not None or reverted or held or out.brain):
+        if bot is not None and cfg.telegram is not None and (out.error is not None or reverted or out.brain):
             reports: list[str] = []
             if out.error is not None:
                 reports.append(f"reflection {label} failed: {out.error}")
             if reverted:
                 reports.append(f"reflection {label}: reverted disallowed brain changes: {', '.join(reverted)}")
-            reports.extend(f"reflection {label}: {notice}" for notice in held)
             await send_admin_notices(bot, out.brain, reports)
 
         return ReflectionResult(

@@ -298,11 +298,8 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
 
 
 def _turn_may_change(turn: Turn, rel_path: str) -> bool:
-    # Reflection is not a person: it has its own list of paths.
-    if turn.channel == "reflect":
-        return brain.is_reflect_allowed(rel_path)
-    # Under skills/ a turn writes only learned skills: the admin panel owns the other tiers.
-    return not rel_path.startswith("skills/") or rel_path.startswith("skills/learned/")
+    # A person's turn may change every brain path. Reflection is not a person: it has its own list of paths.
+    return turn.channel != "reflect" or brain.is_reflect_allowed(rel_path)
 
 
 def _gate_brain(conversation_id: str, run: Run) -> None:
@@ -311,9 +308,6 @@ def _gate_brain(conversation_id: str, run: Run) -> None:
     def is_allowed(rel: str) -> bool:
         return any(_turn_may_change(r.turn, rel) for r in RUNS.values() if r is run or not r.turn.finished)
 
-    held = skills.divert_approved_changes(BRAIN_DIR, lambda name: is_allowed(f"skills/learned/{name}/SKILL.md"))
-    if held and not run.turn.finished:
-        db.append_event(conversation_id, {"type": "notice", "text": f"approved skill changes held as proposals: {', '.join(held)}"})
     reverted = brain.revert_disallowed(BRAIN_DIR, is_allowed)
     if reverted and not run.turn.finished:
         db.append_event(conversation_id, {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"})

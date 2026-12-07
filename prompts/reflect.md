@@ -9,9 +9,8 @@ Triggered by the nightly reflection job, not by a person. Read `{{transcripts_pa
   - `{{brain}}/USER.md`
   - `{{memory}}/` (topic memory files)
   - `{{users}}/` (profile files; only the ones a header names)
-  - `{{skills}}/learned/` (non-shipped skills only; never touch shipped skills: {{shipped_skills}})
-- Any edit outside those paths is automatically reverted by the harness and reported. Never touch `SOUL.md`, `IDENTITY.md`, `prompts/`, `scripts/`, `{{skills}}/proposals/`, `{{skills}}/archive/`, or shipped skills, and never run `git commit` inside `{{brain}}`.
-- A change to an approved skill under `{{skills}}/approved/` is never applied directly: the harness moves it to `{{skills}}/proposals/` for an admin.
+  - `{{skills}}/<skill-name>/` (non-shipped skills only; never touch shipped skills: {{shipped_skills}})
+- Any edit outside those paths is automatically reverted by the harness and reported. Never touch `SOUL.md`, `IDENTITY.md`, `prompts/`, `scripts/`, or shipped skills, and never run `git commit` inside `{{brain}}`.
 - Read existing files before editing so updates merge cleanly without duplicating facts.
 - If nothing warrants an update, make no changes.
 - Reply with a concise summary of changes made, or why none were needed.
