@@ -214,7 +214,6 @@ function showBanner(kind, message) {
       type: "button",
       className: "banner-close",
       "aria-label": "Dismiss",
-      textContent: "×",
       onClick: clearBanner,
     }),
   );
@@ -808,6 +807,18 @@ async function renderStatus(seq) {
     errContent,
   );
 
+  // Sections with nothing in them are named on one line instead of taking a panel each.
+  const nothing = [];
+  if (data.running_turns.length === 0) nothing.push("no turns running");
+  if (data.pending_questions.length === 0) nothing.push("no pending questions");
+  if (data.pending_approvals.length === 0) nothing.push("no pending approvals");
+  if (data.recent_errors.length === 0) nothing.push("no recent errors");
+  if (overrideRows.length === 0) nothing.push("no per-chat model or effort overrides");
+  const quietText = nothing.join(", ");
+  const quiet = nothing.length === 0
+    ? null
+    : el("div", { className: "quiet-line", textContent: `${quietText.charAt(0).toUpperCase()}${quietText.slice(1)}.` });
+
   const pageSub = el(
     "div",
     { className: "page-sub" },
@@ -825,7 +836,18 @@ async function renderStatus(seq) {
       el("div", null, el("h1", { textContent: "Status" }), pageSub),
       el("div", { className: "head-actions" }, restartBtn, refreshBtn),
     ),
-    el("div", { className: "stack" }, restartCard, turnsCard, questionsCard, approvalsCard, el("div", { className: "grid-2" }, channelsCard, mcpCard), overridesCard, errorsCard),
+    el(
+      "div",
+      { className: "stack" },
+      restartCard,
+      quiet,
+      data.running_turns.length > 0 ? turnsCard : null,
+      data.pending_questions.length > 0 ? questionsCard : null,
+      data.pending_approvals.length > 0 ? approvalsCard : null,
+      data.recent_errors.length > 0 ? errorsCard : null,
+      el("div", { className: "grid-2" }, channelsCard, mcpCard),
+      overrideRows.length > 0 ? overridesCard : null,
+    ),
   );
 }
 
@@ -1162,7 +1184,7 @@ async function renderUserDetail(seq, userId) {
     el(
       "div",
       null,
-      el("a", { className: "user-back", href: "#users", textContent: "← Users" }),
+      el("a", { className: "user-back", href: "#users", textContent: "Users" }),
       el(
         "div",
         { className: "badge-row" },
@@ -2506,7 +2528,7 @@ async function renderHistory(seq, selectedId) {
         actions.push(stopBtn);
       }
       actions.push(el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Refresh", onClick: () => loadTranscript(c.id) }));
-      actions.push(el("a", { href: `/c/${encodeURIComponent(c.id)}`, target: "_blank", rel: "noopener", className: "btn btn-ghost btn-sm", textContent: "Open in chat ↗" }));
+      actions.push(el("a", { href: `/c/${encodeURIComponent(c.id)}`, target: "_blank", rel: "noopener", className: "btn btn-ghost btn-sm ext", textContent: "Open in chat" }));
 
       detailHost.replaceChildren(
         el(
@@ -3034,7 +3056,7 @@ async function renderBrain(seq, initialSha) {
   }
 
   view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Brain" })),
+    el("div", { className: "page-head" }, el("h1", { textContent: "Commits" })),
     el(
       "div",
       { className: "split split-wide" },
@@ -3062,7 +3084,9 @@ async function renderBrain(seq, initialSha) {
 // How many uncommitted brain changes wait for a decision, shown on the nav link.
 async function syncInboxCount() {
   const n = (await api("/api/admin/inbox")).files.length;
-  nav.querySelector('a[data-route="inbox"]').textContent = n > 0 ? `Inbox (${n})` : "Inbox";
+  const count = document.getElementById("inbox-count");
+  count.textContent = String(n);
+  count.hidden = n === 0;
 }
 
 // The uncommitted changes of the brain: what turns and reflection changed since the last commit. Each one is
@@ -3187,7 +3211,7 @@ async function renderInbox(seq) {
     detailHost.replaceChildren(
       el(
         "section",
-        { className: "card" },
+        { className: "card inbox-detail" },
         el(
           "div",
           { className: "card-head" },
@@ -4454,7 +4478,7 @@ async function renderLogs(seq) {
 }
 
 // ============================================================
-// #usage, #browser, #memory
+// #usage, #memory
 // ============================================================
 
 const fmtInt = (n) => n.toLocaleString("en-US");
