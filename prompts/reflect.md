@@ -6,7 +6,6 @@ Triggered by the nightly reflection job, not by a person. Read `{{transcripts_pa
 - What is about one person (preferences, habits, personal facts) goes into that person's profile file. What is about the household or the house goes into `MEMORY.md` or a topic memory file. Write nothing about a speaker whose profile is `none`.
 - Permitted write targets only:
   - `{{brain}}/MEMORY.md`
-  - `{{brain}}/USER.md`
   - `{{memory}}/` (topic memory files)
   - `{{users}}/` (profile files; only the ones a header names)
   - `{{skills}}/<skill-name>/` (non-shipped skills only; never touch shipped skills: {{shipped_skills}})

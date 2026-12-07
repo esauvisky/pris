@@ -206,17 +206,14 @@ def _options(
     if identity.exists():
         parts.append(identity.read_text(encoding="utf-8").strip())
     parts.append((BRAIN_DIR / "SOUL.md").read_text(encoding="utf-8").strip())
-    # Household memory: both files are optional.
-    household: list[str] = []
-    for fname in ("USER.md", "MEMORY.md"):
-        path = BRAIN_DIR / fname
-        if path.exists():
-            parts.append(path.read_text(encoding="utf-8").strip())
-            household.append(fname)
+    # Household memory. The file is optional so a fresh instance can boot with only SOUL.md.
+    memory_file = BRAIN_DIR / "MEMORY.md"
+    if memory_file.exists():
+        parts.append(memory_file.read_text(encoding="utf-8").strip())
     # This person's profile. None: system actors have none. The file exists once the account
-    # was created or the profile was saved. A profile that is one of the files above is not loaded twice.
+    # was created or the profile was saved.
     profile_file = None if actor.profile_path is None else BRAIN_DIR / actor.profile_path
-    if profile_file is not None and profile_file.exists() and actor.profile_path not in household:
+    if profile_file is not None and profile_file.exists():
         parts.append(profile_file.read_text(encoding="utf-8").strip())
 
     extra_tools = ", ".join(external_names) if external_names else "none"
@@ -236,6 +233,11 @@ def _options(
         profile="none" if profile_file is None else str(profile_file),
         extra_tools=extra_tools,
     ))
+    # Empty as shipped: a deployment fills brain/prompts/harness-context.md with what is specific to its host
+    # (machine, services, extra tools), so it never has to override the whole harness prompt to say it.
+    harness_context = load_prompt("harness-context")
+    if harness_context:
+        parts.append(harness_context)
     if channel == "voice":
         # Empty as shipped: a deployment fills brain/prompts/voice-context.md with reference context for spoken
         # requests, such as a generated device map, so the agent does not have to look it up on every turn.

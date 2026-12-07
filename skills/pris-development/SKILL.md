@@ -16,7 +16,7 @@ Top-level under `$PRIS_ROOT/src`:
 - `config.example.json`: non-secret configuration template copied by `pris init`.
 - `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`) and standalone restart/rollback helper (`pris-restart`).
 - `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `non-admin.md`, `worker*.md`, `tool-*.md`, message wrappers).
-- `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`) for `pris init`.
+- `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `MEMORY.md`) for `pris init`.
 - `skills/`: shipped read-only skills (`pris-development/SKILL.md`), symlinked into `$PRIS_ROOT/brain/skills/` at startup.
 
 Python package `pris/`:

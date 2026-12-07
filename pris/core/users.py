@@ -148,7 +148,7 @@ def rename_user(user_id: str, name: str) -> User:
         raise FileExistsError(f"user {name!r} already exists")
     columns = {"name": name, "name_key": name.casefold()}
     old_path = f"users/{user.name}.md"
-    # Only a profile at its default place follows the name: another path (USER.md) was set by hand and stays.
+    # Only a profile at its default place follows the name: another path was set by hand and stays.
     if user.profile_path == old_path and name != user.name:
         new_path = f"users/{name}.md"
         with brain.lock:

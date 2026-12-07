@@ -7,7 +7,7 @@ from pris.core import brain
 
 SRC_DIR = Path(__file__).resolve().parents[1]
 TEMPLATES_DIR = SRC_DIR / "templates"
-STARTER_FILES: tuple[str, ...] = ("SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md")
+STARTER_FILES: tuple[str, ...] = ("SOUL.md", "IDENTITY.md", "MEMORY.md")
 
 
 def init_root(root: Path) -> None:

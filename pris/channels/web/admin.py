@@ -34,7 +34,7 @@ from pris.core.users import User
 
 STATIC_ADMIN = Path(__file__).parent / "static" / "admin"
 
-_MEMORY_ROOT_FILES = ("MEMORY.md", "USER.md")
+_MEMORY_ROOT_FILES = ("MEMORY.md",)
 _MEMORY_FILE_RE = re.compile(r"memory/[A-Za-z0-9][A-Za-z0-9._-]*\.md")
 
 

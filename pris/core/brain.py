@@ -14,8 +14,8 @@ lock = threading.RLock()
 # The newest commit the harness itself made in this process. None: it has made none yet.
 own_head: str | None = None
 
-PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
-REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md", "USER.md"})
+PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "MEMORY.md")
+REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md"})
 REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("memory/", "skills/", "users/")
 _STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({
     "memory",

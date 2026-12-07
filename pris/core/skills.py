@@ -16,6 +16,9 @@ def sync_workspace_skills() -> list[str]:
 
     targets: dict[str, Path] = {}
     for base in (SHIPPED_SKILLS_DIR, SKILLS_DIR):
+        # Git keeps no empty directory: a brain without a skill of its own has no skills/ after a checkout.
+        if base == SKILLS_DIR and not base.is_dir():
+            continue
         for entry in sorted(base.iterdir(), key=lambda p: p.name):
             if not ((entry / "SKILL.md").is_file() or (entry / "SKILL.md.disabled").is_file()):
                 continue

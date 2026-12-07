@@ -100,7 +100,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Every user gets every tool, every external MCP server, every skill, the household memory and uploads. An admin additionally gets: `/admin` and `/api/admin/*`, `/model`, `/effort` and `/restart` (`commands.ADMIN_COMMANDS`), `restart_when_idle`, a cron job's `model`, every user's cron jobs and delivery to any chat, `session_search` over everybody's conversations, and the admin Telegram notices.
 - A non-admin additionally gets the system prompt block `prompts/non-admin.md` (do not change Pris's own code or config; every purchase needs an approval) and, when Telegram is configured, `mcp__pris__request_purchase_approval(summary, amount)`. It stores a `purchase_approvals` row, sends Approve and Deny buttons to every admin with a Telegram id, and waits up to 10 minutes. It stores `{type: "approval", id, summary, amount, status}` and `{type: "approval_decided", id, status, decided_by}` events. An approval still pending when its turn ends or the process starts is closed as `timeout`.
 - A turn runs as an `Actor` (user id, name, `is_admin`, profile path), passed to `runtime.start_or_steer`. Web: the account the caller's session is linked to. Telegram: the account with the sender's Telegram id. Voice: the system actor `voice`, never an admin (the API key authenticates the speaker, not a person). Cron: the job's owner (or the system actor `cron` when ownerless). Reflection: the system actor `reflect`. Webhook: the account its hook names. System actors (`users.SYSTEM_IDS`) have no row in `users` and no profile; `cron` and `reflect` are admins.
-- The system prompt is built per person: `IDENTITY.md`, `SOUL.md`, `USER.md` and `MEMORY.md`; the person's profile file (`users/<name>.md`, or whatever `users.profile_path` holds); the harness prompt; on voice the voice prompts; and for a non-admin `prompts/non-admin.md`.
+- The system prompt is built per person: `IDENTITY.md`, `SOUL.md` and `MEMORY.md`; the person's profile file (`users/<name>.md`, or whatever `users.profile_path` holds); the harness prompt; the deployment's `harness-context` prompt when it is not empty; on voice the voice prompts; and for a non-admin `prompts/non-admin.md`.
 - The bot serves only senders whose Telegram id belongs to an account and ignores everybody else. `commands.commands_for(actor)` lists what somebody may run, `/api/commands` returns it, and a command outside it answers `not allowed.`. Voice has no slash commands and no uploads.
 - A message steers a running turn only when it comes from the same actor. Another person's message waits for the turn to end.
 - `/admin` and `/api/admin/*` require a linked web session (`pris_session`) of an admin (unlinked or missing sessions redirect `/admin` to `/` and return `401` on `/api/admin/*`; linked non-admins get `403`). The web chat shows an Admin panel icon in the header when `me.admin` is true.
@@ -121,7 +121,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `#prompts`, `#skills` and `#memory` share one file workbench (`createWorkbench` in `admin.js`): resizable list, history and editor columns. The history lists the brain commits that touched the file (`GET /api/admin/file-history?kind=&name=`, `kind` is `persona`, `prompt`, `skill`, `memory` or `profile` (`name` is then the user id)); an entry opens a side-by-side before/after view (`GET /api/admin/file-history/{sha}`) whose right side is editable and saves as the current file in a new commit. The server derives the brain path from `kind` and `name`.
 - Disabled skills are stored as `$PRIS_ROOT/brain/skills/<name>/SKILL.md.disabled`. Symlinked shipped skills are read-only and cannot be edited or disabled.
 - `#usage` shows token and cost totals per day, model, and channel (`GET /api/admin/usage?days=N`) from the `usage` table, one row per turn written by `runtime._drive` from the `result` event.
-- `#memory` edits `brain/MEMORY.md`, `brain/USER.md`, and `brain/memory/*.md` (atomic writes, other paths rejected) and commits each save.
+- `#memory` edits `brain/MEMORY.md` and `brain/memory/*.md` (atomic writes, other paths rejected) and commits each save.
 - The nav's Browser link (shown only when `browser.novnc_url` is set) opens noVNC in a new tab on its own origin; it is never framed inside the admin panel, whose origin would then display other sites' pages. The VNC password is returned unmasked only by `GET /api/admin/browser`, never by the config view.
 - `#status` lists the per-chat `/model` and `/effort` overrides read-only.
 - `#cron` shows each job's owner and sets it in the job form (any user; "no owner" only on an existing job). `POST /api/admin/cron` without `owner_user_id` makes the signed-in admin the owner.
@@ -131,7 +131,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 - Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`) and `agents.reflect`; `reflection_loop` runs independently of `cron.enabled`.
 - Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`. Each header names the speaker and their profile file: `## [<source>] <name> - <title> (<id>, <time>) [profile: <path or none>]`.
-- Only `brain/MEMORY.md`, `brain/USER.md`, `brain/memory/`, `brain/users/` (profiles), and non-shipped `brain/skills/` directories may be modified; the harness puts any other change of the reflection turn back to how it was when the turn started and reports it, alongside the diff of what reflection changed, to the Telegram DM of every admin. Nothing is committed: reflection's changes wait in `#inbox` like any turn's.
+- Only `brain/MEMORY.md`, `brain/memory/`, `brain/users/` (profiles), and non-shipped `brain/skills/` directories may be modified; the harness puts any other change of the reflection turn back to how it was when the turn started and reports it, alongside the diff of what reflection changed, to the Telegram DM of every admin. Nothing is committed: reflection's changes wait in `#inbox` like any turn's.
 
 ## Safe Restart with Rollback
 
@@ -162,6 +162,7 @@ Never hardcode model-facing prompts, system instructions, message wrappers, or M
 
 - Shipped English defaults live in `src/prompts/<name>.md`.
 - User overrides live in `$PRIS_ROOT/brain/prompts/<name>.md` and take precedence per file.
+- `harness-context` is empty as shipped. A deployment fills `brain/prompts/harness-context.md` with what is specific to its host (machine, services, extra tools); it is added to every system prompt after `harness`. Put such facts there and leave `harness` on the shipped default, so shipped changes to it are not shadowed.
 - `voice-context` is empty as shipped. A deployment fills `brain/prompts/voice-context.md` with reference context (for example a generated device map), which is added to the voice system prompt before `voice`.
 - Always load prompts through `pris.core.config.load_prompt(name, **values)`. Missing prompts or markers must raise loudly.
 
@@ -175,9 +176,11 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 - `$PRIS_ROOT/config.json["voice"]["follow_up"]` (optional second generic webhook with the same `{url, headers, body}` shape and `{{message}}` substitution, called instead of `announce` when the late reply ends with a question mark so the satellite can reopen the mic)
 - `$PRIS_ROOT/config.json["webhook"]` (inbound hooks, see Webhook Channel) and `$PRIS_ROOT/config.json["browser"]` (`novnc_url`, `vnc_password`)
 
-## Testing Web And Admin Changes
+## Testing
 
-The repo has no test suite. Verify web, admin and API changes on an isolated root, never on the live one:
+- `tests/` is a pytest suite. Run it from `src/` with the service's interpreter: `$PRIS_ROOT/.venv/bin/python -m pytest` (`pytest` comes with the `test` extra of `pyproject.toml`). `tests/conftest.py` makes one throwaway root with `pris init` before anything of `pris` is imported, so the live root is never touched; tests use real git and real SQLite and start no agent turn.
+- A change to users, the brain (snapshots, inbox, reverts, reflection paths), the git guard, turn options or an admin API route ships with its test. Run the suite before a restart.
+- The suite does not drive a browser or a real turn. Verify web and admin UI changes on an isolated root, never on the live one:
 
 1. Build a test root under `/tmp`: the changed `src/`, a copy of `brain/` with its `.git`, `config.json`, `.env`, and a `sqlite3 .backup` of `data/pris.db`.
 2. Create a linked admin session in the test database (e.g. via `websessions.create_session` + `db.set_web_session_user`) to get a `pris_session` cookie token.

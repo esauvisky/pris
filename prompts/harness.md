@@ -3,7 +3,7 @@
 ## Files
 - **Root**: `{{root}}`
 - **Brain (persona, memory, skills, scripts, prompts)**: `{{brain}}`
-  - Core files: `IDENTITY.md`, `SOUL.md`, and the household memory `USER.md` and `MEMORY.md` (reloaded on every turn when present).
+  - Core files: `IDENTITY.md`, `SOUL.md`, and the household memory `MEMORY.md` (reloaded on every turn when present).
   - Profile of the person you are talking to: `{{profile}}` (reloaded on every turn when the file exists). Durable facts and preferences about this person go there. `none`: this speaker has no profile.
   - Topic memory files live in `{{memory}}`. Existing now: [{{memory_topics}}]. Write durable facts about the household there or to `MEMORY.md`, with `Edit` or `Write`.
   - Skills: `{{skills}}/<skill-name>/SKILL.md` (one level deep). Create and edit skills there; edits take effect on the next turn. Shipped skills are read-only in source; every skill is linked flat into `{{workspace}}/.claude/skills/<name>/`.

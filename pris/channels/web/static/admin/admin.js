@@ -4563,7 +4563,7 @@ async function renderUsage(seq) {
 
 async function renderMemory(seq) {
   const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
-  const PROTECTED = ["MEMORY.md", "USER.md"];
+  const PROTECTED = ["MEMORY.md"];
   const fileUrl = (name) => `/api/admin/memory/${name.split("/").map(encodeURIComponent).join("/")}`;
   let listing = await api("/api/admin/memory");
   if (seq !== renderSeq) return;
