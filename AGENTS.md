@@ -12,9 +12,9 @@ src/
 ├── templates/              # starter persona files for `pris init`
 ├── skills/                 # shipped read-only skills (pris-development/)
 └── pris/
-    ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <preset> [telegram_id], passwd <user>
+    ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <preset> [telegram_id]
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
-    ├── passwd.py           # account CLI: add an account (`useradd`), set an admin panel password (`passwd`)
+    ├── passwd.py           # account CLI: add an account (`useradd`)
     ├── core/               # config, permissions, users, db, agent, runtime, commands, speculation, speech, brain, status, restart, websessions, skills
     ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
     └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system, purchases)
@@ -94,14 +94,14 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Users & Access
 
-- Accounts live in the `users` table (`pris/core/users.py`): name, optional Telegram id, optional admin panel password, a permission map with every key of `pris/core/permissions.py`, a skill checklist and a profile file. There are no roles: the presets Admin, Trusted and Guest only fill the toggles. Add the first account with `python -m pris useradd <name> <admin|trusted|guest> [telegram_id]`.
-- Two built-in rows, `voice` and `guest`, hold editable permission sets. They cannot be renamed, deleted, linked or given a password.
+- Accounts live in the `users` table (`pris/core/users.py`): name, optional Telegram id, a permission map with every key of `pris/core/permissions.py`, a skill checklist and a profile file. There are no roles: the presets Admin, Trusted and Guest only fill the toggles. Add the first account with `python -m pris useradd <name> <admin|trusted|guest> [telegram_id]`.
+- Two built-in rows, `voice` and `guest`, hold editable permission sets. They cannot be renamed, deleted or linked.
 - A turn runs as an `Actor` (user id, name, permission map, skill checklist, profile path), passed to `runtime.start_or_steer`. Web: the actor of the caller's session (its account when linked, a guest otherwise). Telegram: the account with the sender's Telegram id. Voice: the built-in user `voice`. Cron: the job's owner (or the system actor `cron` when ownerless). Reflection: the system actor `reflect`. Webhook: the user its hook names.
 - The system prompt is built per person: `IDENTITY.md` and `SOUL.md` always; `USER.md` and `MEMORY.md` only with `household_memory`; the person's profile file (`users/<name>.md`, or whatever `users.profile_path` holds); the harness prompt; on voice the voice prompts; and last a permission block from `prompts/permissions.md`, filled with one sentence per rule permission from `prompts/permission-rules.md` (an `allowed` and a `denied` sentence per key; a missing entry stops the turn). System actors get no block.
 - Locks read the actor's permission map: CLI tools (`shell`, `web_search`), external `mcp_servers` (each entry's optional `permission`; `shell` without one), built-in tools (`search_own` and `search_all`, `restart`, `reminders_own`, `message_people`, `paid_generation`). `ask_user` exists for everyone on interactive channels (`web`, `telegram`).
 - Channel and command locks: the bot serves an account only with `telegram_chat`; `POST /api/chat` needs `web_chat`; photos, documents and audio files need `uploads` on both (a Telegram voice note is speech and does not). `/model` and `/effort` need `choose_model`, `/restart` needs `restart`, `/cron` needs `reminders_own`: `commands.commands_for(actor)` lists what somebody may run, `/api/commands` returns it, and a command outside it answers `not allowed.`. On the admin panel, `POST`/`DELETE /api/admin/restart` need `restart` (`#status` hides the restart buttons without it) and `GET /api/admin/browser` needs `logged_in_browser` (the `#browser` nav link is hidden without it). Voice has no slash commands and no uploads.
 - A message steers a running turn only when it comes from the same actor. Another person's message waits for the turn to end.
-- `/admin` and `/api/admin/*` require a signed HttpOnly cookie (`web.session_secret`) of an account that holds `admin_panel` and has a password (`python -m pris passwd <name>`). The Users page and its API also need `manage_users`. Failed logins are throttled per IP.
+- `/admin` and `/api/admin/*` require a linked web session (`pris_session`) whose account holds `admin_panel` (unlinked or missing sessions redirect `/admin` to `/` and return `401` on `/api/admin/*`; linked accounts without `admin_panel` get `403`). The web chat shows an Admin panel icon in the header when `me.admin_panel` is true. The Users page and its API also need `manage_users`.
 - Admins are the accounts that hold `manage_users`. What a turn without a chat of its own has to report (brain diffs of voice, cron, webhook and continuation turns, reflection reports, restart alerts) goes to the Telegram DM of every admin that has a Telegram id.
 - `config.json` with a `users`, `web.username`, `mcp_servers.*.restricted`, or `webhook.hooks.*.full_access` key fails to load.
 - The web chat asks each visitor for a name: `POST /api/session` creates a `web_sessions` row and sets the HttpOnly cookie `pris_session` (random token, stored as SHA-256, one year). Every chat route depends on `identity.require_session` and serves only the caller's conversations; a foreign conversation id answers 404.
@@ -116,7 +116,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 ## Admin Panel
 
 - `/admin` is a hash-routed SPA (`#status`, `#users`, `#agents`, `#prompts`, `#history`, `#usage`, `#memory`, `#browser`, `#cron`, `#brain`, `#skills`, `#config`, `#logs`) backed by `/api/admin/*` and protected by admin session auth.
-- `#users` lists the accounts and the built-ins `voice` and `guest` (needs `manage_users`, like its API). `#users/<id>` edits name, Telegram id, admin panel password and the permission map (presets, group toggles, one toggle or number per permission, each marked `lock` or `rule`). `#users/<id>/profile` edits the person's profile file in the file workbench.
+- `#users` lists the accounts and the built-ins `voice` and `guest` (needs `manage_users`, like its API). `#users/<id>` edits name, Telegram id and the permission map (presets, group toggles, one toggle or number per permission, each marked `lock` or `rule`). `#users/<id>/profile` edits the person's profile file in the file workbench.
 - Every write goes through `pris.core`; `config.json` and `.env` are written atomically with mode `0o600`.
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
 - `#prompts`, `#skills` and `#memory` share one file workbench (`createWorkbench` in `admin.js`): resizable list, history and editor columns. The history lists the brain commits that touched the file (`GET /api/admin/file-history?kind=&name=`, `kind` is `persona`, `prompt`, `skill`, `memory` or `profile` (`name` is then the user id and the request needs `manage_users`)); an entry opens a side-by-side before/after view (`GET /api/admin/file-history/{sha}`) whose right side is editable and saves as the current file in a new commit. The server derives the brain path from `kind` and `name`. A doc may carry a proposal (only `#skills` does): a held change shown side by side with Accept and Discard.
@@ -188,9 +188,9 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 The repo has no test suite. Verify web, admin and API changes on an isolated root, never on the live one:
 
 1. Build a test root under `/tmp`: the changed `src/`, a copy of `brain/` with its `.git`, `config.json`, `.env`, and a `sqlite3 .backup` of `data/pris.db`.
-2. Set a throwaway admin password there: `echo <password> | PRIS_ROOT=<test root> PYTHONPATH=<test root>/src python -m pris passwd <admin>`.
+2. Create a linked admin session in the test database (e.g. via `websessions.create_session` + `db.set_web_session_user`) to get a `pris_session` cookie token.
 3. Start only the web app on a spare loopback port, so no Telegram, voice, cron or agent turn runs: `PRIS_ROOT=<test root> PYTHONPATH=<test root>/src python -c "import uvicorn; from pris.channels.web.app import web_app; uvicorn.run(web_app, host='127.0.0.1', port=19119)"`.
-4. API: log in with `curl -c <jar> -d "username=...&password=..." /admin/login`, then compare responses with `git` run in the test brain. Check the rejections too (bad names, path traversal, unknown ids, no cookie).
+4. API: pass `-b "pris_session=<token>"` to `curl`, then compare responses with `git` run in the test brain. Check the rejections too (bad names, path traversal, unknown ids, no cookie, non-admin session).
 5. UI: drive headless Chrome (Playwright with `channel="chrome"`) against that port, through a tunnel when the browser is on another machine. Log in, exercise the page, assert on the DOM and on the commits in the test brain, and fail on console or page errors. Take screenshots at a wide and a narrow viewport and look at them.
 6. Reset the test brain to its starting commit before each run, so a run does not depend on the edits an earlier run saved.
 7. Afterwards stop the web process and the tunnel and delete the test root.

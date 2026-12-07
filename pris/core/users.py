@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pris.core import brain, db
 from pris.core import permissions as catalog
-from pris.core.config import BRAIN_DIR, Config, ensure_session_secret, hash_password, load_config
+from pris.core.config import BRAIN_DIR, Config, load_config
 from pris.core.permissions import Value
 
 VOICE_ID = "voice"
@@ -28,7 +28,6 @@ class User:
     name: str
     kind: str                           # "account" | "builtin"
     telegram_id: str | None
-    password_hash: str | None
     permissions: dict[str, Value]       # validated: every catalog key
     skills: str | list[str]             # "all" or sorted names
     profile_path: str | None            # brain-relative POSIX path; None for built-ins
@@ -63,7 +62,6 @@ def _user(row: dict) -> User:
         name=row["name"],
         kind=row["kind"],
         telegram_id=row["telegram_id"],
-        password_hash=row["password_hash"],
         permissions=catalog.validate(json.loads(row["permissions"])),
         skills=catalog.validate_skills(json.loads(row["skills"])),
         profile_path=row["profile_path"],
@@ -122,7 +120,6 @@ def create_user(name: str, *, preset: str, telegram_id: str | None) -> User:
         "name_key": name.casefold(),
         "kind": "account",
         "telegram_id": telegram_id,
-        "password_hash": None,
         "permissions": json.dumps(perms),
         "skills": json.dumps(catalog.PRESET_SKILLS[preset]),
         "profile_path": profile_path,
@@ -206,18 +203,6 @@ def set_telegram_id(user_id: str, telegram_id: str | None) -> User:
         raise FileExistsError(f"telegram id {telegram_id} belongs to {other['name']}")
     db.update_user_row(user_id, telegram_id=telegram_id, linked_at=time.time())
     return get_user(user_id)
-
-
-def set_password(user_id: str, password: str) -> bool:
-    """Sets an account's admin panel password. Returns True when web.session_secret had to be generated.
-    KeyError on an unknown id; ValueError on a built-in, an empty password, or when web is not configured."""
-    user = get_user(user_id)
-    if user.kind == "builtin":
-        raise ValueError("a built-in user cannot have a password")
-    password_hash = hash_password(password)
-    generated_secret = ensure_session_secret()
-    db.update_user_row(user_id, password_hash=password_hash)
-    return generated_secret
 
 
 def delete_user(user_id: str, *, acting_user_id: str | None) -> None:

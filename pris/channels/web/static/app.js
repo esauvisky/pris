@@ -23,6 +23,7 @@ const linkDialog = document.getElementById("link-dialog");
 const linkNote = document.getElementById("link-note");
 const linkCode = document.getElementById("link-code");
 const browserBtn = document.getElementById("browser-btn");
+const adminBtn = document.getElementById("admin-btn");
 const behindDrawer = [document.querySelector("main"), historyBtn, document.getElementById("identity"), shareBtn, document.getElementById("new-btn")];
 
 let current = null;   // conversation id
@@ -1494,6 +1495,7 @@ function applyMe(data) {
   attachBtn.hidden = !me.uploads;
   linkBtn.hidden = me.linked;
   browserBtn.hidden = !me.browser;
+  adminBtn.hidden = !me.admin_panel;
 }
 
 // Runs once this browser has a session: on load with a cookie, or after the name prompt.

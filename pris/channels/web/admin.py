@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
-from pris.channels.web.auth import require_admin, require_permission, set_admin_cookie
+from pris.channels.web.auth import require_admin, require_permission
 from pris.core import brain, db, permissions, restart, runtime, skills, status, users, websessions
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
@@ -68,10 +68,6 @@ class UserUpdateIn(BaseModel):
 
 class TelegramIn(BaseModel):
     telegram_id: str | None
-
-
-class PasswordIn(BaseModel):
-    password: str
 
 
 class SubagentIn(BaseModel):
@@ -144,7 +140,6 @@ def _user_view(user: User, last_activity: dict[str, float]) -> dict:
         "kind": user.kind,
         "label": users.BUILTIN_LABELS[user.id] if user.kind == "builtin" else user.name,
         "telegram_id": user.telegram_id,
-        "has_password": user.password_hash is not None,
         "permissions": user.permissions,
         "skills": user.skills,
         "profile_path": user.profile_path,
@@ -464,25 +459,6 @@ def install_admin_routes(app: FastAPI) -> None:
         except FileExistsError as e:
             raise HTTPException(409, str(e)) from e
         return _user_view(user, db.last_activity_by_user())
-
-    @app.post("/api/admin/users/{user_id}/password")
-    def admin_set_user_password(
-        user_id: str,
-        body: PasswordIn,
-        request: Request,
-        response: Response,
-        admin: User = Depends(require_permission("manage_users")),
-    ) -> dict:
-        try:
-            users.set_password(user_id, body.password)
-        except KeyError as e:
-            raise HTTPException(404, "user not found") from e
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        # An admin changed their own password: the cookie carries its fingerprint and is signed again.
-        if user_id == admin.id:
-            set_admin_cookie(response, request, load_config(), users.get_user(user_id))
-        return {"ok": True, "id": user_id, "has_password": True}
 
     @app.delete("/api/admin/users/{user_id}")
     def admin_delete_user(user_id: str, admin: User = Depends(require_permission("manage_users"))) -> dict:

@@ -1,6 +1,5 @@
 import json
 import os
-import secrets
 import shutil
 from pathlib import Path
 
@@ -39,7 +38,6 @@ def init_root(root: Path) -> None:
         shutil.copyfile(TEMPLATES_DIR / name, brain_dir / name)
 
     cfg = json.loads((SRC_DIR / "config.example.json").read_text(encoding="utf-8"))
-    cfg["web"]["session_secret"] = secrets.token_hex(32)
     config_bytes = (json.dumps(cfg, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     for path, content in ((config_path, config_bytes), (root / ".env", b"")):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -57,8 +55,7 @@ def init_root(root: Path) -> None:
     print(f"Initialized pris root at {root}")
     print("Next steps:")
     print(f"  1. Edit {config_path} (LLM credentials, enabled channels).")
-    print(f"  2. Add the first admin: PRIS_ROOT={root} python -m pris useradd alice admin [telegram_id]")
-    print(f"  3. Set its admin panel password: PRIS_ROOT={root} python -m pris passwd alice")
-    print(f"  4. Add secrets to {root / '.env'} if needed.")
-    print(f"  5. Customize persona files in {brain_dir}.")
-    print(f"  6. Run: PRIS_ROOT={root} python -m pris")
+    print(f"  2. Add the first admin: PRIS_ROOT={root} python -m pris useradd alice admin <telegram_id>")
+    print(f"  3. Add secrets to {root / '.env'} if needed.")
+    print(f"  4. Customize persona files in {brain_dir}.")
+    print(f"  5. Run: PRIS_ROOT={root} python -m pris")

@@ -242,7 +242,7 @@ async function api(path, opts) {
   }
   const r = await fetch(path, fetchOpts);
   if (r.status === 401) {
-    location.href = "/admin/login";
+    location.href = "/";
     throw new AuthRedirectError("admin authentication required");
   }
   if (!r.ok) {
@@ -891,41 +891,6 @@ function userTelegramForm(user, onDone, onCancel) {
   );
 }
 
-// Form that sets an account's admin panel password. onDone runs after a save, onCancel on Cancel.
-function userPasswordForm(user, onDone, onCancel) {
-  const pw1 = el("input", { type: "password", id: "up-new", required: true, autocomplete: "new-password" });
-  const pw2 = el("input", { type: "password", id: "up-confirm", required: true, autocomplete: "new-password" });
-  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Set password" });
-  return el(
-    "form",
-    {
-      className: "user-form",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(saveBtn, async () => {
-          if (pw1.value !== pw2.value) throw new Error("Passwords do not match.");
-          await api(`/api/admin/users/${encodeURIComponent(user.id)}/password`, { method: "POST", body: { password: pw1.value } });
-          await onDone();
-          showOk(`Password updated for ${user.name}.`);
-        });
-      },
-    },
-    el("h3", { className: "subsection-title", textContent: `Admin panel password: ${user.name}` }),
-    el(
-      "div",
-      { className: "form-grid" },
-      el("div", { className: "field" }, el("label", { for: "up-new", textContent: "New password" }), pw1),
-      el("div", { className: "field" }, el("label", { for: "up-confirm", textContent: "Confirm password" }), pw2),
-    ),
-    el(
-      "div",
-      { className: "head-actions user-form-actions" },
-      el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: onCancel }),
-      saveBtn,
-    ),
-  );
-}
-
 async function renderUsers(seq, param) {
   // #users is the list, #users/<id> the page of one user, #users/<id>/profile the editor of that user's profile.
   if (param !== null && param.endsWith("/profile")) return renderUserProfile(seq, param.slice(0, -"/profile".length));
@@ -999,7 +964,7 @@ async function renderUsers(seq, param) {
     if (isSelf) tags.push(badge("you", "accent"));
     if (!isAccount) tags.push(badge("built-in", "muted"));
 
-    // Built-ins cannot be linked, given a password or deleted.
+    // Built-ins cannot be linked or deleted.
     const actions = [];
     if (isAccount) {
       const delBtn = el("button", {
@@ -1019,16 +984,13 @@ async function renderUsers(seq, param) {
       });
       actions.push(
         el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Telegram", onClick: () => showForm(userTelegramForm(u, reload, closeForm)) }),
-        el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Password", onClick: () => showForm(userPasswordForm(u, reload, closeForm)) }),
         delBtn,
       );
     }
 
     let telegramCell = el("span", { className: "muted", textContent: "-" });
-    let passwordCell = el("span", { className: "muted", textContent: "-" });
     if (isAccount) {
       telegramCell = u.telegram_id !== null ? el("span", { className: "mono", textContent: u.telegram_id }) : badge("not linked", "muted");
-      passwordCell = u.has_password ? badge("set", "ok") : badge("not set", "muted");
     }
 
     return el(
@@ -1037,7 +999,6 @@ async function renderUsers(seq, param) {
       el("td", null, el("div", { className: "badge-row" }, el("a", { href: `#users/${encodeURIComponent(u.id)}`, textContent: u.label }), tags)),
       el("td", null, preset !== null ? badge(preset, preset === "admin" ? "accent" : "muted") : badge("custom", "warn")),
       el("td", null, telegramCell),
-      el("td", null, passwordCell),
       el("td", null, timeEl(u.last_activity_at)),
       el("td", { className: "actions" }, el("div", { className: "actions-inner" }, actions)),
     );
@@ -1061,7 +1022,6 @@ async function renderUsers(seq, param) {
             el("th", { textContent: "Name" }),
             el("th", { textContent: "Permissions" }),
             el("th", { textContent: "Telegram" }),
-            el("th", { textContent: "Password" }),
             el("th", { textContent: "Last activity" }),
             el("th", { className: "actions", textContent: "Actions" }),
           ),
@@ -1208,17 +1168,6 @@ async function renderUserDetail(seq, userId) {
       el(
         "div",
         { className: "user-row" },
-        el("span", { className: "user-row-label", textContent: "Admin panel password" }),
-        user.has_password ? badge("set", "ok") : badge("not set", "muted"),
-        el(
-          "div",
-          { className: "head-actions" },
-          el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Set password", onClick: () => showForm(userPasswordForm(user, reload, closeForm)) }),
-        ),
-      ),
-      el(
-        "div",
-        { className: "user-row" },
         el("span", { className: "user-row-label", textContent: "Account" }),
         el("span", { className: "muted", textContent: `Created ${fmtTime(user.created_at)}` }),
         el("div", { className: "head-actions" }, delBtn),
@@ -1227,7 +1176,7 @@ async function renderUserDetail(seq, userId) {
   } else {
     builtinNote = el("div", {
       className: "muted user-builtin-note",
-      textContent: "Built-in entry: it holds a permission set and cannot be renamed, linked, given a password or deleted.",
+      textContent: "Built-in entry: it holds a permission set and cannot be renamed, linked or deleted.",
     });
   }
 
@@ -3972,11 +3921,6 @@ async function renderConfig(seq) {
         el("div", { className: "field" }, el("label", { textContent: "Port" }), webPort),
         el("div", { className: "field" }, el("label", { textContent: "Title" }), webTitle),
         el("div", { className: "field full" }, el("label", { textContent: "Starter example prompts (one per line)" }), webExamples),
-        el(
-          "div",
-          { className: "field full" },
-          el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Session secret:" }), cfg.web.has_session_secret ? badge("configured", "ok") : badge("not set", "warn")),
-        ),
       ),
       el(
         "div",
@@ -4699,12 +4643,12 @@ async function renderLogs(seq) {
       if (es !== source || paused) return;
       disconnected = true;
       setStatus("Reconnecting", "warn");
-      // Probe auth on stream error so an expired admin session redirects cleanly to /admin/login.
+      // Probe auth on stream error so an expired or revoked admin session redirects cleanly to /.
       try {
         const probe = await fetch("/api/admin/me", { headers: { Accept: "application/json" } });
-        if (probe.status === 401) {
+        if (probe.status === 401 || probe.status === 403) {
           closeStream();
-          location.href = "/admin/login";
+          location.href = "/";
         }
       } catch (err) {
         console.warn("Log stream auth probe failed:", err);

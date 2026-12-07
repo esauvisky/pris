@@ -20,9 +20,9 @@ Top-level under `$PRIS_ROOT/src`:
 - `skills/`: shipped read-only skills (`pris-development/SKILL.md`), symlinked into `$PRIS_ROOT/brain/skills/` at startup.
 
 Python package `pris/`:
-- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|trusted|guest> [telegram_id]`, `passwd <user>`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
+- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|trusted|guest> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
 - `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
-- `pris/passwd.py`: account CLI (`python -m pris useradd ...`, `python -m pris passwd <user>`).
+- `pris/passwd.py`: account CLI (`python -m pris useradd ...`).
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
 - `pris/core/permissions.py`: permission catalog, presets, validation, tool-set and brain-path checks, the per-person permission block of the system prompt (imports nothing from `pris` at module level).
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
@@ -38,7 +38,7 @@ Python package `pris/`:
 - `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
 - `pris/core/websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, redeeming a code (attach or create the account, move the guest's conversations), wrong-code throttle per Telegram id.
 - `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`; every chat route takes the caller's session (`require_session`) and serves only that person's conversations.
-- `pris/channels/web/auth.py`: `/admin/login`, `/admin/logout`, scrypt verification, signed HttpOnly cookie, IP throttling, `require_admin`, `require_permission(key)`.
+- `pris/channels/web/auth.py`: `/admin` and `/api/admin/*` session auth middleware (linked `pris_session` + `admin_panel`), `/admin/logout`, `/api/admin/me`, `require_admin`, `require_permission(key)`.
 - `pris/channels/web/identity.py`: `pris_session` cookie, `require_session` (session plus actor of every chat route), `/api/me`, `/api/session`, `/api/link-code`, `/api/browser`.
 - `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).
 - `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).

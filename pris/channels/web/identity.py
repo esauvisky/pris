@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from pris.channels.web.auth import _is_secure_request
 from pris.core import permissions, websessions
 from pris.core.config import Config, load_config
 from pris.core.users import Actor
@@ -25,7 +24,16 @@ class SessionIn(BaseModel):
     name: str
 
 
-def _current_session(request: Request) -> WebSession | None:
+def is_secure_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    # Reverse proxies forward the original scheme in X-Forwarded-Proto.
+    if "x-forwarded-proto" in request.headers:
+        return request.headers["x-forwarded-proto"].split(",", 1)[0].strip().lower() == "https"
+    return False
+
+
+def current_session(request: Request) -> WebSession | None:
     # The cookie is absent on a first visit.
     if SESSION_COOKIE_NAME not in request.cookies:
         return None
@@ -34,7 +42,7 @@ def _current_session(request: Request) -> WebSession | None:
 
 def require_session(request: Request) -> WebIdentity:
     """FastAPI dependency of every web chat route: the caller's session and the actor its turns run as."""
-    session = _current_session(request)
+    session = current_session(request)
     if session is None:
         raise HTTPException(401, "no session")
     return WebIdentity(session, websessions.actor_for_session(session))
@@ -42,11 +50,13 @@ def require_session(request: Request) -> WebIdentity:
 
 def me_view(cfg: Config, ident: WebIdentity) -> dict:
     perms = ident.actor.permissions
+    linked = ident.session.user_id is not None
     return {
         "name": ident.actor.name,
-        "linked": ident.session.user_id is not None,
+        "linked": linked,
         "uploads": permissions.allows(perms, "uploads"),
         "browser": permissions.allows(perms, "logged_in_browser") and cfg.browser is not None,
+        "admin_panel": linked and permissions.allows(perms, "admin_panel"),
     }
 
 
@@ -57,7 +67,7 @@ def install_identity_routes(app: FastAPI) -> None:
 
     @app.post("/api/session", status_code=201)
     def create_session(body: SessionIn, request: Request, response: Response) -> dict:
-        if _current_session(request) is not None:
+        if current_session(request) is not None:
             raise HTTPException(409, "session exists")
         try:
             session, token = websessions.create_session(body.name)
@@ -70,7 +80,7 @@ def install_identity_routes(app: FastAPI) -> None:
             path="/",
             httponly=True,
             samesite="lax",
-            secure=_is_secure_request(request),
+            secure=is_secure_request(request),
         )
         return me_view(load_config(), WebIdentity(session, websessions.actor_for_session(session)))
 

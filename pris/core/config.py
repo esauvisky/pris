@@ -1,6 +1,4 @@
 import copy
-import hashlib
-import hmac
 import json
 import math
 import os
@@ -50,11 +48,6 @@ DEFAULT_VOICE_OPENERS: tuple[str, ...] = (
     "[fast] Hmm, one moment, let me check that quickly and get back to you.",
     "[fast] Just a moment, let me see that with care and I'll get back to you.",
 )
-SCRYPT_N = 16384
-SCRYPT_R = 8
-SCRYPT_P = 1
-SCRYPT_DKLEN = 32
-SCRYPT_MAXMEM = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -86,7 +79,6 @@ class SessionResetConfig:
 class WebConfig:
     host: str
     port: int
-    session_secret: str | None
     title: str
     examples: tuple[str, ...]
 
@@ -264,8 +256,6 @@ class Config:
     def secret_values(self) -> tuple[str, ...]:
         """Known secret strings (>=8 chars) from config.json and .env to scrub from visible output."""
         candidates: list[str] = [self.llm.api_key]
-        if self.web is not None and self.web.session_secret is not None:
-            candidates.append(self.web.session_secret)
         if self.telegram is not None:
             candidates.append(self.telegram.bot_token)
         if self.voice is not None:
@@ -349,14 +339,11 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
 def _parse_web(raw_web: dict) -> WebConfig:
     if "username" in raw_web:
         raise ValueError("web.username is gone: the web chat asks each visitor for a name")
-    # session_secret is optional by design (None until `pris init` or `pris passwd` generates it).
-    session_secret = raw_web["session_secret"] if "session_secret" in raw_web else None
-    if session_secret is not None and (not isinstance(session_secret, str) or len(session_secret) < 32):
-        raise ValueError("web.session_secret must be a string of at least 32 characters")
+    if "session_secret" in raw_web:
+        raise ValueError("web.session_secret is gone: admin auth uses the linked web session")
     return WebConfig(
         host=raw_web["host"],
         port=int(raw_web["port"]),
-        session_secret=session_secret,
         # title and examples are optional UI customization fields.
         title=raw_web["title"] if "title" in raw_web else "Pris",
         examples=tuple(raw_web["examples"]) if "examples" in raw_web else (),
@@ -588,54 +575,6 @@ def load_config() -> Config:
     return _parse_config(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
 
 
-def hash_password(password: str) -> str:
-    """Hashes password with stdlib hashlib.scrypt. Raises ValueError on empty password.
-    Format: 'scrypt$<n>$<r>$<p>$<salt_hex>$<dk_hex>' (16-byte random salt, 32-byte key)."""
-    if not password:
-        raise ValueError("password must not be empty")
-    salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(
-        password.encode("utf-8"),
-        salt=salt,
-        n=SCRYPT_N,
-        r=SCRYPT_R,
-        p=SCRYPT_P,
-        maxmem=SCRYPT_MAXMEM,
-        dklen=SCRYPT_DKLEN,
-    )
-    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${dk.hex()}"
-
-
-def verify_password(password: str, stored_hash: str) -> bool:
-    """Verifies password against a 'scrypt$...' hash using hmac.compare_digest.
-    Raises ValueError on malformed or unsupported hash format."""
-    parts = stored_hash.split("$")
-    if len(parts) != 6 or parts[0] != "scrypt":
-        raise ValueError("unsupported password hash format")
-    n = int(parts[1])
-    r = int(parts[2])
-    p = int(parts[3])
-    if not re.fullmatch(r"[0-9a-fA-F]+", parts[4]) or not re.fullmatch(r"[0-9a-fA-F]+", parts[5]):
-        raise ValueError("malformed password hash")
-    salt = bytes.fromhex(parts[4])
-    expected = bytes.fromhex(parts[5])
-    dk = hashlib.scrypt(
-        password.encode("utf-8"),
-        salt=salt,
-        n=n,
-        r=r,
-        p=p,
-        maxmem=SCRYPT_MAXMEM,
-        dklen=len(expected),
-    )
-    return hmac.compare_digest(dk, expected)
-
-
-def generate_session_secret() -> str:
-    """Returns a fresh 64-character hex secret (secrets.token_hex(32))."""
-    return secrets.token_hex(32)
-
-
 def _write_text_atomic_600(path: Path, payload: str) -> None:
     tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -667,21 +606,6 @@ def save_config(raw: dict) -> Config:
     cfg = _parse_config(raw)
     save_raw_config(raw)
     return cfg
-
-
-def ensure_session_secret() -> bool:
-    """Generates and saves web.session_secret when it is None. Returns True when it did. Raises ValueError
-    when web is not configured."""
-    cfg = load_config()
-    if cfg.web is None:
-        raise ValueError("web is not configured")
-    # None until `pris init` or the first admin password generates it.
-    if cfg.web.session_secret is not None:
-        return False
-    raw = copy.deepcopy(cfg.raw)
-    raw["web"]["session_secret"] = generate_session_secret()
-    save_config(raw)
-    return True
 
 
 def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
@@ -716,8 +640,7 @@ def update_agents(agents: dict[str, dict]) -> Config:
 
 def masked_config_view(cfg: Config) -> dict:
     """Returns a JSON-serializable view of known config sections (excluding agents) with
-    every secret masked as SECRET_MASK and web.session_secret omitted (replaced by bool
-    'has_session_secret'). Unknown top-level sidecar sections are never included."""
+    every secret masked as SECRET_MASK. Unknown top-level sidecar sections are never included."""
     web_view = (
         {"enabled": False}
         if cfg.web is None
@@ -725,7 +648,6 @@ def masked_config_view(cfg: Config) -> dict:
             "enabled": True,
             "host": cfg.web.host,
             "port": cfg.web.port,
-            "has_session_secret": cfg.web.session_secret is not None,
             "title": cfg.web.title,
             "examples": list(cfg.web.examples),
         }
@@ -902,7 +824,7 @@ def _resolve_voice_webhook(hook, old: VoiceAnnounceConfig | None, path: str) -> 
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
     {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'mcp_servers'}
-    to a copy of cfg.raw, preserves unknown sidecar sections and web.session_secret, resolves
+    to a copy of cfg.raw, preserves unknown sidecar sections, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config."""
     if not isinstance(patch, dict):
         raise ValueError("config patch must be an object")
@@ -958,8 +880,6 @@ def update_config_sections(patch: dict) -> Config:
             raise ValueError("cannot disable web from the admin panel")
         if not isinstance(web, dict):
             raise ValueError("web must be an object")
-        if "session_secret" in web:
-            raise ValueError("web.session_secret cannot be modified via config update")
         for field in ("host", "port"):
             if field not in web:
                 raise ValueError(f"web.{field} is required")
@@ -967,8 +887,6 @@ def update_config_sections(patch: dict) -> Config:
             "host": _require_nonempty_str(web["host"], "web.host"),
             "port": _require_port(web["port"], "web.port"),
         }
-        if cfg.web is not None and cfg.web.session_secret is not None:
-            new_web["session_secret"] = cfg.web.session_secret
         if "title" in web:
             if not isinstance(web["title"], str):
                 raise ValueError("web.title must be a string")

@@ -169,7 +169,7 @@ def conversation_file(
     request: Request,
 ) -> FileResponse:
     # Two readers: an admin (the History page shows everybody's files) and the conversation's owner.
-    if current_admin(request, load_config()) is None:
+    if current_admin(request) is None:
         _owned(conversation_id, require_session(request))
     elif db.get_conversation(conversation_id) is None:
         raise HTTPException(404, "conversation not found")

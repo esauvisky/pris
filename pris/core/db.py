@@ -122,7 +122,6 @@ CREATE TABLE IF NOT EXISTS users (
     name_key      TEXT NOT NULL UNIQUE,        -- name.casefold()
     kind          TEXT NOT NULL CHECK (kind IN ('account', 'builtin')),
     telegram_id   TEXT UNIQUE,                 -- numeric string; NULL = no Telegram; always NULL for built-ins
-    password_hash TEXT,                        -- 'scrypt$...'; NULL = no admin panel password
     permissions   TEXT NOT NULL,               -- JSON object with every catalog key
     skills        TEXT NOT NULL,               -- JSON: "all" or a sorted list of skill names
     profile_path  TEXT,                        -- brain-relative POSIX path; NULL for built-ins
@@ -191,8 +190,8 @@ def _seed_builtin_users() -> None:
     now = time.time()
     for user_id, preset_name in (("voice", "trusted"), ("guest", "guest")):
         _conn.execute(
-            "INSERT OR IGNORE INTO users (id, name, name_key, kind, telegram_id, password_hash, permissions, skills, "
-            "profile_path, created_at, linked_at) VALUES (?, ?, ?, 'builtin', NULL, NULL, ?, ?, NULL, ?, NULL)",
+            "INSERT OR IGNORE INTO users (id, name, name_key, kind, telegram_id, permissions, skills, "
+            "profile_path, created_at, linked_at) VALUES (?, ?, ?, 'builtin', NULL, ?, ?, NULL, ?, NULL)",
             (user_id, user_id, user_id, json.dumps(permissions.preset(preset_name)),
              json.dumps(permissions.PRESET_SKILLS[preset_name]), now),
         )
@@ -1137,16 +1136,16 @@ def conversations_in_window(
 
 
 _USER_UPDATABLE = frozenset(
-    {"name", "name_key", "telegram_id", "password_hash", "permissions", "skills", "profile_path", "linked_at"}
+    {"name", "name_key", "telegram_id", "permissions", "skills", "profile_path", "linked_at"}
 )
 
 
 def insert_user(row: dict) -> None:
-    """row has the 11 users columns. permissions and skills are JSON strings. sqlite3.IntegrityError on a
+    """row has the 10 users columns. permissions and skills are JSON strings. sqlite3.IntegrityError on a
     duplicate id, name_key or telegram_id."""
     _conn.execute(
-        "INSERT INTO users (id, name, name_key, kind, telegram_id, password_hash, permissions, skills, "
-        "profile_path, created_at, linked_at) VALUES (:id, :name, :name_key, :kind, :telegram_id, :password_hash, "
+        "INSERT INTO users (id, name, name_key, kind, telegram_id, permissions, skills, "
+        "profile_path, created_at, linked_at) VALUES (:id, :name, :name_key, :kind, :telegram_id, "
         ":permissions, :skills, :profile_path, :created_at, :linked_at)",
         row,
     )
