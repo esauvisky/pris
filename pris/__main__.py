@@ -14,7 +14,7 @@ async def main() -> None:
     import uvicorn
 
     from pris.channels.cron import reflection_loop
-    from pris.core import brain, db, restart, status, users
+    from pris.core import brain, db, restart, skills, status, users
     from pris.core.config import CHANNEL_AGENT, load_config
     from pris.core.runtime import RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer
 
@@ -28,7 +28,7 @@ async def main() -> None:
 
     db.clear_active_turns()
     restart.record_running_commit()
-    brain.sync_shipped_skills()
+    skills.sync_workspace_skills()
     pending_continuation = restart.consume_request()
 
     stop_event = asyncio.Event()

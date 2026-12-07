@@ -3459,7 +3459,7 @@ async function renderSkills(seq) {
         ),
       );
     }
-    // Archived skills are in brain/skills-archive/: listed by name only, the page cannot restore one.
+    // Archived skills are in brain/skills/archive/: listed by name only, the page cannot restore one.
     if (archived.length > 0) {
       listScroll.append(el("div", { className: "list-group-title", textContent: "Archived" }));
       for (const name of archived) listScroll.append(el("div", { className: "tier-archived mono", textContent: name }));
@@ -3531,7 +3531,7 @@ async function renderSkills(seq) {
       textContent: "Archive",
       onClick: () => {
         if (!wb.confirmDiscard()) return;
-        if (!confirm(`Archive "${s.name}"? It moves to brain/skills-archive/ and Pris can no longer load it.`)) return;
+        if (!confirm(`Archive "${s.name}"? It moves to brain/skills/archive/ and Pris can no longer load it.`)) return;
         runAction(archiveBtn, async () => {
           const res = await api(`${url}/archive`, { method: "POST" });
           showOk(`Archived ${s.name} (${res.commit.slice(0, 7)}).`);

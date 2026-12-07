@@ -310,12 +310,13 @@ def _gate_brain(conversation_id: str, run: Run) -> None:
     def is_allowed(rel: str) -> bool:
         return any(_turn_may_change(r.turn, rel) for r in RUNS.values() if r is run or not r.turn.finished)
 
-    held = skills.divert_approved_changes(BRAIN_DIR, lambda name: is_allowed(f"skills/{name}/SKILL.md"))
+    held = skills.divert_approved_changes(BRAIN_DIR, lambda name: is_allowed(f"skills/learned/{name}/SKILL.md"))
     if held and not run.turn.finished:
         db.append_event(conversation_id, {"type": "notice", "text": f"approved skill changes held as proposals: {', '.join(held)}"})
     reverted = brain.revert_disallowed(BRAIN_DIR, is_allowed)
     if reverted and not run.turn.finished:
         db.append_event(conversation_id, {"type": "notice", "text": f"reverted disallowed brain changes: {', '.join(reverted)}"})
+    skills.sync_workspace_skills()
 
 
 async def _drive(conversation_id: str, run: Run, title: str) -> None:

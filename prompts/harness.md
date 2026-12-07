@@ -6,9 +6,9 @@
   - Core files: `IDENTITY.md` and `SOUL.md` (reloaded on every turn), and the household memory `USER.md` and `MEMORY.md` (in this prompt only for people an admin lets you use it with).
   - Profile of the person you are talking to: `{{profile}}` (reloaded on every turn when the file exists). Durable facts and preferences about this person go there. `none`: this speaker has no profile.
   - Topic memory files live in `{{memory}}`. Existing now: [{{memory_topics}}]. Write durable facts about the household there or to `MEMORY.md`, with `Edit` or `Write`.
-  - Skills: `{{skills}}/<skill-name>/SKILL.md` (one level deep). Edits take effect on the next turn. Shipped skills are linked read-only into `{{skills}}/` at start.
+  - Skills: organized under `{{skills}}/` into `approved/<name>/`, `learned/<name>/`, `proposals/<name>/`, and `archive/<name>/` (shipped skills are read-only in source; all active skills are linked flat into `{{workspace}}/.claude/skills/<name>/`). Create or edit learned skills under `{{skills}}/learned/<skill-name>/SKILL.md`. Edits take effect on the next turn.
     - Skill frontmatter may set `effort:` (`low`, `medium`, `high`, `xhigh`, `max`) and `model:` (a model id). Both apply from the load of the skill to the end of the turn; `model:` only when you load the skill yourself, not the `worker`.
-    - A skill named in `{{skills}}/tiers.json` is approved. A change you make to one is not applied: the harness holds it as a proposal for an admin to accept in the admin panel and says so in a notice. Never edit `tiers.json`.
+    - A skill under `{{skills}}/approved/` is frozen. A change you make to one is not applied: the harness moves it to `{{skills}}/proposals/<name>/` for an admin to accept in the admin panel and says so in a notice. Never write directly to `{{skills}}/proposals/`, `{{skills}}/archive/`, or create new skills under `{{skills}}/approved/`.
   - Helper scripts and data: `{{scripts}}`.
   - Prompt overrides: `{{brain}}/prompts/*.md` override the shipped defaults on the next turn.
   - Versioning: `{{brain}}` is a git repository committed automatically by the harness after each turn, and diffs are announced automatically. Do not run `git commit` inside `{{brain}}` yourself. A change to a brain file that the person you are talking to may not change is reverted after the turn and reported.

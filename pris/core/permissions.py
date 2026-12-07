@@ -181,10 +181,10 @@ def brain_path_permission(rel_path: str, own_profile: str | None) -> str | None:
         return "edit_memory"
     if rel_path == "USER.md" or rel_path.startswith("users/"):
         return "manage_users"
-    if rel_path == "skills/tiers.json" or rel_path.startswith(("skill-proposals/", "skills-archive/")):
-        return None
-    if rel_path.startswith("skills/"):
+    if rel_path.startswith("skills/learned/"):
         return "edit_skills"
+    if rel_path.startswith("skills/"):
+        return None
     if rel_path.startswith("prompts/"):
         return "edit_prompts"
     return "shell"

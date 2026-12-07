@@ -12,7 +12,17 @@ lock = threading.RLock()
 PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
 REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md", "USER.md"})
 REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("memory/", "skills/", "users/")
-_STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({"memory", "skills", "prompts", "scripts", "users"})
+_STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({
+    "memory",
+    "skills",
+    "skills/approved",
+    "skills/learned",
+    "skills/proposals",
+    "skills/archive",
+    "prompts",
+    "scripts",
+    "users",
+})
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -331,8 +341,12 @@ def history_paths(kind: str, name: str) -> tuple[str, ...]:
     if kind == "skill":
         if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
             raise ValueError(f"invalid skill name: {name!r}")
-        skill_dir = (SKILLS_DIR / name).relative_to(BRAIN_DIR).as_posix()
-        return (f"{skill_dir}/SKILL.md", f"{skill_dir}/SKILL.md.disabled")
+        return (
+            f"skills/approved/{name}/SKILL.md",
+            f"skills/approved/{name}/SKILL.md.disabled",
+            f"skills/learned/{name}/SKILL.md",
+            f"skills/learned/{name}/SKILL.md.disabled",
+        )
     raise ValueError(f"unknown history kind: {kind!r}")
 
 
@@ -615,14 +629,9 @@ def _parse_skill_frontmatter(text: str) -> dict[str, str | None]:
     return meta
 
 
-def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
-    from pris.core.config import SKILLS_DIR
-
-    if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
-        raise ValueError(f"invalid skill name: {name!r}")
-    skill_dir = SKILLS_DIR / name
+def _skill_file_in(skill_dir: Path, name: str) -> tuple[Path, bool] | None:
     if not skill_dir.is_dir():
-        raise KeyError(name)
+        return None
     enabled_path = skill_dir / "SKILL.md"
     disabled_path = skill_dir / "SKILL.md.disabled"
     has_en = enabled_path.is_file()
@@ -630,46 +639,69 @@ def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
     if has_en and has_dis:
         raise RuntimeError(f"skill {name!r} has both SKILL.md and SKILL.md.disabled")
     if not has_en and not has_dis:
+        return None
+    return (enabled_path if has_en else disabled_path), has_en
+
+
+def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
+    from pris.core.config import APPROVED_SKILLS_DIR, LEARNED_SKILLS_DIR, SHIPPED_SKILLS_DIR
+
+    if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
+        raise ValueError(f"invalid skill name: {name!r}")
+    matches: list[tuple[Path, Path, bool, bool]] = []
+    for base, is_shipped in (
+        (SHIPPED_SKILLS_DIR, True),
+        (APPROVED_SKILLS_DIR, False),
+        (LEARNED_SKILLS_DIR, False),
+    ):
+        found = _skill_file_in(base / name, name)
+        if found is not None:
+            matches.append((base / name, found[0], found[1], is_shipped))
+    if len(matches) > 1:
+        raise RuntimeError(f"skill {name!r} exists in multiple tiers")
+    if not matches:
         raise KeyError(name)
-    return skill_dir, (enabled_path if has_en else disabled_path), has_en, skill_dir.is_symlink()
+    return matches[0]
 
 
 def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
-    """Lists skills under SKILLS_DIR sorted by name. Each item:
+    """Lists skills across shipped, approved and learned directories sorted by name. Each item:
     {'name': str, 'description': str | None, 'model': str | None, 'effort': str | None,
      'enabled': bool, 'shipped': bool, 'last_used_at': float | None, 'use_count': int}."""
-    from pris.core.config import SKILLS_DIR
+    from pris.core.config import APPROVED_SKILLS_DIR, LEARNED_SKILLS_DIR, SHIPPED_SKILLS_DIR
 
-    if not SKILLS_DIR.is_dir():
-        return []
+    seen: set[str] = set()
     out: list[dict] = []
-    for entry in sorted(SKILLS_DIR.iterdir(), key=lambda p: p.name):
-        if not entry.is_dir():
+    for base, is_shipped in (
+        (SHIPPED_SKILLS_DIR, True),
+        (APPROVED_SKILLS_DIR, False),
+        (LEARNED_SKILLS_DIR, False),
+    ):
+        if not base.is_dir():
             continue
-        name = entry.name
-        enabled_path = entry / "SKILL.md"
-        disabled_path = entry / "SKILL.md.disabled"
-        has_en = enabled_path.is_file()
-        has_dis = disabled_path.is_file()
-        if has_en and has_dis:
-            raise RuntimeError(f"skill {name!r} has both SKILL.md and SKILL.md.disabled")
-        if not has_en and not has_dis:
-            continue
-        file_path = enabled_path if has_en else disabled_path
-        meta = _parse_skill_frontmatter(file_path.read_text(encoding="utf-8"))
-        # Skills that have never been invoked have no row in the audit usage map.
-        used = usage[name] if usage is not None and name in usage else None
-        out.append({
-            "name": name,
-            "description": meta["description"],
-            "model": meta["model"],
-            "effort": meta["effort"],
-            "enabled": has_en,
-            "shipped": entry.is_symlink(),
-            "last_used_at": None if used is None else used["last_used_at"],
-            "use_count": 0 if used is None else used["use_count"],
-        })
-    return out
+        for entry in sorted(base.iterdir(), key=lambda p: p.name):
+            found = _skill_file_in(entry, entry.name)
+            if found is None:
+                continue
+            name = entry.name
+            if name in seen:
+                raise RuntimeError(f"skill {name!r} exists in multiple tiers")
+            seen.add(name)
+            file_path, enabled = found
+            meta = _parse_skill_frontmatter(file_path.read_text(encoding="utf-8"))
+            # Skills that have never been invoked have no row in the audit usage map.
+            used = usage[name] if usage is not None and name in usage else None
+            out.append({
+                "name": name,
+                "description": meta["description"],
+                "model": meta["model"],
+                "effort": meta["effort"],
+                "enabled": enabled,
+                "shipped": is_shipped,
+                "last_used_at": None if used is None else used["last_used_at"],
+                "use_count": 0 if used is None else used["use_count"],
+            })
+    return sorted(out, key=lambda item: item["name"])
 
 
 def get_skill(name: str, usage: dict[str, dict] | None = None) -> dict:
@@ -743,50 +775,20 @@ def shipped_skill_names(shipped_dir: Path | None = None) -> frozenset[str]:
     )
 
 
-def sync_shipped_skills(
-    skills_dir: Path | None = None,
-    shipped_dir: Path | None = None,
-) -> list[str]:
-    """Links every shipped skill from shipped_dir (default SHIPPED_SKILLS_DIR) into skills_dir (default SKILLS_DIR)."""
-    if skills_dir is None or shipped_dir is None:
-        from pris.core.config import SHIPPED_SKILLS_DIR, SKILLS_DIR
-
-        if skills_dir is None:
-            skills_dir = SKILLS_DIR
-        if shipped_dir is None:
-            shipped_dir = SHIPPED_SKILLS_DIR
-    names = sorted(shipped_skill_names(shipped_dir))
-    skills_dir.mkdir(parents=True, exist_ok=True)
-    for name in names:
-        target = (shipped_dir / name).resolve()
-        dest = skills_dir / name
-        if dest.is_symlink():
-            if Path(os.readlink(dest)) == target:
-                continue
-            dest.unlink()
-            dest.symlink_to(target)
-        elif dest.exists():
-            raise FileExistsError(f"shipped skill conflict: {dest} already exists as a brain skill")
-        else:
-            dest.symlink_to(target)
-    return names
-
-
 def is_reflect_allowed(rel_path: str, *, shipped_skills: frozenset[str] | None = None, allow_skills: bool = True) -> bool:
     """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection. With
-    allow_skills false every skills/ path is refused: no conversation of the day is of somebody who may edit
-    skills."""
+    allow_skills false every skills/ path is refused; with allow_skills true only non-shipped skills under
+    skills/learned/ are allowed."""
     if rel_path in REFLECT_ALLOWED_FILES:
         return True
     if not rel_path.startswith(REFLECT_ALLOWED_PREFIXES):
         return False
     if rel_path.startswith("skills/"):
-        # tiers.json is written by the admin panel only.
-        if not allow_skills or rel_path == "skills/tiers.json":
+        if not allow_skills or not rel_path.startswith("skills/learned/"):
             return False
         parts = rel_path.split("/")
         shipped = shipped_skill_names() if shipped_skills is None else shipped_skills
-        return bool(parts[1]) and parts[1] not in shipped
+        return len(parts) >= 3 and bool(parts[2]) and parts[2] not in shipped
     return True
 
 

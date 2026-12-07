@@ -21,18 +21,16 @@ def init_root(root: Path) -> None:
 
     for rel in (
         "brain/prompts",
-        "brain/skills",
+        "brain/skills/approved",
+        "brain/skills/learned",
+        "brain/skills/proposals",
+        "brain/skills/archive",
         "brain/memory",
         "brain/scripts",
         "data",
-        "workspace/.claude",
+        "workspace/.claude/skills",
     ):
         (root / rel).mkdir(parents=True, exist_ok=True)
-
-    skills_link = root / "workspace" / ".claude" / "skills"
-    # Leave an existing skills symlink or directory alone when initializing into a prepared tree.
-    if not skills_link.is_symlink() and not skills_link.exists():
-        skills_link.symlink_to("../../brain/skills")
 
     for name in STARTER_FILES:
         shutil.copyfile(TEMPLATES_DIR / name, brain_dir / name)
