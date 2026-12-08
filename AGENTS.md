@@ -56,7 +56,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 ## Live Task Feedback
 
 - SDK task lifecycle messages (`TaskStartedMessage`, `TaskProgressMessage`, `TaskUpdatedMessage`, `TaskNotificationMessage`) are translated in `pris/core/agent.py` into `{type: "task", phase, task_id, task_type, tool_use_id, description, status, last_tool, summary}` events.
-- Active subagents, shells, and monitors (deduplicated with foreground `Agent`, `Bash`, and `Monitor` tool calls) are surfaced live on Web UI (`.activities` strip), Telegram (live expanded progress quote), and Admin `#status` (`running_turns[].active_tasks`), and folded per task in `#history`.
+- Active subagents, shells, and monitors (deduplicated with foreground `Agent`, `Bash`, and `Monitor` tool calls) are surfaced live on Web UI (`.activities` strip), Telegram (the step rows of the live draft or edited message, `pris/channels/telegram/progress.py`), and Admin `#status` (`running_turns[].active_tasks`), and folded per task in `#history`.
 
 ## Agent Profiles
 

@@ -21,12 +21,12 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    MessageGenerationStopped,
     User as TgUser,
 )
 
 from pris.channels.telegram.format import (
     MAX_TG_LEN,
-    answer_html,
     clip,
     pieces,
     reply_plain,
@@ -219,14 +219,7 @@ async def deliver_turn_to_chat(
         out = await collect_turn_output(started, on_event=_on_event)
         if question_tasks:
             await asyncio.gather(*question_tasks)
-        answer_msgs = answer_html(out.text)
-        remaining_answers = answer_msgs
-        try:
-            remaining_answers = await progress.finish(out.text, answer_msgs, interrupted=out.interrupted)
-        except TelegramAPIError:
-            # The progress message only mirrors the turn. When Telegram refuses a write to it (the
-            # user deleted it, for one), the answer below is still delivered in full.
-            log.exception("Progress message of conversation %s failed", conversation_id)
+        await progress.finish(out.text, interrupted=out.interrupted)
     finally:
         for task in question_tasks:
             if not task.done():
@@ -238,8 +231,6 @@ async def deliver_turn_to_chat(
         typing_stop.set()
         await typing_task
 
-    for message in remaining_answers:
-        await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=message, parse_mode="HTML"))
     if out.error is not None:
         log.error("Turn of conversation %s failed: %s", conversation_id, out.error)
         for chunk in pieces(f"error: {out.error}", str):
@@ -266,7 +257,7 @@ async def deliver_turn_to_chat(
             )
 
     # A /stop or a steering message ends a turn without an answer; that is not worth a notice.
-    if not answer_msgs and out.error is None and not out.files and not out.interrupted:
+    if not out.text.strip() and out.error is None and not out.files and not out.interrupted:
         await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text="(turn ended with no reply)"))
 
     for text in out.notices:
@@ -483,6 +474,17 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 reply_markup=None,
             ))
         await callback.answer(f"{status}.")
+
+    @dp.stopped_message_generation()
+    async def handle_stop_button(stopped: MessageGenerationStopped) -> None:
+        # The Stop button of a live draft. Drafts exist only in private chats, where the chat id is the
+        # Telegram id of the person. The draft is not answered: the turn ends as a message that says Stopped.
+        user = users.user_by_telegram_id(stopped.chat.id)
+        if user is None:
+            return
+        tid = stopped.message_thread_id
+        ck = f"{stopped.chat.id}:{tid}" if tid else str(stopped.chat.id)
+        await _exec_command(load_config(), ck, "stop", "", users.actor_for_user(user))
 
     @dp.callback_query(F.data.startswith("cmd:"))
     async def handle_callback(callback: CallbackQuery) -> None:
