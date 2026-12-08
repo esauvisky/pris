@@ -245,35 +245,40 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
             if not res.ok:
                 raise HTTPException(400, res.reply)
 
-            if res.retry is not None:
+            if res.turn is not None:
                 # No chat_state row until the first command; None means follow the chat agent profile.
                 st = db.get_chat_state(chat_key)
-                retry = res.retry
+                turn = res.turn
                 started = await start_or_steer(
                     cfg,
-                    retry.conversation_id,
+                    turn.conversation_id,
                     source="web",
                     actor=actor,
-                    prompt=retry.prompt,
-                    images=retry.images,
-                    user_event=retry.user_event,
+                    prompt=turn.prompt,
+                    images=turn.images,
+                    user_event=turn.user_event,
                     model=None if st is None else st["model"],
                     effort=None if st is None else st["effort"],
                 )
+                db.ensure_chat_session(chat_key, turn.conversation_id)
+                db.set_chat_state(chat_key, active_conversation_id=turn.conversation_id)
 
-                async def retry_events():
-                    yield {"type": "undone"}
+                async def turn_events():
+                    if turn.undone:
+                        yield {"type": "undone"}
                     if res.reply:
                         yield {"type": "notice", "text": res.reply}
-                    yield {"type": "conversation", "id": retry.conversation_id}
-                    async for event in follow(retry.conversation_id, started.after, heartbeat=30):
+                    yield {"type": "conversation", "id": turn.conversation_id}
+                    async for event in follow(turn.conversation_id, started.after, heartbeat=30):
                         yield event
 
-                return _sse(retry_events())
+                return _sse(turn_events())
 
             async def cmd_events():
                 if res.reset_conversation:
                     yield {"type": "conversation", "id": None}
+                elif res.conversation_id is not None:
+                    yield {"type": "conversation", "id": res.conversation_id}
                 yield {"type": "text", "agent": None, "text": res.reply}
                 if res.choices:
                     yield {
@@ -358,6 +363,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
         model=None if st is None else st["model"],
         effort=None if st is None else st["effort"],
     )
+    db.ensure_chat_session(chat_key, conversation_id)
 
     async def events():
         yield {"type": "conversation", "id": conversation_id}

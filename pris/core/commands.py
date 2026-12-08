@@ -16,6 +16,7 @@ COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]+)(?:@\S+)?(?:\s+(.*))?$", re.DOTALL)
 
 KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("new", "New session"),
+    ("resume", "Resume a session"),
     ("stop", "Stop current run"),
     ("retry", "Retry last turn"),
     ("model", "Show or switch model"),
@@ -26,6 +27,15 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
 )
 ADMIN_COMMANDS: frozenset[str] = frozenset({"model", "effort", "restart"})
 
+
+def _strip_prompt_quotes(text: str) -> str:
+    """Strips one pair of outer double quotes when the whole argument is a quoted prompt, leaving inner quotes alone."""
+    s = text.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
+        return s[1:-1].strip()
+    return s
+
+
 @dataclass(frozen=True)
 class Choice:
     label: str
@@ -33,11 +43,14 @@ class Choice:
 
 
 @dataclass(frozen=True)
-class RetryTurn:
+class CommandTurn:
     conversation_id: str
     prompt: str
     images: list[dict]
     user_event: dict  # fresh {"type": "user", "text", "images", "files", "at"}
+    undone: bool = False  # True for /retry (web UI removes the replaced turn)
+    new_session: bool = False  # True for /new <prompt>
+    switched_session: bool = False  # True for /resume <#> <prompt> targeting another session
 
 
 @dataclass(frozen=True)
@@ -45,8 +58,11 @@ class CommandResult:
     reply: str
     ok: bool = True
     reset_conversation: bool = False
+    # Set by /resume <#> without a prompt: the chat switches to this conversation.
+    conversation_id: str | None = None
     choices: tuple[Choice, ...] = ()
-    retry: RetryTurn | None = None # set by /retry: channel starts this turn with current model/effort
+    # Set by /retry, /new <prompt>, and /resume <#> <prompt>: channel starts or steers this turn.
+    turn: CommandTurn | None = None
 
 
 @dataclass(frozen=True)
@@ -146,10 +162,63 @@ async def execute_command(
         return CommandResult(reply="not allowed.", ok=False)
 
     if cmd == "new":
-        if active_conversation_id is not None:
-            await stop_turn(active_conversation_id)
-        db.set_chat_state(chat_key, clear_conversation=True)
-        return CommandResult(reply="new session.", reset_conversation=True)
+        prompt = _strip_prompt_quotes(args)
+        if not prompt:
+            # Running sessions keep running and stay selectable via /resume or by replying to them.
+            db.set_chat_state(chat_key, clear_conversation=True)
+            return CommandResult(reply="new session.", reset_conversation=True)
+        conversation_id = str(uuid.uuid4())
+        return CommandResult(
+            reply="",
+            turn=CommandTurn(
+                conversation_id=conversation_id,
+                prompt=prompt,
+                images=[],
+                user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
+                new_session=True,
+            ),
+        )
+
+    if cmd == "resume":
+        if not args:
+            sessions = db.recent_chat_sessions(chat_key, limit=10)
+            if not sessions:
+                return CommandResult(reply="no sessions to resume.")
+            choices = tuple(
+                Choice(
+                    ("✓ " if s["conversation_id"] == active_conversation_id else "")
+                    + ("● " if is_running(s["conversation_id"]) else "")
+                    + f"#{s['seq']} · {s['title'][:36]}",
+                    f"/resume {s['seq']}",
+                )
+                for s in sessions
+            )
+            return CommandResult(reply="sessions:", choices=choices)
+        match = re.fullmatch(r"#?(\d+)(?:\s+(.*))?", args, re.DOTALL)
+        if match is None or int(match.group(1)) < 1:
+            return CommandResult(reply="usage: /resume <number> [prompt]", ok=False)
+        seq = int(match.group(1))
+        prompt = _strip_prompt_quotes("" if match.group(2) is None else match.group(2))
+        row = db.chat_session_by_number(chat_key, seq)
+        if row is None:
+            return CommandResult(reply=f"session {seq} not found.", ok=False)
+        target_id = row["conversation_id"]
+        db.set_chat_state(chat_key, active_conversation_id=target_id)
+        if not prompt:
+            return CommandResult(
+                reply=f"resumed session {seq}: {row['title']}",
+                conversation_id=target_id,
+            )
+        return CommandResult(
+            reply="",
+            turn=CommandTurn(
+                conversation_id=target_id,
+                prompt=prompt,
+                images=[],
+                user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
+                switched_session=target_id != active_conversation_id,
+            ),
+        )
 
     if cmd == "stop":
         if active_conversation_id is None or not await stop_turn(active_conversation_id):
@@ -181,11 +250,12 @@ async def execute_command(
         }
         return CommandResult(
             reply=undone.note,
-            retry=RetryTurn(
+            turn=CommandTurn(
                 conversation_id=active_conversation_id,
                 prompt=prompt,
                 images=images,
                 user_event=user_event,
+                undone=True,
             ),
         )
 
@@ -263,7 +333,11 @@ async def execute_command(
         cur_model = profile.model if st is None or st["model"] is None else st["model"]
         cur_effort = profile.effort if st is None or st["effort"] is None else st["effort"]
         running = active_conversation_id is not None and is_running(active_conversation_id)
-        sess_label = "(new)" if active_conversation_id is None else active_conversation_id
+        if active_conversation_id is None:
+            sess_label = "(new)"
+        else:
+            seq = db.chat_session_number(active_conversation_id)
+            sess_label = f"#{seq} ({active_conversation_id})" if seq is not None else active_conversation_id
         reply = f"online\nmodel: {cur_model}\neffort: {cur_effort}\nsession: {sess_label}\nrunning: {running}"
         req = restart.load_request()
         if req is not None:

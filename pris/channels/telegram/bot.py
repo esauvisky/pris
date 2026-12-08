@@ -204,11 +204,14 @@ async def deliver_turn_to_chat(
     started: Started,
     *,
     reply_to: int | None,
+    session_number: int,
     new_session: bool,
+    switched_session: bool,
 ) -> None:
     """Shows the turn that took a message while it runs and sends what it ends as. `reply_to` is the message
     of the person that the turn answers, None when there is none (a continuation after a restart).
-    `new_session`: the message was split off into a session of its own."""
+    `new_session`: a freshly created session; `switched_session`: routed away from the chat's active session
+    (split to a new one or resumed an older one), so the answer replies to the user's message."""
     conversation_id = started.conversation_id
     chat_key = _key(chat_id, topic_id)
     typing_stop = asyncio.Event()
@@ -241,7 +244,16 @@ async def deliver_turn_to_chat(
     deliveries.append(delivery)
 
     typing_task = asyncio.create_task(_typing_loop())
-    progress = Progress(bot, chat_id, topic_id, cfg, model=started.model, effort=started.effort, new_session=new_session)
+    progress = Progress(
+        bot,
+        chat_id,
+        topic_id,
+        cfg,
+        model=started.model,
+        effort=started.effort,
+        session_number=session_number,
+        new_session=new_session,
+    )
     _draft_conversations[(chat_id, progress.draft_id)] = conversation_id
     question_tasks: list[asyncio.Task] = []
     turn_qids: set[str] = set()
@@ -269,7 +281,7 @@ async def deliver_turn_to_chat(
         sent_ids = await progress.finish(
             out.text,
             interrupted=out.interrupted,
-            reply_to=reply_to if new_session or delivery.concurrent else None,
+            reply_to=reply_to if switched_session or delivery.concurrent else None,
         )
         for message_id in sent_ids:
             db.add_telegram_message(chat_key, message_id, conversation_id)
@@ -345,11 +357,22 @@ async def run_continuation(
         model=model,
         effort=effort,
     )
+    session_number = db.ensure_chat_session(chat_key, conversation_id)
     if started.steered and _collecting[conversation_id] > 0:
         return
     _collecting[conversation_id] += 1
     try:
-        await deliver_turn_to_chat(bot, cfg, chat_id, topic_id, started, reply_to=None, new_session=False)
+        await deliver_turn_to_chat(
+            bot,
+            cfg,
+            chat_id,
+            topic_id,
+            started,
+            reply_to=None,
+            session_number=session_number,
+            new_session=False,
+            switched_session=False,
+        )
     finally:
         _collecting[conversation_id] -= 1
 
@@ -400,11 +423,26 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         )
 
     async def _deliver_turn(
-        cur_cfg: Config, msg: Message, tid: int | None, started: Started, *, new_session: bool
+        cur_cfg: Config,
+        msg: Message,
+        tid: int | None,
+        started: Started,
+        *,
+        session_number: int,
+        new_session: bool,
+        switched_session: bool,
     ) -> None:
         try:
             await deliver_turn_to_chat(
-                bot, cur_cfg, msg.chat.id, tid, started, reply_to=msg.message_id, new_session=new_session
+                bot,
+                cur_cfg,
+                msg.chat.id,
+                tid,
+                started,
+                reply_to=msg.message_id,
+                session_number=session_number,
+                new_session=new_session,
+                switched_session=switched_session,
             )
         finally:
             _collecting[started.conversation_id] -= 1
@@ -432,31 +470,63 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         cmd, args = parse_command(msg.text)
         ck = _chat_key(msg)
         tid = _topic_id(msg)
-        if cmd in ("new", "retry"):
+        if cmd in ("new", "resume", "retry"):
             started: Started | None = None
+            session_number = 0
+            turn_new = False
+            turn_switched = False
             async with chat_locks.setdefault(ck, asyncio.Lock()):
                 res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
-                if res.retry is not None:
+                if res.turn is not None:
+                    turn = res.turn
                     if res.reply:
                         await reply_plain(bot, msg, res.reply)
                     st = db.get_chat_state(ck)
                     # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
                     model = None if st is None else st["model"]
                     effort = None if st is None else st["effort"]
+                    if (
+                        not turn.undone
+                        and cur_cfg.decision is not None
+                        and cur_cfg.decision.efforts is not None
+                        and effort is None
+                        and not is_running(turn.conversation_id)
+                    ):
+                        effort = await decision.pick_effort(
+                            cur_cfg, None if turn.new_session else turn.conversation_id, turn.prompt
+                        )
+                    prompt = turn.prompt
+                    if not turn.undone and msg.chat.type != "private":
+                        prompt = load_prompt("telegram-sender", user_name=user.name, text=prompt)
                     started = await start_or_steer(
                         cur_cfg,
-                        res.retry.conversation_id,
+                        turn.conversation_id,
                         source="telegram",
                         actor=users.actor_for_user(user),
-                        prompt=res.retry.prompt,
-                        images=res.retry.images,
-                        user_event=res.retry.user_event,
+                        prompt=prompt,
+                        images=turn.images,
+                        user_event=turn.user_event,
                         model=model,
                         effort=effort,
                     )
-                    _collecting[res.retry.conversation_id] += 1
+                    session_number = db.ensure_chat_session(ck, turn.conversation_id)
+                    db.set_chat_state(ck, active_conversation_id=turn.conversation_id)
+                    db.add_telegram_message(ck, msg.message_id, turn.conversation_id)
+                    if started.steered and _collecting[turn.conversation_id] > 0:
+                        return
+                    _collecting[turn.conversation_id] += 1
+                    turn_new = turn.new_session
+                    turn_switched = turn.new_session or turn.switched_session
             if started is not None:
-                await _deliver_turn(cur_cfg, msg, tid, started, new_session=False)
+                await _deliver_turn(
+                    cur_cfg,
+                    msg,
+                    tid,
+                    started,
+                    session_number=session_number,
+                    new_session=turn_new,
+                    switched_session=turn_switched,
+                )
                 return
         else:
             res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
@@ -571,7 +641,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         cmd, args = parsed
         msg = callback.message
         ck = _chat_key(msg)
-        if cmd in ("new", "retry"):
+        if cmd in ("new", "resume", "retry"):
             async with chat_locks.setdefault(ck, asyncio.Lock()):
                 res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         else:
@@ -621,6 +691,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             model = None if st is None else st["model"]
             effort = None if st is None else st["effort"]
 
+            active_conv_id = conv_id
             # A reply to a message of a session goes to that session, whichever one the chat is in now.
             # reply_to_message is set only on a reply; a message no session was recorded for (a cron
             # delivery, a topic's service message) leaves the reply to the chat's session.
@@ -643,8 +714,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 if stale and not judges:
                     conv_id = None
 
-            conversation_id = str(uuid.uuid4()) if conv_id is None else conv_id
-            uploads_dir = ensure_conv_dirs(conversation_id) / "uploads"
+            download_conv_id = str(uuid.uuid4()) if conv_id is None else conv_id
+            conversation_id = download_conv_id
+            uploads_dir = ensure_conv_dirs(download_conv_id) / "uploads"
 
             # Text and caption are optional in the Bot API: a bare photo, voice note or file has neither.
             if msg.text is not None:
@@ -735,21 +807,59 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         await _edit_question_msg(bot, pending_q["id"], "answered", text)
                         return
 
-            # With the decision model judging sessions, a message on a topic of its own gets a session of its
-            # own, next to the one the chat is in, which keeps running. A reply chose its session already.
-            new_session = False
-            restart_quietly = False
+            # With the decision model judging sessions, one call compares the active session against up to
+            # OTHER_SESSIONS_LIMIT other sessions from the last 24 h (20 messages across them) and NEW.
+            # A reply chose its session already.
+            new_session = conv_id is None
+            switched_session = replied_conv is not None and active_conv_id is not None and replied_conv != active_conv_id
             if judges and replied_conv is None and conv_id is not None:
                 if said:
-                    new_session = await decision.starts_new_session(
-                        cur_cfg, conv_id, said, cur_cfg.decision.telegram_new_probability
+                    active_seq = db.ensure_chat_session(ck, conv_id)
+                    other_rows = db.recent_chat_sessions(
+                        ck,
+                        exclude=conv_id,
+                        since=time.time() - decision.OTHER_SESSIONS_WINDOW_SECONDS,
+                        limit=decision.OTHER_SESSIONS_LIMIT,
                     )
-                else:
-                    restart_quietly = stale
-            if new_session or restart_quietly:
-                conversation_id = str(uuid.uuid4())
+                    picked = await decision.route_session(
+                        cur_cfg,
+                        (active_seq, conv_id),
+                        [(r["seq"], r["conversation_id"]) for r in other_rows],
+                        said,
+                        cur_cfg.decision.telegram_new_probability,
+                    )
+                    if picked is None:
+                        conversation_id = str(uuid.uuid4())
+                        new_session = True
+                        switched_session = True
+                    elif picked != conv_id:
+                        conversation_id = picked
+                        switched_session = True
+                elif stale:
+                    conversation_id = str(uuid.uuid4())
+                    new_session = True
+            if conversation_id != download_conv_id and attached_files:
                 new_uploads = ensure_conv_dirs(conversation_id) / "uploads"
                 attached_files = [(name, path.rename(new_uploads / path.name)) for name, path in attached_files]
+
+            # If routing resumed another running session that has a pending question, answer it directly.
+            if (
+                switched_session
+                and not new_session
+                and not images
+                and not attached_files
+                and is_running(conversation_id)
+            ):
+                pending_q = db.active_pending_question(conversation_id)
+                if pending_q is not None:
+                    try:
+                        db.answer_pending_question(pending_q["id"], text)
+                    except ValueError:
+                        pass
+                    else:
+                        notify_conversation(conversation_id)
+                        await _edit_question_msg(bot, pending_q["id"], "answered", text)
+                        return
 
             # A message that starts a turn may get its effort from the decision model; one steered into a
             # running turn keeps that turn's, and a chat's /effort override always wins.
@@ -760,7 +870,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 and not is_running(conversation_id)
             ):
                 effort = await decision.pick_effort(
-                    cur_cfg, None if conversation_id != conv_id else conv_id, said if said else text
+                    cur_cfg, None if new_session else conversation_id, said if said else text
                 )
 
             prompt = text
@@ -798,6 +908,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 model=model,
                 effort=effort,
             )
+            session_number = db.ensure_chat_session(ck, conversation_id)
             db.set_chat_state(ck, active_conversation_id=conversation_id)
             db.add_telegram_message(ck, msg.message_id, conversation_id)
 
@@ -807,7 +918,15 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 return
             _collecting[conversation_id] += 1
 
-        await _deliver_turn(cur_cfg, msg, tid, started, new_session=new_session)
+        await _deliver_turn(
+            cur_cfg,
+            msg,
+            tid,
+            started,
+            session_number=session_number,
+            new_session=new_session,
+            switched_session=switched_session,
+        )
 
     return bot, dp
 

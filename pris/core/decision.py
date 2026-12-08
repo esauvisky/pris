@@ -16,6 +16,10 @@ REFRESH_MARGIN = timedelta(minutes=5)
 HISTORY_ENTRIES = 8
 HISTORY_ENTRY_CHARS = 300
 MESSAGE_CHARS = 1500
+# Multi-session Telegram routing: up to this many other sessions from the last 24h, sharing a 20-message budget.
+OTHER_SESSIONS_LIMIT = 5
+OTHER_SESSIONS_MESSAGES = 20
+OTHER_SESSIONS_WINDOW_SECONDS = 24 * 3600
 
 _refresh_lock = asyncio.Lock()
 _alert_lock = asyncio.Lock()
@@ -186,6 +190,77 @@ async def starts_new_session(cfg: Config, conversation_id: str, message: str, th
     )
     log.info("Session route of conversation %s: NEW %.2f, splits at %.2f", conversation_id, probabilities["NEW"], threshold)
     return probabilities["NEW"] >= threshold
+
+
+async def route_session(
+    cfg: Config,
+    active: tuple[int, str],
+    others: list[tuple[int, str]],
+    message: str,
+    threshold: float,
+) -> str | None:
+    """Picks which session of the chat `message` belongs to in one decision-model call, or None to start a
+    new session. `active` is (session_number, conversation_id) of the chat's active session; `others` are
+    recent other sessions in the same chat. Up to OTHER_SESSIONS_MESSAGES newest messages are drawn
+    round-robin across `others` so every recent session stays represented."""
+    active_seq, active_cid = active
+    candidates: list[tuple[int, str, list[tuple[str, str]], bool]] = []
+    active_msgs = db.recent_messages(active_cid, HISTORY_ENTRIES)
+    if active_msgs:
+        candidates.append((active_seq, active_cid, active_msgs, True))
+
+    pools: list[tuple[int, str, list[tuple[str, str]]]] = []
+    for seq, cid in others[:OTHER_SESSIONS_LIMIT]:
+        msgs = db.recent_messages(cid, OTHER_SESSIONS_MESSAGES)
+        if msgs:
+            pools.append((seq, cid, list(reversed(msgs))))
+
+    picked_other: dict[int, list[tuple[str, str]]] = {seq: [] for seq, _, _ in pools}
+    remaining = OTHER_SESSIONS_MESSAGES
+    depth = 0
+    while remaining > 0 and pools:
+        progressed = False
+        for seq, _, rev_msgs in pools:
+            if depth < len(rev_msgs):
+                picked_other[seq].append(rev_msgs[depth])
+                remaining -= 1
+                progressed = True
+                if remaining == 0:
+                    break
+        if not progressed:
+            break
+        depth += 1
+
+    for seq, cid, _ in pools:
+        msgs = list(reversed(picked_other[seq]))
+        if msgs:
+            candidates.append((seq, cid, msgs, False))
+
+    if not candidates:
+        return active_cid
+
+    blocks: list[str] = []
+    criteria: dict[str, str] = {}
+    by_key: dict[str, str] = {}
+    for seq, cid, msgs, is_active in candidates:
+        header = f"Session {seq} (active):" if is_active else f"Session {seq}:"
+        lines = "\n".join(f"{role}: {_line(text, HISTORY_ENTRY_CHARS)}" for role, text in msgs)
+        blocks.append(f"{header}\n{lines}")
+        key = f"S{seq}"
+        by_key[key] = cid
+        criteria[key] = load_prompt("session-pick-existing", session=str(seq))
+    criteria["NEW"] = load_prompt("session-pick-new")
+
+    state = scrub_secrets(
+        load_prompt("session-pick", sessions="\n\n".join(blocks), message=_line(message, MESSAGE_CHARS)),
+        cfg.secret_values(),
+    )
+    probabilities = await choose(state, criteria)
+    log.info("Session pick (active S%s): %s, splits at %.2f", active_seq, probabilities, threshold)
+    if probabilities["NEW"] >= threshold:
+        return None
+    best_key = max(by_key, key=probabilities.__getitem__)
+    return by_key[best_key]
 
 
 async def pick_effort(cfg: Config, conversation_id: str | None, message: str) -> str:

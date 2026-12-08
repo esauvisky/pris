@@ -188,6 +188,7 @@ class Progress:
         *,
         model: str,
         effort: str,
+        session_number: int,
         new_session: bool = False,
     ) -> None:
         self._bot = bot
@@ -197,6 +198,7 @@ class Progress:
         # The model and effort the turn runs on, named in the folded trail's summary.
         self._model = model
         self._effort = effort
+        self._session_number = session_number
         self._new_session = new_session
         self._started = time.monotonic()
         # Telegram ids of users, and so of private chats, are positive; groups and channels are negative.
@@ -359,6 +361,9 @@ class Progress:
             lines.append(f"<s>{line}</s>" if failed == len(group) else line)
         return f"<footer>{'<br>'.join(lines)}</footer>"
 
+    def _session_label(self) -> str:
+        return f"Session {self._session_number} (New)" if self._new_session else f"Session {self._session_number}"
+
     def _live(self, now: float) -> str:
         """The live view as rich message HTML."""
         thoughts = [e for e in self._entries if isinstance(e, _Thought)]
@@ -366,7 +371,7 @@ class Progress:
         # The thinking block exists only in drafts.
         view = f"<tg-thinking>{headline}</tg-thinking>" if self._draft else f"<p><i>{headline}</i></p>"
         rows = [e for e in self._entries if not isinstance(e, _Thought)]
-        parts = ["New session"] if self._new_session else []
+        parts = [self._session_label()]
         if rows:
             steps = sum(isinstance(e, _Step) for e in rows)
             if steps:
@@ -377,9 +382,8 @@ class Progress:
                 parts.append(f"latest {LIVE_STEPS} rows shown")
             shown = [entry for run in runs[-LIVE_STEPS:] for entry in run]
             view += self._rows(shown, now)
-        if rows or parts:
-            parts.append(_format_duration(now - self._started))
-            view += f"<footer>{' · '.join(parts)}</footer>"
+        parts.append(_format_duration(now - self._started))
+        view += f"<footer>{' · '.join(parts)}</footer>"
         return view
 
     def _trail(self, budget: int, now: float, *, interrupted: bool) -> str:
@@ -390,7 +394,7 @@ class Progress:
         failed = sum(s.state == "failed" for s in steps)
         duration = _format_duration(now - self._started)
         pending = len(brain.pending(BRAIN_DIR))
-        parts = ["New session"] if self._new_session else []
+        parts = [self._session_label()]
         if interrupted:
             parts.append("Stopped")
         parts.append(f"{self._model} {self._effort}")

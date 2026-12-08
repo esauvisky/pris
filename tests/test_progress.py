@@ -13,7 +13,7 @@ def _progress() -> tuple[Progress, list]:
         calls.append(method)
         return types.SimpleNamespace(message_id=len(calls))
 
-    return Progress(fake_bot, -5, None, load_config(), model="m1", effort="low"), calls
+    return Progress(fake_bot, -5, None, load_config(), model="m1", effort="low", session_number=4), calls
 
 
 def _use(p: Progress, tool_id: str, name: str, tool_input: dict, *, error: bool = False) -> None:

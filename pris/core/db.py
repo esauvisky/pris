@@ -160,6 +160,12 @@ CREATE TABLE IF NOT EXISTS telegram_messages (
     PRIMARY KEY (chat_key, message_id)
 );
 CREATE INDEX IF NOT EXISTS telegram_messages_conversation ON telegram_messages (conversation_id, message_id);
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    chat_key        TEXT NOT NULL,             -- Telegram chat_key or "web:<user_id>"
+    seq             INTEGER NOT NULL,          -- 1, 2, 3... per chat_key
+    conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations (id),
+    PRIMARY KEY (chat_key, seq)
+);
 """
 
 class _ThreadLocalConn:
@@ -1119,6 +1125,94 @@ def chat_key_for_conversation(conversation_id: str) -> str | None:
         (conversation_id,),
     ).fetchone()
     return None if row is None else row["chat_key"]
+
+
+def ensure_chat_session(chat_key: str, conversation_id: str) -> int:
+    """Returns the per-chat session number (1, 2, 3...) of `conversation_id`, assigning the next one for
+    `chat_key` on first sight. The conversation row must already exist."""
+    row = _conn.execute(
+        "SELECT seq FROM chat_sessions WHERE conversation_id = ?",
+        (conversation_id,),
+    ).fetchone()
+    if row is not None:
+        return row["seq"]
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute(
+            "SELECT seq FROM chat_sessions WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if row is not None:
+            _conn.execute("COMMIT")
+            return row["seq"]
+        next_seq = _conn.execute(
+            "SELECT coalesce(max(seq), 0) + 1 FROM chat_sessions WHERE chat_key = ?",
+            (chat_key,),
+        ).fetchone()[0]
+        _conn.execute(
+            "INSERT INTO chat_sessions (chat_key, seq, conversation_id) VALUES (?, ?, ?)",
+            (chat_key, next_seq, conversation_id),
+        )
+        _conn.execute("COMMIT")
+        return next_seq
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def chat_session_number(conversation_id: str) -> int | None:
+    """The per-chat session number of `conversation_id`, or None if it has not been numbered."""
+    row = _conn.execute(
+        "SELECT seq FROM chat_sessions WHERE conversation_id = ?",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else row["seq"]
+
+
+def chat_session_by_number(chat_key: str, seq: int) -> dict | None:
+    """The numbered session `{seq, conversation_id, title, last_activity_at}` of `chat_key`, or None."""
+    row = _conn.execute(
+        """
+        SELECT cs.seq, cs.conversation_id, c.title, c.last_activity_at
+        FROM chat_sessions cs
+        JOIN conversations c ON c.id = cs.conversation_id
+        WHERE cs.chat_key = ? AND cs.seq = ?
+        """,
+        (chat_key, seq),
+    ).fetchone()
+    return None if row is None else dict(row)
+
+
+def recent_chat_sessions(
+    chat_key: str,
+    *,
+    exclude: str | None = None,
+    since: float | None = None,
+    limit: int = 10,
+) -> list[dict]:
+    """Newest numbered sessions of `chat_key` as `{seq, conversation_id, title, last_activity_at}`,
+    ordered by `last_activity_at DESC`."""
+    clauses = ["cs.chat_key = ?"]
+    params: list = [chat_key]
+    if exclude is not None:
+        clauses.append("cs.conversation_id != ?")
+        params.append(exclude)
+    if since is not None:
+        clauses.append("c.last_activity_at >= ?")
+        params.append(since)
+    params.append(limit)
+    rows = _conn.execute(
+        f"""
+        SELECT cs.seq, cs.conversation_id, c.title, c.last_activity_at
+        FROM chat_sessions cs
+        JOIN conversations c ON c.id = cs.conversation_id
+        WHERE {' AND '.join(clauses)}
+        ORDER BY c.last_activity_at DESC
+        LIMIT ?
+        """,
+        params,
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def recent_messages(conversation_id: str, limit: int) -> list[tuple[str, str]]:

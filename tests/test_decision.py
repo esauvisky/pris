@@ -217,7 +217,7 @@ def test_a_split_answer_replies_and_marks_new_session_in_live_view_and_summary()
         return types.SimpleNamespace(message_id=100 + len(calls))
 
     async def play() -> tuple[str, list[int]]:
-        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="high", new_session=True)
+        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="high", session_number=13, new_session=True)
         # Shown from the beginning, before any step runs.
         initial_live = progress._live(progress._started)
         progress.add({"type": "tool_use", "agent": None, "id": "t1", "name": "Read", "input": {"file_path": "/x/notes.md"}})
@@ -226,13 +226,13 @@ def test_a_split_answer_replies_and_marks_new_session_in_live_view_and_summary()
         return initial_live, sent
 
     initial_live, sent_ids = asyncio.run(play())
-    assert "<footer>New session · 1s</footer>" in initial_live
+    assert "<footer>Session 13 (New) · 1s</footer>" in initial_live
     answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
     assert sent_ids == [100 + calls.index(m) + 1 for m in answers] and len(answers) == 1
     markdown = answers[0].rich_message.markdown
     assert markdown.startswith("the answer\n\n<details>")
     assert "**New session**" not in markdown
-    assert "<summary><sup>New session · m1 high · 1 step" in markdown
+    assert "<summary><sup>Session 13 (New) · m1 high · 1 step" in markdown
     assert answers[0].reply_parameters.message_id == 42
 
 
@@ -244,14 +244,14 @@ def test_a_split_answer_with_no_steps_still_has_the_new_session_summary():
         return types.SimpleNamespace(message_id=len(calls))
 
     async def play() -> None:
-        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="high", new_session=True)
+        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="high", session_number=13, new_session=True)
         await progress.finish("the answer", interrupted=False, reply_to=42)
 
     asyncio.run(play())
     answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
     assert len(answers) == 1
     markdown = answers[0].rich_message.markdown
-    assert markdown.startswith("the answer\n\n<details><summary><sup>New session · m1 high · ")
+    assert markdown.startswith("the answer\n\n<details><summary><sup>Session 13 (New) · m1 high · ")
     assert "No steps." in markdown
     assert answers[0].reply_parameters.message_id == 42
 
@@ -263,14 +263,17 @@ def test_a_plain_answer_neither_replies_nor_says_new_session_but_names_the_model
         calls.append(method)
         return types.SimpleNamespace(message_id=len(calls))
 
-    async def play() -> None:
-        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="low")
+    async def play() -> str:
+        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="low", session_number=4)
+        initial_live = progress._live(progress._started)
         await progress.finish("the answer", interrupted=False)
+        return initial_live
 
-    asyncio.run(play())
+    initial_live = asyncio.run(play())
+    assert "<footer>Session 4 · 1s</footer>" in initial_live
     assert len(calls) == 1 and calls[0].reply_parameters is None
     markdown = calls[0].rich_message.markdown
-    assert markdown.startswith("the answer\n\n<details><summary><sup>m1 low · ") and "New session" not in markdown
+    assert markdown.startswith("the answer\n\n<details><summary><sup>Session 4 · m1 low · ") and "(New)" not in markdown
 
 
 def test_voice_reopens_the_mic_by_the_model_or_by_the_question_mark(monkeypatch):
@@ -677,3 +680,120 @@ def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_his
         assert seen_during_decision["effort_conv_id"] is None
 
     asyncio.run(run_merge_then_busy())
+
+
+def test_chat_sessions_numbering_and_recent_window():
+    chat_key = f"tg-{uuid.uuid4().hex[:8]}"
+    other_chat = f"tg-{uuid.uuid4().hex[:8]}"
+    cids = [str(uuid.uuid4()) for _ in range(4)]
+    for i, cid in enumerate(cids):
+        db.create_conversation(cid, "telegram", "x", f"topic {i}", "m")
+    # First three belong to chat_key, fourth to other_chat.
+    assert [db.ensure_chat_session(chat_key, c) for c in cids[:3]] == [1, 2, 3]
+    # Idempotent on repeat calls.
+    assert db.ensure_chat_session(chat_key, cids[1]) == 2
+    assert db.ensure_chat_session(other_chat, cids[3]) == 1
+    assert db.chat_session_number(cids[1]) == 2
+    assert db.chat_session_by_number(chat_key, 2)["conversation_id"] == cids[1]
+    assert db.chat_session_by_number(chat_key, 99) is None
+    # Make session 1 older than 24h.
+    db._conn.execute("UPDATE conversations SET last_activity_at = last_activity_at - 90000 WHERE id = ?", (cids[0],))
+    recent = db.recent_chat_sessions(chat_key, exclude=cids[2], since=datetime.now(timezone.utc).timestamp() - 86400, limit=5)
+    assert [r["seq"] for r in recent] == [2]
+
+
+def test_route_session_picks_active_other_or_new_in_one_call_and_caps_other_messages(monkeypatch):
+    chat_key = f"tg-{uuid.uuid4().hex[:8]}"
+    active_cid = str(uuid.uuid4())
+    db.create_conversation(active_cid, "telegram", "x", "sink", "m")
+    db.append_event(active_cid, {"type": "user", "text": "the sink is leaking"})
+    active_seq = db.ensure_chat_session(chat_key, active_cid)
+
+    others = []
+    for i in range(6):
+        cid = str(uuid.uuid4())
+        db.create_conversation(cid, "telegram", "x", f"other {i}", "m")
+        for m in range(6):
+            db.append_event(cid, {"type": "user", "text": f"s{i}-msg{m}"})
+        seq = db.ensure_chat_session(chat_key, cid)
+        others.append((seq, cid))
+
+    cfg = load_config()
+    # 1. Picks an older session (capped at 5 others, 20 messages across them).
+    asked = _answering(monkeypatch, {f"S{active_seq}": 0.05, f"S{others[1][0]}": 0.85, **{f"S{s}": 0.01 for s, _ in others[:5] if s != others[1][0]}, "NEW": 0.06})
+    picked = asyncio.run(decision.route_session(cfg, (active_seq, active_cid), others, f"about other 1 {cfg.decision.access_token}", 0.8))
+    assert picked == others[1][1]
+    state, criteria = asked[0]
+    assert cfg.decision.access_token not in state
+    # 1 active + 5 others (6th dropped) + NEW = 7 options.
+    assert set(criteria) == {f"S{active_seq}", *(f"S{s}" for s, _ in others[:5]), "NEW"}
+    assert f"Session {others[5][0]}:" not in state
+    # Round-robin 20 messages across 5 others -> 4 newest messages (msg2..msg5) per other session.
+    assert "s0-msg5" in state and "s0-msg2" in state and "s0-msg1" not in state
+    assert "s4-msg5" in state and "s4-msg2" in state and "s4-msg1" not in state
+
+    # 2. Starts NEW when NEW >= threshold.
+    _answering(monkeypatch, {f"S{active_seq}": 0.05, **{f"S{s}": 0.01 for s, _ in others[:5]}, "NEW": 0.85})
+    assert asyncio.run(decision.route_session(cfg, (active_seq, active_cid), others, "brand new topic", 0.8)) is None
+
+    # 3. Stays on active when NEW < threshold and active leads.
+    _answering(monkeypatch, {f"S{active_seq}": 0.55, **{f"S{s}": 0.05 for s, _ in others[:5]}, "NEW": 0.2})
+    assert asyncio.run(decision.route_session(cfg, (active_seq, active_cid), others, "still about the sink", 0.8)) == active_cid
+
+
+def test_new_and_resume_commands_keep_running_turns_and_launch_or_switch(admin, fake_run, monkeypatch):
+    from pris.core import commands, users
+
+    actor = users.actor_for_user(admin)
+    cfg = load_config()
+    chat_key = f"tg-{uuid.uuid4().hex[:8]}"
+    c1, run1 = fake_run("telegram")
+    run1.turn.failed = None
+    c2 = str(uuid.uuid4())
+    db.create_conversation(c2, "telegram", admin.id, "second topic", "m")
+    s1 = db.ensure_chat_session(chat_key, c1)
+    s2 = db.ensure_chat_session(chat_key, c2)
+    db.set_chat_state(chat_key, active_conversation_id=c1)
+
+    stopped = []
+    monkeypatch.setattr(commands, "stop_turn", lambda cid: stopped.append(cid) or asyncio.sleep(0))
+
+    # /new without prompt clears active session WITHOUT stopping running c1.
+    res = asyncio.run(commands.execute_command(cfg, "new", "", chat_key=chat_key, active_conversation_id=c1, actor=actor))
+    assert res.ok and res.reset_conversation and res.turn is None and not stopped
+    assert db.get_chat_state(chat_key)["active_conversation_id"] is None
+
+    # /new "prompt" returns a new-session turn, strips outer quotes, and does not stop c1.
+    res = asyncio.run(commands.execute_command(cfg, "new", '"fresh prompt"', chat_key=chat_key, active_conversation_id=c1, actor=actor))
+    assert res.ok and res.turn is not None and res.turn.new_session and res.turn.prompt == "fresh prompt"
+    assert res.turn.conversation_id not in (c1, c2) and not stopped
+
+    # /resume with no args lists choices, marking running c1 with ● and active c2 with ✓.
+    res = asyncio.run(commands.execute_command(cfg, "resume", "", chat_key=chat_key, active_conversation_id=c2, actor=actor))
+    assert res.ok and len(res.choices) == 2
+    labels = {c.command: c.label for c in res.choices}
+    assert labels[f"/resume {s1}"].startswith("● #1") and labels[f"/resume {s2}"].startswith("✓ #2")
+
+    # /resume # switches active session without launching a turn.
+    res = asyncio.run(commands.execute_command(cfg, "resume", f"#{s1}", chat_key=chat_key, active_conversation_id=c2, actor=actor))
+    assert res.ok and res.turn is None and res.conversation_id == c1
+    assert db.get_chat_state(chat_key)["active_conversation_id"] == c1
+
+    # /resume # "prompt" launches/steers a turn in that session and flags switched_session.
+    res = asyncio.run(commands.execute_command(cfg, "resume", f'{s2} "follow up"', chat_key=chat_key, active_conversation_id=c1, actor=actor))
+    assert res.ok and res.turn is not None and res.turn.conversation_id == c2 and res.turn.prompt == "follow up"
+    assert res.turn.switched_session and not res.turn.new_session
+
+    # Bad syntax and unknown number fail cleanly.
+    assert not asyncio.run(commands.execute_command(cfg, "resume", "abc", chat_key=chat_key, active_conversation_id=c1, actor=actor)).ok
+    assert not asyncio.run(commands.execute_command(cfg, "resume", "999", chat_key=chat_key, active_conversation_id=c1, actor=actor)).ok
+
+
+def test_web_resume_command_switches_conversation(admin_client, admin):
+    chat_key = f"web:{admin.id}"
+    c1 = str(uuid.uuid4())
+    db.create_conversation(c1, "web", admin.id, "web topic", "m")
+    seq = db.ensure_chat_session(chat_key, c1)
+    r = admin_client.post("/api/chat", json={"message": f"/resume {seq}"})
+    assert r.status_code == 200
+    assert f'"type": "conversation", "id": "{c1}"' in r.text and f"resumed session {seq}" in r.text
