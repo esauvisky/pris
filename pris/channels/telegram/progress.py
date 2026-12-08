@@ -2,7 +2,9 @@ import asyncio
 import html
 import itertools
 import logging
+import math
 import time
+from collections import Counter
 from dataclasses import dataclass
 
 from aiogram import Bot
@@ -19,19 +21,24 @@ log = logging.getLogger("pris.telegram.progress")
 # Seconds between two writes of the live view, and the longest it goes unwritten while the turn runs:
 # elapsed times move, and a draft is a 30-second preview that stays only while it is sent again.
 DRAFT_INTERVAL = 1.0
-DRAFT_TICK = 3.0
+DRAFT_TICK = 1.0
 # Telegram limits a bot to about 20 messages a minute in a group, edits included.
 MESSAGE_INTERVAL = 2.0
-MESSAGE_TICK = 10.0
+MESSAGE_TICK = 4.0
 
-# Steps the live view shows; the whole trail comes with the answer.
-LIVE_STEPS = 6
-HEADLINE_CHARS = 80
-THOUGHT_CHARS = 400
+# Rows the live view shows; the whole trail comes with the answer.
+LIVE_STEPS = 20
+HEADLINE_CHARS = 300
+THOUGHT_CHARS = 1500
 NARRATION_CHARS = 1200
 # A row of the trail stays on one line of a phone.
 TARGET_CHARS = 32
+# What a step keeps of its target before the shared prefix is cut and the row is clipped.
+RAW_TARGET_CHARS = 500
 NOTE_CHARS = 60
+# A leading run of words that this share of one tool's calls start with is left out of their rows.
+PREFIX_SHARE = 0.6
+PREFIX_MIN_CHARS = 8
 # A running step shows its elapsed time once it has run this many seconds.
 ELAPSED_AFTER = 3.0
 
@@ -116,7 +123,7 @@ def _task_tool(task_type: str | None) -> str:
 
 
 def _target(name: str, tool_input: dict, secrets: tuple[str, ...]) -> str:
-    """What a tool call acts on, as one short line."""
+    """What a tool call acts on, as one line. Rows clip it after the shared prefix is cut."""
     # The model writes tool input: a malformed call can lack the field its tool is known by, and an
     # MCP tool has no such field. Both show the plain values of their input.
     field = _TARGET_FIELD.get(name)
@@ -127,7 +134,28 @@ def _target(name: str, tool_input: dict, secrets: tuple[str, ...]) -> str:
             text = text.rsplit("/", 1)[-1]
     else:
         text = " ".join(str(value) for value in tool_input.values() if isinstance(value, (str, int, float)))
-    return one_line(scrub_secrets(text, secrets), TARGET_CHARS)
+    return one_line(scrub_secrets(text, secrets), RAW_TARGET_CHARS)
+
+
+def _shared_prefix(targets: list[str]) -> str:
+    """The longest run of leading words that at least PREFIX_SHARE of `targets` (and two of them) start with
+    and that leaves something after it, such as an environment setting every shell command repeats.
+    "" when there is none of PREFIX_MIN_CHARS or more."""
+    need = max(2, math.ceil(PREFIX_SHARE * len(targets)))
+    words = [t.split(" ") for t in targets]
+    prefix: list[str] = []
+    while True:
+        n = len(prefix)
+        # Of the targets that start with the prefix and go on after the next word, which next word is commonest.
+        counts = Counter(w[n] for w in words if len(w) > n + 1 and w[:n] == prefix)
+        if not counts:
+            break
+        word, count = counts.most_common(1)[0]
+        if count < need:
+            break
+        prefix.append(word)
+    text = " ".join(prefix)
+    return text + " " if len(text) >= PREFIX_MIN_CHARS else ""
 
 
 def _plural(n: int, singular: str, plural: str) -> str:
@@ -254,7 +282,7 @@ class Progress:
             description = "" if ev["description"] is None else ev["description"]
             step = _Step(
                 tool=_task_tool(ev["task_type"]),
-                target=one_line(scrub_secrets(description, self._secrets), TARGET_CHARS),
+                target=one_line(scrub_secrets(description, self._secrets), RAW_TARGET_CHARS),
                 started=time.monotonic(),
             )
             self._entries.append(step)
@@ -273,16 +301,32 @@ class Progress:
         self._held = None
         self._dirty.set()
 
+    def _prefixes(self) -> dict[str, str]:
+        """Per tool, the leading words most of its calls in this turn share; rows leave them out."""
+        targets: dict[str, list[str]] = {}
+        for entry in self._entries:
+            if isinstance(entry, _Step) and entry.target:
+                targets.setdefault(entry.tool, []).append(entry.target)
+        return {tool: _shared_prefix(texts) for tool, texts in targets.items()}
+
     def _rows(self, entries: list[_Note | _Step], now: float) -> str:
-        """Steps and steered messages in the small type of a footer, a line each."""
+        """Steps and steered messages in the small type of a footer, a line each. A run of calls to one
+        tool is one line with its count, showing the newest call."""
+        prefixes = self._prefixes()
         lines: list[str] = []
-        for entry in entries:
+        for _, run in itertools.groupby(entries, key=lambda e: e.tool if isinstance(e, _Step) else id(e)):
+            group = list(run)
+            entry = group[-1]
             if isinstance(entry, _Note):
                 lines.append(f"{_BULLET} <b>New message</b> {html.escape(entry.text, quote=False)}")
                 continue
             line = f"{_BULLET} {entry.tool}"
-            if entry.target:
-                line += f" {entry.target}"
+            if len(group) > 1:
+                line += f" ({len(group)}x)"
+            target = entry.target.removeprefix(prefixes[entry.tool]) if entry.target else ""
+            if target:
+                line += f" {one_line(target, TARGET_CHARS)}"
+            failed = sum(step.state == "failed" for step in group)
             if entry.state == "running":
                 if entry.inner is not None:
                     line += f" · {entry.inner}"
@@ -290,9 +334,11 @@ class Progress:
                     line += f" · {_format_duration(now - entry.started)}"
             elif entry.state == "stopped":
                 line += " · stopped"
+            if failed and len(group) > 1:
+                line += f" · {failed} failed"
             line = html.escape(line, quote=False)
-            # A failed step is struck through, bullet included.
-            lines.append(f"<s>{line}</s>" if entry.state == "failed" else line)
+            # A failed step is struck through, bullet included; so is a run of them that all failed.
+            lines.append(f"<s>{line}</s>" if failed == len(group) else line)
         return f"<footer>{'<br>'.join(lines)}</footer>"
 
     def _live(self, now: float) -> str:
@@ -307,10 +353,13 @@ class Progress:
             steps = sum(isinstance(e, _Step) for e in rows)
             if steps:
                 parts.append(_plural(steps, "step", "steps"))
-            if len(rows) > LIVE_STEPS:
-                parts.append(f"latest {LIVE_STEPS} shown")
+            # Rows are runs of one tool: the newest LIVE_STEPS runs are shown.
+            runs = [list(g) for _, g in itertools.groupby(rows, key=lambda e: e.tool if isinstance(e, _Step) else id(e))]
+            if len(runs) > LIVE_STEPS:
+                parts.append(f"latest {LIVE_STEPS} rows shown")
             parts.append(_format_duration(now - self._started))
-            view += f"{self._rows(rows[-LIVE_STEPS:], now)}<footer>{' · '.join(parts)}</footer>"
+            shown = [entry for run in runs[-LIVE_STEPS:] for entry in run]
+            view += f"{self._rows(shown, now)}<footer>{' · '.join(parts)}</footer>"
         return view
 
     def _trail(self, budget: int, now: float, *, interrupted: bool) -> str:
@@ -327,11 +376,16 @@ class Progress:
         if failed:
             parts.append(f"{failed} failed")
         summary = " · ".join([*parts, duration]) if parts else f"Thought for {duration}"
-        if pending and self._inbox_url is not None:
-            # The count links to the admin inbox, where those changes are committed or discarded.
-            summary += f" · <a href=\"{html.escape(self._inbox_url, quote=True)}\">{pending} brain changes to confirm</a>"
-        elif pending:
+        if pending:
             summary += f" · {pending} brain changes to confirm"
+        # A link in the summary cannot be tapped: a tap folds the trail open. It ends the trail instead.
+        link = (
+            f"<footer><a href=\"{html.escape(self._inbox_url, quote=True)}\">Confirm {pending} brain changes</a></footer>"
+            if pending and self._inbox_url is not None
+            else ""
+        )
+        budget -= len(link.encode("utf-8"))
+
 
         kept: list[_Thought | _Note | _Step] = []
         for entry in reversed(self._entries):
@@ -346,7 +400,7 @@ class Progress:
         for is_thought, group in itertools.groupby(kept, key=lambda e: isinstance(e, _Thought)):
             body += "".join(e.footer() for e in group) if is_thought else self._rows(list(group), now)
         # A summary has no small type of its own; superscript is the small type an inline run can have.
-        return f"<details><summary><sup>{summary}</sup></summary>{body}</details>"
+        return f"<details><summary><sup>{summary}</sup></summary>{body}{link}</details>"
 
     async def _write_loop(self) -> None:
         while True:

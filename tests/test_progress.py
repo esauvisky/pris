@@ -1,0 +1,90 @@
+import asyncio
+import types
+
+from pris.channels.telegram import progress
+from pris.channels.telegram.progress import Progress
+from pris.core.config import load_config
+
+
+def _progress() -> tuple[Progress, list]:
+    calls = []
+
+    async def fake_bot(method):
+        calls.append(method)
+        return types.SimpleNamespace(message_id=len(calls))
+
+    return Progress(fake_bot, -5, None, load_config()), calls
+
+
+def _use(p: Progress, tool_id: str, name: str, tool_input: dict, *, error: bool = False) -> None:
+    p.add({"type": "tool_use", "agent": None, "id": tool_id, "name": name, "input": tool_input})
+    p.add({"type": "tool_result", "tool_use_id": tool_id, "is_error": error})
+
+
+def test_shared_prefix_needs_most_calls_and_leaves_something():
+    env = "cd /root/pris && PRIS_ROOT=/root/pris"
+    assert progress._shared_prefix([f"{env} ls", f"{env} du -sh", f"{env} git log", "ping host"]) == env + " "
+    assert progress._shared_prefix([f"{env} ls", "ping host", "git status"]) == ""
+    # The whole of a call is never cut: something has to be left after the prefix.
+    assert progress._shared_prefix(["docker compose ps", "docker compose ps"]) == "docker compose "
+    # Too short to be worth cutting.
+    assert progress._shared_prefix(["ls a", "ls b"]) == ""
+
+
+def test_a_run_of_one_tool_is_one_row_with_its_count_and_no_shared_prefix():
+    async def play() -> str:
+        p, _ = _progress()
+        env = "cd /root/pris && PRIS_ROOT=/root/pris"
+        _use(p, "r1", "Read", {"file_path": "/x/notes.md"})
+        _use(p, "b1", "Bash", {"command": f"{env} sqlite3 data.db"})
+        _use(p, "b2", "Bash", {"command": f"{env} git log"}, error=True)
+        _use(p, "b3", "Bash", {"command": f"{env} du -sh data"})
+        _use(p, "r2", "Read", {"file_path": "/x/todo.md"})
+        rows = p._rows([e for e in p._entries if isinstance(e, progress._Step)], 0.0)
+        p.stop()
+        return rows
+
+    rows = asyncio.run(play()).removeprefix("<footer>").removesuffix("</footer>").split("<br>")
+    assert rows == ["• Read notes.md", "• Bash (3x) du -sh data · 1 failed", "• Read todo.md"]
+
+
+def test_a_run_that_all_failed_is_struck_through():
+    async def play() -> str:
+        p, _ = _progress()
+        _use(p, "b1", "Bash", {"command": "ping a"}, error=True)
+        _use(p, "b2", "Bash", {"command": "ping b"}, error=True)
+        rows = p._rows(list(p._entries), 0.0)
+        p.stop()
+        return rows
+
+    assert asyncio.run(play()) == "<footer><s>• Bash (2x) ping b · 2 failed</s></footer>"
+
+
+def test_live_view_shows_the_newest_twenty_rows():
+    async def play() -> str:
+        p, _ = _progress()
+        for i in range(25):
+            _use(p, f"r{i}", "Read" if i % 2 else "Grep", {"file_path": f"/x/{i}.md", "pattern": f"p{i}"})
+        view = p._live(0.0)
+        p.stop()
+        return view
+
+    view = asyncio.run(play())
+    assert "25 steps · latest 20 rows shown" in view and view.count("• ") == 20 and "p24" in view and "p4<" not in view
+
+
+def test_the_inbox_link_ends_the_trail_and_the_summary_only_counts(monkeypatch):
+    monkeypatch.setattr(progress.brain, "pending", lambda _: ["MEMORY.md", "memory/x.md"])
+
+    async def play() -> str:
+        p, _ = _progress()
+        p._inbox_url = "https://pris.example.com/admin#inbox"
+        _use(p, "r1", "Read", {"file_path": "/x/notes.md"})
+        trail = p._trail(30000, 0.0, interrupted=False)
+        p.stop()
+        return trail
+
+    trail = asyncio.run(play())
+    summary, body = trail.split("</summary>")
+    assert "2 brain changes to confirm" in summary and "<a " not in summary
+    assert body.endswith('<footer><a href="https://pris.example.com/admin#inbox">Confirm 2 brain changes</a></footer></details>')
