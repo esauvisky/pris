@@ -179,35 +179,24 @@ async def ask(cfg: Config, prompt: str, criteria: dict[str, str], **values: str)
     return await choose(state, {option: load_prompt(name) for option, name in criteria.items()})
 
 
-async def starts_new_session(cfg: Config, conversation_id: str, message: str, threshold: float) -> bool:
-    """Whether `message` is a topic of its own rather than a part of the conversation: NEW at `threshold` or above."""
-    probabilities = await ask(
-        cfg,
-        "session-route",
-        {"NEW": "session-route-new", "CONTINUE": "session-route-continue"},
-        history=_history(conversation_id),
-        message=_line(message, MESSAGE_CHARS),
-    )
-    log.info("Session route of conversation %s: NEW %.2f, splits at %.2f", conversation_id, probabilities["NEW"], threshold)
-    return probabilities["NEW"] >= threshold
-
-
 async def route_session(
     cfg: Config,
-    active: tuple[int, str],
+    active: tuple[int, str] | None,
     others: list[tuple[int, str]],
     message: str,
     threshold: float,
 ) -> str | None:
     """Picks which session of the chat `message` belongs to in one decision-model call, or None to start a
-    new session. `active` is (session_number, conversation_id) of the chat's active session; `others` are
-    recent other sessions in the same chat. Up to OTHER_SESSIONS_MESSAGES newest messages are drawn
-    round-robin across `others` so every recent session stays represented."""
-    active_seq, active_cid = active
+    new session. `active` is (session_number, conversation_id) of the chat's active session (or None when no
+    active session is eligible, e.g. a busy voice turn); `others` are recent other sessions in the same chat.
+    Up to OTHER_SESSIONS_MESSAGES newest messages are drawn round-robin across `others` so every recent
+    session stays represented."""
     candidates: list[tuple[int, str, list[tuple[str, str]], bool]] = []
-    active_msgs = db.recent_messages(active_cid, HISTORY_ENTRIES)
-    if active_msgs:
-        candidates.append((active_seq, active_cid, active_msgs, True))
+    if active is not None:
+        active_seq, active_cid = active
+        active_msgs = db.recent_messages(active_cid, HISTORY_ENTRIES)
+        if active_msgs:
+            candidates.append((active_seq, active_cid, active_msgs, True))
 
     pools: list[tuple[int, str, list[tuple[str, str]]]] = []
     for seq, cid in others[:OTHER_SESSIONS_LIMIT]:
@@ -237,7 +226,7 @@ async def route_session(
             candidates.append((seq, cid, msgs, False))
 
     if not candidates:
-        return active_cid
+        return None if active is None else active[1]
 
     blocks: list[str] = []
     criteria: dict[str, str] = {}
@@ -256,7 +245,8 @@ async def route_session(
         cfg.secret_values(),
     )
     probabilities = await choose(state, criteria)
-    log.info("Session pick (active S%s): %s, splits at %.2f", active_seq, probabilities, threshold)
+    active_label = "none" if active is None else f"S{active[0]}"
+    log.info("Session pick (active %s): %s, splits at %.2f", active_label, probabilities, threshold)
     if probabilities["NEW"] >= threshold:
         return None
     best_key = max(by_key, key=probabilities.__getitem__)

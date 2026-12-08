@@ -311,15 +311,36 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
                 and time.time() - db.get_conversation(conv_id)["last_activity_at"] > IDLE_SECONDS
             )
         # The decision model's verdicts for this request, asked at once. Each use is optional by design.
-        judge_session = not mergeable and conv_id is not None and not busy and dec is not None and dec.voice_new_probability is not None
+        active_candidate: tuple[int, str] | None = None
+        other_candidates: list[tuple[int, str]] = []
+        if not mergeable and dec is not None and dec.voice_new_probability is not None:
+            if conv_id is not None and not busy:
+                active_candidate = (db.ensure_chat_session("voice", conv_id), conv_id)
+            other_rows = db.recent_chat_sessions(
+                "voice",
+                exclude=conv_id,
+                since=time.time() - decision.OTHER_SESSIONS_WINDOW_SECONDS,
+                limit=decision.OTHER_SESSIONS_LIMIT + 5,
+            )
+            # Never route a new voice utterance into a turn that is still running a late answer.
+            other_candidates = [
+                (r["seq"], r["conversation_id"])
+                for r in other_rows
+                if not is_running(r["conversation_id"])
+            ][: decision.OTHER_SESSIONS_LIMIT]
+        judge_session = active_candidate is not None or bool(other_candidates)
         effort_conv_id = None if busy or expired else conv_id
-        new_session, effort, estimate = await asyncio.gather(
-            decision.starts_new_session(cfg, conv_id, prompt, dec.voice_new_probability) if judge_session else _none(),
+        picked_conv, effort, estimate = await asyncio.gather(
+            decision.route_session(cfg, active_candidate, other_candidates, prompt, dec.voice_new_probability)
+            if judge_session
+            else _none(),
             decision.pick_effort(cfg, effort_conv_id, prompt) if dec is not None and dec.efforts is not None else _none(),
             _estimate_seconds(cfg, prompt) if dec is not None and dec.voice_opener is not None else _none(),
         )
         if not mergeable:
-            if conv_id is None or busy or expired or (judge_session and new_session):
+            if judge_session:
+                conv_id = str(uuid.uuid4()) if picked_conv is None else picked_conv
+            elif conv_id is None or busy or expired:
                 conv_id = str(uuid.uuid4())
             speculation.note_request(conv_id)
         else:
@@ -357,6 +378,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
         )
         # Subscribed before anything awaits, so no text delta of the new turn is missed.
         deltas = subscribe_deltas(conv_id) if stream_mode else None
+        db.ensure_chat_session("voice", conv_id)
         # A merge into a conversation that is not the session pointer's keeps the pointer.
         if not busy and not (mergeable and conv_id != active_id):
             db.set_chat_state("voice", active_conversation_id=conv_id)

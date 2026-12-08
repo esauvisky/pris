@@ -192,13 +192,14 @@ def test_session_route_splits_at_the_given_probability(monkeypatch, new, splits)
     db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
     db.append_event(conversation_id, {"type": "user", "text": "how is the tide tonight"})
     cfg = load_config()
-    asked = _answering(monkeypatch, {"NEW": new, "CONTINUE": 1 - new})
+    asked = _answering(monkeypatch, {"NEW": new, "S1": 1 - new})
     message = f"fix the sink, token {cfg.decision.access_token}"
-    assert asyncio.run(decision.starts_new_session(cfg, conversation_id, message, 0.8)) is splits
+    picked = asyncio.run(decision.route_session(cfg, (1, conversation_id), [], message, 0.8))
+    assert (picked is None) is splits
     state, criteria = asked[0]
     assert "user: how is the tide tonight" in state and "fix the sink" in state
     assert cfg.decision.access_token not in state
-    assert set(criteria) == {"NEW", "CONTINUE"}
+    assert set(criteria) == {"NEW", "S1"}
 
 
 def test_effort_is_the_likeliest_of_the_configured_ones(monkeypatch):
@@ -662,8 +663,11 @@ def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_his
         return True
 
     async def fake_start(c, cid, **kw):
+        if db.get_conversation(cid) is None:
+            db.create_conversation(cid, "voice", "voice", "probe", "m")
         return runtime.Started(cid, 0, False, {}, "m", "low")
 
+    db._conn.execute("DELETE FROM chat_sessions WHERE chat_key = 'voice'")
     monkeypatch.setattr(decision, "pick_effort", fake_pick_effort)
     monkeypatch.setattr(voice, "_estimate_seconds", fake_estimate)
     monkeypatch.setattr(voice, "stop_turn", fake_stop)
@@ -797,3 +801,57 @@ def test_web_resume_command_switches_conversation(admin_client, admin):
     r = admin_client.post("/api/chat", json={"message": f"/resume {seq}"})
     assert r.status_code == 200
     assert f'"type": "conversation", "id": "{c1}"' in r.text and f"resumed session {seq}" in r.text
+
+
+def test_voice_resumes_older_idle_session_and_skips_running_ones(monkeypatch):
+    from pris.channels import voice
+    from pris.core import runtime
+
+    db._conn.execute("DELETE FROM chat_sessions WHERE chat_key = 'voice'")
+    cfg = load_config()
+    c1, c2 = str(uuid.uuid4()), str(uuid.uuid4())
+    db.create_conversation(c1, "voice", "voice", "weather", "m")
+    db.append_event(c1, {"type": "user", "text": "como está o tempo amanhã"})
+    db.create_conversation(c2, "voice", "voice", "lights", "m")
+    db.append_event(c2, {"type": "user", "text": "liga a luz da sala"})
+    s1 = db.ensure_chat_session("voice", c1)
+    s2 = db.ensure_chat_session("voice", c2)
+    db.set_chat_state("voice", active_conversation_id=c2)
+    # Mark c2 as answered long enough ago so it does not merge.
+    monkeypatch.setattr(voice, "_slots", {
+        c2: voice._Slot(c2, "liga a luz da sala", None, 30, True, answered_at=1.0, superseded=False),
+    })
+    monkeypatch.setattr(voice, "_last_conv_id", c2)
+
+    routed_calls = []
+
+    async def fake_route(c, active, others, message, threshold):
+        routed_calls.append((active, others))
+        return c1
+
+    started_ids = []
+
+    async def fake_start(c, cid, **kw):
+        started_ids.append(cid)
+        return runtime.Started(cid, 0, False, {}, "m", "low")
+
+    monkeypatch.setattr(decision, "route_session", fake_route)
+    monkeypatch.setattr(decision, "pick_effort", lambda *a: asyncio.sleep(0, result="low"))
+    monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
+    monkeypatch.setattr(voice, "start_or_steer", fake_start)
+    monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
+
+    async def play():
+        # 1. Both idle: routes with active=c2 and other=c1, resumes c1.
+        await voice._begin_turn(cfg, "e no fim de semana?", stream_mode=False)
+        assert routed_calls[0] == ((s2, c2), [(s1, c1)])
+        assert started_ids[-1] == c1 and db.get_chat_state("voice")["active_conversation_id"] == c1
+
+        # 2. Active c1 is now running (busy, acked): routes with active=None and only idle c2; leaves pointer on c1.
+        voice._slots[c1].acked = True
+        monkeypatch.setattr(voice, "is_running", lambda cid: cid == c1)
+        await voice._begin_turn(cfg, "desliga a luz também", stream_mode=False)
+        assert routed_calls[1] == (None, [(s2, c2)])
+        assert db.get_chat_state("voice")["active_conversation_id"] == c1
+
+    asyncio.run(play())
