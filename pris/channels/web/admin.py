@@ -2,6 +2,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -885,31 +886,43 @@ def install_admin_routes(app: FastAPI) -> None:
     def admin_config(admin: User = Depends(require_admin)) -> dict:
         return _config_view(load_config())
 
-    # Device sign-ins of the decision model in progress: login id -> device code. Lost on restart, like the page.
-    decision_logins: dict[str, str] = {}
+    # Device sign-ins of the decision model in progress: login id -> (device code, monotonic expiry).
+    decision_logins: dict[str, tuple[str, float]] = {}
+
+    def _prune_decision_logins() -> None:
+        now = time.monotonic()
+        for expired_id in [k for k, (_, exp) in decision_logins.items() if exp <= now]:
+            del decision_logins[expired_id]
 
     @app.post("/api/admin/decision/login")
     async def admin_decision_login(admin: User = Depends(require_admin)) -> dict:
+        _prune_decision_logins()
         dec = load_config().decision
         if dec is None or dec.refresh is None:
             raise HTTPException(400, "the decision model has no refresh settings to sign in with")
         login = await decision.start_login(dec)
         login_id = uuid.uuid4().hex
-        decision_logins[login_id] = login.pop("device_code")
+        decision_logins[login_id] = (login.pop("device_code"), time.monotonic() + login["expires_in"])
         return {"id": login_id} | login
 
     @app.post("/api/admin/decision/login/{login_id}/poll")
     async def admin_decision_login_poll(login_id: str, admin: User = Depends(require_admin)) -> dict:
+        _prune_decision_logins()
         if login_id not in decision_logins:
             raise HTTPException(404, "unknown sign-in")
+        dec = load_config().decision
+        if dec is None or dec.refresh is None:
+            del decision_logins[login_id]
+            raise HTTPException(400, "the decision model has no refresh settings to sign in with")
+        device_code, _ = decision_logins[login_id]
         try:
-            approved = await decision.poll_login(load_config().decision, decision_logins[login_id])
+            poll_status = await decision.poll_login(dec, device_code)
         except RuntimeError as e:
             del decision_logins[login_id]
             raise HTTPException(400, str(e)) from e
-        if approved:
+        if poll_status == "approved":
             del decision_logins[login_id]
-        return {"approved": approved}
+        return {"approved": poll_status == "approved", "slow_down": poll_status == "slow_down"}
 
     @app.put("/api/admin/config")
     def admin_update_config(patch: dict[str, Any] = Body(...), admin: User = Depends(require_admin)) -> dict:

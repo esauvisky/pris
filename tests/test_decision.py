@@ -468,10 +468,10 @@ def test_admin_sign_in_stores_the_new_tokens(admin_client, monkeypatch):
     _serve(monkeypatch, handler)
     login = admin_client.post("/api/admin/decision/login").json()
     assert login["url"] == "https://decision.example.com/device?user_code=ABCD-EFGH" and login["user_code"] == "ABCD-EFGH"
-    assert "device_code" not in login
+    assert login["interval"] == 5 and "device_code" not in login
     poll = f"/api/admin/decision/login/{login['id']}/poll"
-    assert admin_client.post(poll).json() == {"approved": False}
-    assert admin_client.post(poll).json() == {"approved": True}
+    assert admin_client.post(poll).json() == {"approved": False, "slow_down": False}
+    assert admin_client.post(poll).json() == {"approved": True, "slow_down": False}
     assert polls[0] == {"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "dev-1", "client_id": dec.refresh.client_id}
     new = load_config().decision
     assert new.access_token == "access-new" and new.refresh.refresh_token == "refresh-new" and decision._alerted_token is None
@@ -489,3 +489,191 @@ def test_admin_sign_in_reports_a_refused_login(admin_client, monkeypatch):
     login = admin_client.post("/api/admin/decision/login").json()
     refused = admin_client.post(f"/api/admin/decision/login/{login['id']}/poll")
     assert refused.status_code == 400 and "access_denied" in refused.json()["detail"]
+
+
+def test_config_patch_preserves_newer_expires_at_when_tokens_are_masked(admin_client):
+    view = admin_client.get("/api/admin/config").json()["decision"]
+    newer = datetime(2035, 1, 1, tzinfo=timezone.utc)
+    from pris.core.config import store_decision_tokens
+    store_decision_tokens("access-rotated", "refresh-rotated", newer)
+    # Admin saves the form that was loaded before the background refresh.
+    saved = admin_client.put("/api/admin/config", json={"decision": view})
+    assert saved.status_code == 200
+    after = load_config().decision
+    assert after.access_token == "access-rotated" and after.refresh.refresh_token == "refresh-rotated"
+    assert after.refresh.expires_at == newer
+
+
+def test_malformed_voice_opener_and_disabled_poll_return_400(admin_client, monkeypatch):
+    view = admin_client.get("/api/admin/config").json()["decision"]
+    for bad_opener in (
+        {"silent_below_seconds": 10},
+        view["voice_opener"] | {"long_openers": [{"up_to_seconds": None}]},
+    ):
+        assert admin_client.put("/api/admin/config", json={"decision": view | {"voice_opener": bad_opener}}).status_code == 400
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"device_code": "d", "user_code": "u", "expires_in": 600, "interval": 5, "verification_uri_complete": "/x"})
+
+    _serve(monkeypatch, handler)
+    login = admin_client.post("/api/admin/decision/login").json()
+    assert admin_client.put("/api/admin/config", json={"decision": view | {"refresh": None}}).status_code == 200
+    assert admin_client.post(f"/api/admin/decision/login/{login['id']}/poll").status_code == 400
+    assert admin_client.post(f"/api/admin/decision/login/{login['id']}/poll").status_code == 404
+
+
+def test_admin_sign_in_reports_slow_down(admin_client, monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/code"):
+            return httpx.Response(200, json={"device_code": "d", "user_code": "u", "expires_in": 600, "interval": 7, "verification_uri_complete": "/x"})
+        return httpx.Response(400, json={"error": "slow_down"})
+
+    _serve(monkeypatch, handler)
+    login = admin_client.post("/api/admin/decision/login").json()
+    assert login["interval"] == 7
+    assert admin_client.post(f"/api/admin/decision/login/{login['id']}/poll").json() == {"approved": False, "slow_down": True}
+
+
+def test_transient_telegram_error_still_raises_signed_out_and_retries_alert(monkeypatch):
+    _telegram(monkeypatch)
+    attempts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.telegram.org":
+            attempts.append(1)
+            return httpx.Response(502 if len(attempts) == 1 else 200, json={"ok": len(attempts) > 1})
+        return httpx.Response(401, json={"error": {"type": "authentication_error"}})
+
+    _serve(monkeypatch, handler)
+    for _ in range(3):
+        with pytest.raises(decision.SignedOut):
+            asyncio.run(decision.choose("state", {"A": "only"}))
+    # First alert failed (502), second succeeded, third was deduplicated.
+    assert len(attempts) == 2
+
+
+def test_recent_messages_skips_subagent_text():
+    conversation_id = str(uuid.uuid4())
+    db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
+    db.append_event(conversation_id, {"type": "user", "text": "real question"})
+    db.append_event(conversation_id, {"type": "text", "agent": "sub-1", "text": "subagent chatter"})
+    db.append_event(conversation_id, {"type": "text", "agent": None, "text": "real answer"})
+    assert db.recent_messages(conversation_id, 5) == [("user", "real question"), ("assistant", "real answer")]
+
+
+def test_pre_tool_heads_up_does_not_cancel_voice_timeout_and_schedules_announce_before_yield(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    conversation_id = str(uuid.uuid4())
+    db.create_conversation(conversation_id, "voice", "voice", "probe", "m")
+    db.append_event(conversation_id, {"type": "user", "text": "check the lights"})
+    _answering(monkeypatch, {"2": 0.9, "5": 0.1, "10": 0.0, "20": 0.0})
+    handed = []
+    monkeypatch.setattr(voice, "_announce_when_done", lambda *a: handed.append(a) or asyncio.sleep(0))
+    slot = voice._Slot(
+        conversation_id=conversation_id, text="check the lights", opener=None, wait_seconds=0.05, delay_on_timeout=True,
+        answered_at=None, superseded=False,
+    )
+
+    async def play() -> list[str]:
+        deltas: asyncio.Queue = asyncio.Queue()
+        # Agent speaks a short pre-tool heads-up, then stalls on a slow tool.
+        deltas.put_nowait({"type": "delta", "text": "Let me check that.", "new_block": False})
+        deltas.put_nowait({"type": "delta", "text": "", "new_block": True})
+        collecting = asyncio.get_running_loop().create_future()
+        gen = voice._reply_text(cfg, slot, deltas, collecting)
+        got = []
+        async for piece in gen:
+            got.append(piece)
+            if "Sorry for the wait" in piece:
+                # Disconnect right after receiving the delay chunk: late announce must already be scheduled.
+                assert slot.acked and len(handed) == 1
+                break
+        await gen.aclose()
+        collecting.cancel()
+        return got
+
+    pieces = asyncio.run(play())
+    assert len(pieces) == 2 and pieces[0].startswith("Let me check that.") and "2 more minutes" in pieces[1]
+
+
+def test_superseded_during_delay_message_does_not_schedule_announce(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    conversation_id = str(uuid.uuid4())
+    db.create_conversation(conversation_id, "voice", "voice", "probe", "m")
+    db.append_event(conversation_id, {"type": "user", "text": "check something"})
+    slot = voice._Slot(
+        conversation_id=conversation_id, text="check something", opener=None, wait_seconds=0.02, delay_on_timeout=True,
+        answered_at=None, superseded=False,
+    )
+    handed = []
+    monkeypatch.setattr(voice, "_announce_when_done", lambda *a: handed.append(a) or asyncio.sleep(0))
+
+    async def delay_that_sees_supersede(c, s, started_at):
+        s.superseded = True
+        return "delayed"
+
+    monkeypatch.setattr(voice, "_delay_message", delay_that_sees_supersede)
+
+    async def play() -> list[str]:
+        collecting = asyncio.get_running_loop().create_future()
+        pieces = [piece async for piece in voice._reply_text(cfg, slot, asyncio.Queue(), collecting)]
+        collecting.cancel()
+        return pieces
+
+    assert asyncio.run(play()) == [] and not slot.acked and not handed
+
+
+def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_history(monkeypatch):
+    from pris.channels import voice
+    from pris.core import runtime, speculation
+
+    cfg = load_config()
+    old_id = str(uuid.uuid4())
+    db.create_conversation(old_id, "voice", "voice", "old", "m")
+    db.set_chat_state("voice", active_conversation_id=old_id)
+    old_slot = voice._Slot(
+        conversation_id=old_id, text="turn on", opener=None, wait_seconds=30, delay_on_timeout=True,
+        answered_at=None, superseded=False,
+    )
+    monkeypatch.setattr(voice, "_slots", {old_id: old_slot})
+    monkeypatch.setattr(voice, "_last_conv_id", old_id)
+    speculation.note_request(old_id)
+    count_before = speculation._marks[old_id][1]
+
+    seen_during_decision = {}
+
+    async def fake_pick_effort(c, cid, prompt):
+        seen_during_decision["superseded"] = old_slot.superseded
+        seen_during_decision["mark_bumped"] = speculation._marks[old_id][1] > count_before
+        seen_during_decision["effort_conv_id"] = cid
+        return "low"
+
+    async def fake_estimate(c, prompt):
+        return 5
+
+    async def fake_stop(cid):
+        return True
+
+    async def fake_start(c, cid, **kw):
+        return runtime.Started(cid, 0, False, {}, "m", "low")
+
+    monkeypatch.setattr(decision, "pick_effort", fake_pick_effort)
+    monkeypatch.setattr(voice, "_estimate_seconds", fake_estimate)
+    monkeypatch.setattr(voice, "stop_turn", fake_stop)
+    monkeypatch.setattr(voice, "start_or_steer", fake_start)
+    monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
+
+    async def run_merge_then_busy():
+        await voice._begin_turn(cfg, "the lights", stream_mode=False)
+        assert seen_during_decision == {"superseded": True, "mark_bumped": True, "effort_conv_id": old_id}
+        # Now mark that slot acked and running (busy): a new request must pass None to pick_effort.
+        voice._slots[old_id].acked = True
+        monkeypatch.setattr(voice, "is_running", lambda cid: cid == old_id)
+        await voice._begin_turn(cfg, "what time is it", stream_mode=False)
+        assert seen_during_decision["effort_conv_id"] is None
+
+    asyncio.run(run_merge_then_busy())

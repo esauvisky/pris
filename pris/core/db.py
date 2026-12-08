@@ -1122,12 +1122,29 @@ def chat_key_for_conversation(conversation_id: str) -> str | None:
 
 
 def recent_messages(conversation_id: str, limit: int) -> list[tuple[str, str]]:
-    """The newest `limit` texts of a conversation as (role, text), oldest first; role is user or assistant."""
-    rows = _conn.execute(
-        "SELECT role, text FROM events_fts WHERE conversation_id = ? ORDER BY rowid DESC LIMIT ?",
-        (conversation_id, limit),
-    ).fetchall()
-    return [(r["role"], r["text"]) for r in reversed(rows)]
+    """The newest `limit` texts of a conversation as (role, text), oldest first; role is user or assistant.
+    Reads the indexed events table in reverse seq order and skips subagent text blocks."""
+    out: list[tuple[str, str]] = []
+    cur = _conn.execute(
+        "SELECT event FROM events WHERE conversation_id = ? ORDER BY seq DESC",
+        (conversation_id,),
+    )
+    try:
+        for row in cur:
+            ev = json.loads(row["event"])
+            etype = ev["type"]
+            if etype == "user" and ev["text"]:
+                out.append(("user", ev["text"]))
+            elif etype == "text" and ev["agent"] is None and ev["text"]:
+                out.append(("assistant", ev["text"]))
+            else:
+                continue
+            if len(out) >= limit:
+                break
+    finally:
+        cur.close()
+    out.reverse()
+    return out
 
 
 def conversations_in_window(

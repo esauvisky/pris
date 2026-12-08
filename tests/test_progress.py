@@ -88,3 +88,18 @@ def test_the_inbox_link_ends_the_trail_and_the_summary_only_counts(monkeypatch):
     summary, body = trail.split("</summary>")
     assert "2 brain changes to confirm" in summary and "<a " not in summary
     assert body.endswith('<footer><a href="https://pris.example.com/admin#inbox">Confirm 2 brain changes</a></footer></details>')
+
+
+def test_parallel_running_step_stays_visible_when_newer_call_finishes_first():
+    async def play() -> str:
+        p, _ = _progress()
+        p.add({"type": "tool_use", "agent": None, "id": "a1", "name": "Agent", "input": {"description": "first agent"}})
+        p.add({"type": "tool_use", "agent": "a1", "id": "s1", "name": "Grep", "input": {"pattern": "x"}})
+        p.add({"type": "tool_use", "agent": None, "id": "a2", "name": "Agent", "input": {"description": "second agent"}})
+        # Second agent finishes while the first is still running.
+        p.add({"type": "tool_result", "tool_use_id": "a2", "is_error": False})
+        rows = p._rows(list(p._entries), p._entries[0].started + 10.0)
+        p.stop()
+        return rows
+
+    assert asyncio.run(play()) == "<footer>• Agent (2x) first agent · Grep · 10s</footer>"

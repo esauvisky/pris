@@ -337,16 +337,20 @@ class Progress:
             line = f"{_BULLET} {entry.tool}"
             if len(group) > 1:
                 line += f" ({len(group)}x)"
-            target = entry.target.removeprefix(prefixes[entry.tool]) if entry.target else ""
+            # Prefer the newest still-running call so an earlier parallel call keeps its inner tool and timer
+            # visible when a later call finishes first.
+            running = next((step for step in reversed(group) if step.state == "running"), None)
+            shown = entry if running is None else running
+            target = shown.target.removeprefix(prefixes[shown.tool]) if shown.target else ""
             if target:
                 line += f" {one_line(target, TARGET_CHARS)}"
             failed = sum(step.state == "failed" for step in group)
-            if entry.state == "running":
-                if entry.inner is not None:
-                    line += f" · {entry.inner}"
-                if now - entry.started >= ELAPSED_AFTER:
-                    line += f" · {_format_duration(now - entry.started)}"
-            elif entry.state == "stopped":
+            if running is not None:
+                if running.inner is not None:
+                    line += f" · {running.inner}"
+                if now - running.started >= ELAPSED_AFTER:
+                    line += f" · {_format_duration(now - running.started)}"
+            elif any(step.state == "stopped" for step in group):
                 line += " · stopped"
             if failed and len(group) > 1:
                 line += f" · {failed} failed"

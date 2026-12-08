@@ -291,33 +291,38 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
         )
         prompt = user_text
         busy = False
+        expired = False
         dec = cfg.decision
         if mergeable:
             prompt = merge_utterances(slot.text, user_text)
             conv_id = _last_conv_id
+            # Before any await: block the stopped turn's side-effect gate and mark it superseded so it cannot
+            # run side effects or hand off to late announce while the decision calls are in flight.
+            speculation.note_request(conv_id)
+            slot.superseded = True
         else:
             # A request that arrives while a late answer is still being worked on gets its own conversation and
             # leaves the session pointer alone, so follow-ups after the announcement still have the research.
             busy = conv_id is not None and is_running(conv_id)
+            expired = (
+                conv_id is not None
+                and not busy
+                and (dec is None or dec.voice_new_probability is None)
+                and time.time() - db.get_conversation(conv_id)["last_activity_at"] > IDLE_SECONDS
+            )
         # The decision model's verdicts for this request, asked at once. Each use is optional by design.
         judge_session = not mergeable and conv_id is not None and not busy and dec is not None and dec.voice_new_probability is not None
+        effort_conv_id = None if busy or expired else conv_id
         new_session, effort, estimate = await asyncio.gather(
             decision.starts_new_session(cfg, conv_id, prompt, dec.voice_new_probability) if judge_session else _none(),
-            decision.pick_effort(cfg, conv_id, prompt) if dec is not None and dec.efforts is not None else _none(),
+            decision.pick_effort(cfg, effort_conv_id, prompt) if dec is not None and dec.efforts is not None else _none(),
             _estimate_seconds(cfg, prompt) if dec is not None and dec.voice_opener is not None else _none(),
         )
         if not mergeable:
-            if conv_id is None or busy:
+            if conv_id is None or busy or expired or (judge_session and new_session):
                 conv_id = str(uuid.uuid4())
-            elif judge_session:
-                if new_session:
-                    conv_id = str(uuid.uuid4())
-            elif time.time() - db.get_conversation(conv_id)["last_activity_at"] > IDLE_SECONDS:
-                conv_id = str(uuid.uuid4())
-        # Before the stop, so the side-effect gate of the turn being stopped already sees the newer request.
-        speculation.note_request(conv_id)
-        if mergeable:
-            slot.superseded = True
+            speculation.note_request(conv_id)
+        else:
             # The merged turn reruns the combined text: side effects the stopped turn already ran after its
             # confirm gate may be repeated.
             await stop_turn(conv_id)
@@ -380,19 +385,29 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
         # The opener is spoken at once, before the turn produces any text.
         yield slot.opener + "\n\n" + padding
         padding = ""
-    deadline: float | None = started_at + slot.wait_seconds
+    deadline = started_at + slot.wait_seconds
     buffer = ""
     handed_off = False
     while True:
         try:
-            if voice_cfg.announce is None or deadline is None:
+            if voice_cfg.announce is None:
                 item = await deltas.get()
             else:
                 item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
         except TimeoutError:
             handed_off = True
-            if slot.delay_on_timeout and not slot.superseded:
-                yield await _delay_message(cfg, slot, started_at) + "\n\n" + padding
+            if not slot.superseded:
+                delay = await _delay_message(cfg, slot, started_at) if slot.delay_on_timeout else None
+                if not slot.superseded:
+                    # Schedule the late announcement before yielding the delay chunk so a client disconnect
+                    # right after the delay chunk cannot orphan the running turn.
+                    late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
+                    _late_answers.add(late)
+                    late.add_done_callback(_late_answers.discard)
+                    late.add_done_callback(_log_late_failure)
+                    slot.acked = True
+                    if delay is not None:
+                        yield delay + "\n\n" + padding
             break
         if item is None:
             break
@@ -404,9 +419,6 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
             if buffer.strip():
                 yield buffer.strip() + "\n\n" + padding
                 padding = ""
-                # The answer is being spoken: an awaited answer is no longer handed off.
-                if slot.delay_on_timeout:
-                    deadline = None
             buffer = ""
             continue
         buffer += _MD_STRIP.sub("", item["text"])
@@ -414,16 +426,7 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
             buffer = buffer[match.end():]
             yield match.group(1).strip() + "\n\n" + padding
             padding = ""
-            if slot.delay_on_timeout:
-                deadline = None
-    if handed_off:
-        if not slot.superseded:
-            late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
-            _late_answers.add(late)
-            late.add_done_callback(_late_answers.discard)
-            late.add_done_callback(_log_late_failure)
-            slot.acked = True
-    else:
+    if not handed_off:
         if buffer.strip() and not slot.superseded:
             yield buffer.strip()
         out = await collecting
@@ -482,12 +485,15 @@ async def voice_completions(request: Request, authorization: str | None = Header
         elif slot.superseded:
             reply = ""
         else:
-            late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
-            _late_answers.add(late)
-            late.add_done_callback(_late_answers.discard)
-            late.add_done_callback(_log_late_failure)
             reply = await _delay_message(cfg, slot, started_at) if slot.delay_on_timeout else slot.opener
-            slot.acked = True
+            if slot.superseded:
+                reply = ""
+            else:
+                late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
+                _late_answers.add(late)
+                late.add_done_callback(_late_answers.discard)
+                late.add_done_callback(_log_late_failure)
+                slot.acked = True
     # A newer request took over this one: its stopped turn has nothing to say. The empty content makes the voice
     # client speak nothing (unverified against the satellite client). The newer request answers.
     if slot.superseded:

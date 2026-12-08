@@ -4022,8 +4022,17 @@ async function renderConfig(seq) {
   // A new device sign-in replaces both tokens, for a login that was revoked or a first setup.
   const signInStatus = el("div", { className: "muted", style: "margin-top:8px" });
   const signInBtn = el("button", { type: "button", className: "btn", textContent: "Sign in again" });
+  let signInCancelled = false;
+  let signInTimer = null;
+  let signInWake = null;
+  registerTeardown(() => {
+    signInCancelled = true;
+    if (signInTimer !== null) clearTimeout(signInTimer);
+    if (signInWake !== null) signInWake();
+  });
   signInBtn.addEventListener("click", () => runAction(signInBtn, async () => {
     const login = await api("/api/admin/decision/login", { method: "POST" });
+    if (signInCancelled || seq !== renderSeq) return;
     signInStatus.replaceChildren(
       el("span", { textContent: "Approve this sign-in, code " }),
       el("strong", { className: "mono", textContent: login.user_code }),
@@ -4031,16 +4040,25 @@ async function renderConfig(seq) {
       el("a", { href: login.url, target: "_blank", rel: "noopener noreferrer", textContent: login.url }),
     );
     const deadline = Date.now() + login.expires_in * 1000;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5000));
+    let intervalMs = login.interval * 1000;
+    while (Date.now() < deadline && !signInCancelled && seq === renderSeq) {
+      await new Promise((resolve) => {
+        signInWake = resolve;
+        signInTimer = setTimeout(() => { signInTimer = null; signInWake = null; resolve(); }, intervalMs);
+      });
+      if (signInCancelled || seq !== renderSeq) return;
       const poll = await api(`/api/admin/decision/login/${login.id}/poll`, { method: "POST" });
+      if (signInCancelled || seq !== renderSeq) return;
       if (poll.approved) {
         showOk("Decision model signed in.");
         await renderConfig(seq);
         return;
       }
+      if (poll.slow_down) intervalMs += 5000;
     }
-    signInStatus.textContent = "The sign-in expired before it was approved.";
+    if (!signInCancelled && seq === renderSeq) {
+      signInStatus.textContent = "The sign-in expired before it was approved.";
+    }
   }));
 
   // Each use of the model is switched on its own; a use that is off keeps its rule without the model.

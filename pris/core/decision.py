@@ -18,6 +18,7 @@ HISTORY_ENTRY_CHARS = 300
 MESSAGE_CHARS = 1500
 
 _refresh_lock = asyncio.Lock()
+_alert_lock = asyncio.Lock()
 # The access token the last signed-out alert was sent for: one alert per login, not one per failing message.
 _alerted_token: str | None = None
 
@@ -30,24 +31,29 @@ async def _signed_out(dec: DecisionConfig, reason: str) -> SignedOut:
     """Tells every admin on Telegram, once per login, that the decision model needs a new sign-in, with the
     link to the admin panel. Returns the error for the caller to raise."""
     global _alerted_token
-    cfg = load_config()
-    # Telegram is optional by design: without it the error is the only report.
-    if cfg.telegram is not None and _alerted_token != dec.access_token:
-        _alerted_token = dec.access_token
-        # web.url is optional by design: without a public URL the alert names the page instead of linking it.
-        where = "the admin panel, Config" if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#config"
-        text = f"Decision model signed out ({reason}). Every message and voice request fails until you sign in again: {where}"
-        token = cfg.telegram.bot_token
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                for chat_id in users.admin_telegram_ids():
-                    r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": text})
-                    if not r.is_success:
-                        # Never raise httpx's HTTPStatusError: its message includes the request URL containing the bot token.
-                        raise RuntimeError(f"Telegram HTTP {r.status_code} for admin {chat_id}: {r.text[:500]}")
-        except httpx.RequestError as e:
-            # httpx attaches the request (whose URL contains the bot token) to RequestError; strip it.
-            raise RuntimeError(f"Telegram request failed ({type(e).__name__}): {str(e).replace(token, '<redacted>')}") from None
+    async with _alert_lock:
+        cfg = load_config()
+        # Telegram is optional by design: without it the error is the only report.
+        if cfg.telegram is not None and _alerted_token != dec.access_token:
+            # web.url is optional by design: without a public URL the alert names the page instead of linking it.
+            where = "the admin panel, Config" if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#config"
+            text = f"Decision model signed out ({reason}). Every message and voice request fails until you sign in again: {where}"
+            token = cfg.telegram.bot_token
+            delivered = True
+            try:
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    for chat_id in users.admin_telegram_ids():
+                        r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": text})
+                        if not r.is_success:
+                            # Never raise httpx's HTTPStatusError: its message includes the request URL containing the bot token.
+                            log.error("Failed to send decision sign-out alert (HTTP %s for admin %s): %s", r.status_code, chat_id, r.text[:500])
+                            delivered = False
+            except httpx.RequestError as e:
+                # httpx attaches the request (whose URL contains the bot token) to RequestError; strip it.
+                log.error("Failed to send decision sign-out alert (%s): %s", type(e).__name__, str(e).replace(token, "<redacted>"))
+                delivered = False
+            if delivered:
+                _alerted_token = dec.access_token
     return SignedOut(f"decision model signed out: {reason}; sign in again in the admin panel")
 
 
@@ -104,7 +110,7 @@ async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
 
 async def start_login(dec: DecisionConfig) -> dict:
     """Starts an OAuth device login at refresh.device_url. Returns the device code to poll with, the URL the
-    admin opens to approve it, the code shown there and how many seconds it stays valid."""
+    admin opens to approve it, the code shown there, how many seconds it stays valid, and the poll interval."""
     async with httpx.AsyncClient(timeout=30.0) as client:
         r = await client.post(dec.refresh.device_url, json={"client_id": dec.refresh.client_id})
     r.raise_for_status()
@@ -115,12 +121,14 @@ async def start_login(dec: DecisionConfig) -> dict:
         "url": urljoin(dec.refresh.device_url, device["verification_uri_complete"]),
         "user_code": device["user_code"],
         "expires_in": device["expires_in"],
+        "interval": device["interval"],
     }
 
 
-async def poll_login(dec: DecisionConfig, device_code: str) -> bool:
-    """Asks once whether the device login was approved. True once it was: the new token pair is stored and
-    the next alert goes out for a new login. False while it waits. RuntimeError when it was refused or expired."""
+async def poll_login(dec: DecisionConfig, device_code: str) -> str:
+    """Asks once whether the device login was approved. Returns 'approved' once it was (storing the new token
+    pair and resetting the sign-out alert), 'pending' while waiting, or 'slow_down' when the server asks for a
+    longer poll interval. RuntimeError when it was refused or expired."""
     global _alerted_token
     async with httpx.AsyncClient(timeout=30.0) as client:
         r = await client.post(
@@ -134,12 +142,16 @@ async def poll_login(dec: DecisionConfig, device_code: str) -> bool:
     body = r.json()
     if "access_token" in body:
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=body["expires_in"])
-        store_decision_tokens(body["access_token"], body["refresh_token"], expires_at)
-        _alerted_token = None
+        async with _refresh_lock:
+            store_decision_tokens(body["access_token"], body["refresh_token"], expires_at)
+            async with _alert_lock:
+                _alerted_token = None
         log.info("Decision login approved, expires %s", expires_at.isoformat(timespec="seconds"))
-        return True
-    if body["error"] in ("authorization_pending", "slow_down"):
-        return False
+        return "approved"
+    if body["error"] == "authorization_pending":
+        return "pending"
+    if body["error"] == "slow_down":
+        return "slow_down"
     raise RuntimeError(f"decision login failed: {body['error']}")
 
 

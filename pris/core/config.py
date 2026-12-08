@@ -4,6 +4,7 @@ import math
 import os
 import re
 import secrets
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -220,6 +221,8 @@ _KNOWN_SECTIONS = frozenset(
 _HOOK_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _REFLECTION_AT_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
+# Serializes read-modify-write updates to config.json across the event loop (token refresh) and FastAPI threads.
+_config_lock = threading.Lock()
 
 
 def _extra_section_secrets(obj) -> list[str]:
@@ -574,6 +577,9 @@ def _parse_voice_opener_decision(raw) -> VoiceOpenerDecisionConfig:
     path = "decision.voice_opener"
     if not isinstance(raw, dict):
         raise ValueError(f"{path} must be an object or null")
+    for field in ("silent_below_seconds", "wait_up_to_seconds", "long_openers", "delay_message"):
+        if field not in raw:
+            raise ValueError(f"{path}.{field} is required")
     silent = _require_seconds(raw["silent_below_seconds"], f"{path}.silent_below_seconds")
     wait = _require_seconds(raw["wait_up_to_seconds"], f"{path}.wait_up_to_seconds")
     if silent > wait:
@@ -586,6 +592,9 @@ def _parse_voice_opener_decision(raw) -> VoiceOpenerDecisionConfig:
     for i, item in enumerate(raw_long):
         if not isinstance(item, dict):
             raise ValueError(f"{path}.long_openers[{i}] must be an object")
+        for field in ("up_to_seconds", "text"):
+            if field not in item:
+                raise ValueError(f"{path}.long_openers[{i}].{field} is required")
         last = i == len(raw_long) - 1
         up_to = item["up_to_seconds"]
         if last and up_to is not None:
@@ -793,21 +802,23 @@ async def fetch_models(cfg: Config) -> list[str]:
 
 def store_decision_tokens(access_token: str, refresh_token: str, expires_at: datetime) -> Config:
     """Stores a refreshed token pair in config.json['decision'] and returns the new Config."""
-    raw = copy.deepcopy(load_config().raw)
-    raw["decision"]["access_token"] = access_token
-    raw["decision"]["refresh"]["refresh_token"] = refresh_token
-    raw["decision"]["refresh"]["expires_at"] = expires_at.isoformat(timespec="seconds")
-    return save_config(raw)
+    with _config_lock:
+        raw = copy.deepcopy(load_config().raw)
+        raw["decision"]["access_token"] = access_token
+        raw["decision"]["refresh"]["refresh_token"] = refresh_token
+        raw["decision"]["refresh"]["expires_at"] = expires_at.isoformat(timespec="seconds")
+        return save_config(raw)
 
 
 def update_agents(agents: dict[str, dict]) -> Config:
     """Replaces config.json['agents'], validates via save_config(), and returns the new Config."""
     if not isinstance(agents, dict):
         raise ValueError("agents must be an object")
-    cfg = load_config()
-    raw = copy.deepcopy(cfg.raw)
-    raw["agents"] = copy.deepcopy(agents)
-    return save_config(raw)
+    with _config_lock:
+        cfg = load_config()
+        raw = copy.deepcopy(cfg.raw)
+        raw["agents"] = copy.deepcopy(agents)
+        return save_config(raw)
 
 
 def masked_config_view(cfg: Config) -> dict:
@@ -1029,6 +1040,11 @@ def update_config_sections(patch: dict) -> Config:
     {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers'}
     to a copy of cfg.raw, preserves unknown sidecar sections, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config."""
+    with _config_lock:
+        return _update_config_sections(patch)
+
+
+def _update_config_sections(patch: dict) -> Config:
     if not isinstance(patch, dict):
         raise ValueError("config patch must be an object")
     unknown = set(patch) - _PATCHABLE_SECTIONS
@@ -1358,16 +1374,22 @@ def update_config_sections(patch: dict) -> Config:
                     if field not in ref:
                         raise ValueError(f"decision.refresh.{field} is required")
                 refresh_token = ref["refresh_token"]
+                expires_at = ref["expires_at"]
+                parsed_expires = _require_aware_time(expires_at, "decision.refresh.expires_at")
                 if refresh_token == SECRET_MASK:
                     if cfg.decision is None or cfg.decision.refresh is None:
                         raise ValueError("decision.refresh.refresh_token has no existing value to preserve")
                     refresh_token = cfg.decision.refresh.refresh_token
+                    # A background refresh may have rotated both tokens since the admin form was loaded: keep
+                    # its newer expiry instead of overwriting it with the stale timestamp from the form.
+                    if dec["access_token"] == SECRET_MASK and cfg.decision.refresh.expires_at > parsed_expires:
+                        expires_at = cfg.decision.refresh.expires_at.isoformat(timespec="seconds")
                 new_decision["refresh"] = {
                     "url": ref["url"],
                     "device_url": ref["device_url"],
                     "client_id": ref["client_id"],
                     "refresh_token": refresh_token,
-                    "expires_at": ref["expires_at"],
+                    "expires_at": expires_at,
                 }
             # save_config validates every field through _parse_decision.
             raw["decision"] = new_decision
