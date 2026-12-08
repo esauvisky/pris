@@ -181,6 +181,7 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 
 - `tests/` is a pytest suite. Run it from `src/` with the service's interpreter: `$PRIS_ROOT/.venv/bin/python -m pytest` (`pytest` comes with the `test` extra of `pyproject.toml`). `tests/conftest.py` makes one throwaway root with `pris init` before anything of `pris` is imported, so the live root is never touched; tests use real git and real SQLite and start no agent turn.
 - A change to users, the brain (snapshots, inbox, reverts, reflection paths), the git guard, turn options or an admin API route ships with its test. Run the suite before a restart.
+- `tests/replay_telegram.py <live root> <account> [--edited] [--stopped]` is not part of the suite: it plays a sample turn through the real `Progress` class into that account's Telegram DM (the live view, then the answer with its folded trail) and leaves the running service alone. Use it to look at a Telegram layout change on a real client. `--edited` shows the live view a group gets, `--stopped` a stopped turn.
 - The suite does not drive a browser or a real turn. Verify web and admin UI changes on an isolated root, never on the live one:
 
 1. Build a test root under `/tmp`: the changed `src/`, a copy of `brain/` with its `.git`, `config.json`, `.env`, and a `sqlite3 .backup` of `data/pris.db`.
