@@ -99,28 +99,34 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             return
         log.info("Running cron job %s (%s)", job["id"], job["name"])
         db.mark_cron_ran(job, "running")
-        started = await start_or_steer(
-            cfg,
-            str(uuid.uuid4()),
-            source="cron",
-            # The owner; the system user for a job with no owner.
-            actor=actor,
-            prompt=load_prompt("cron", name=job["name"], prompt=job["prompt"], silence_token=SILENCE_TOKEN),
-            images=[],
-            user_event={
-                "type": "user",
-                "text": f"[cron: {job['name']}]\n{job['prompt']}",
-                "images": [],
-                "files": [],
-                "at": time.time(),
-            },
-            # NULL when the job has no model of its own: the cron profile's model is used.
-            model=job["model"],
-            # A job carries only a model, so the effort is always the cron profile's.
-            effort=None,
-            title=job["name"],
-        )
-        out = await collect_turn_output(started)
+        try:
+            started = await start_or_steer(
+                cfg,
+                str(uuid.uuid4()),
+                source="cron",
+                # The owner; the system user for a job with no owner.
+                actor=actor,
+                prompt=load_prompt("cron", name=job["name"], prompt=job["prompt"], silence_token=SILENCE_TOKEN),
+                images=[],
+                user_event={
+                    "type": "user",
+                    "text": f"[cron: {job['name']}]\n{job['prompt']}",
+                    "images": [],
+                    "files": [],
+                    "at": time.time(),
+                },
+                # NULL when the job has no model of its own: the cron profile's model is used.
+                model=job["model"],
+                # A job carries only a model, so the effort is always the cron profile's.
+                effort=None,
+                title=job["name"],
+            )
+            out = await collect_turn_output(started)
+        except Exception as e:
+            if not stop_event.is_set():
+                # Record the failure so a broken job does not stay due and re-fire every 15 s.
+                db.mark_cron_ran(job, f"error: {type(e).__name__}: {e}"[:200])
+            raise
     if out.notices:
         await send_admin_notices(bot, out.notices)
     if out.error is not None:
@@ -136,10 +142,19 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
         # Shutdown interrupts running turns. The job keeps its "running" mark, under which it is still due after the restart.
         log.warning("Cron job %s interrupted by shutdown", job["id"])
         return
-    if out.text.strip() not in ("", SILENCE_TOKEN):
-        await send_answer(bot, chat_id, topic_id, out.text)
-    for fp in out.files:
-        await bot.send_document(chat_id=chat_id, message_thread_id=topic_id, document=FSInputFile(str(fp)))
+    try:
+        if out.text.strip() not in ("", SILENCE_TOKEN):
+            await send_answer(bot, chat_id, topic_id, out.text)
+        for fp in out.files:
+            await bot.send_document(chat_id=chat_id, message_thread_id=topic_id, document=FSInputFile(str(fp)))
+    except Exception as e:
+        # Record the failure before re-raising: otherwise the job stays due and loops every 15 s.
+        db.mark_cron_ran(job, f"error: delivery: {type(e).__name__}: {e}"[:200])
+        await send_admin_notices(
+            bot,
+            [f"cron {job['name']} ({job['id']}) delivery to {job['deliver_chat_id']} failed: {type(e).__name__}: {e}"],
+        )
+        raise
     # A turn somebody stopped from the web chat is not a completed run: a one-shot stays listed instead of being deleted.
     db.mark_cron_ran(job, "interrupted" if out.interrupted else "ok")
 
