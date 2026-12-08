@@ -31,7 +31,6 @@ from pris.channels.telegram.format import (
     pieces,
     reply_plain,
     send_api,
-    send_brain_notice,
     tg_len,
 )
 from pris.channels.telegram.progress import Progress
@@ -263,8 +262,6 @@ async def deliver_turn_to_chat(
     for text in out.notices:
         for chunk in pieces(text, str):
             await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
-    for ev in out.brain:
-        await send_brain_notice(bot, chat_id, topic_id, ev)
 
 
 async def run_continuation(

@@ -82,6 +82,7 @@ class WebConfig:
     port: int
     title: str
     examples: tuple[str, ...]
+    url: str | None  # public URL of the web chat and admin panel, e.g. https://pris.example.com
 
 
 @dataclass(frozen=True)
@@ -345,12 +346,16 @@ def _parse_web(raw_web: dict) -> WebConfig:
         raise ValueError("web.username is gone: the web chat asks each visitor for a name")
     if "session_secret" in raw_web:
         raise ValueError("web.session_secret is gone: admin auth uses the linked web session")
+    url = raw_web["url"] if "url" in raw_web else None
+    if url is not None and not isinstance(url, str):
+        raise ValueError("web.url must be a string")
     return WebConfig(
         host=raw_web["host"],
         port=int(raw_web["port"]),
-        # title and examples are optional UI customization fields.
+        # title, examples and url are optional UI customization fields.
         title=raw_web["title"] if "title" in raw_web else "Pris",
         examples=tuple(raw_web["examples"]) if "examples" in raw_web else (),
+        url=url,
     )
 
 
@@ -649,6 +654,7 @@ def masked_config_view(cfg: Config) -> dict:
             "port": cfg.web.port,
             "title": cfg.web.title,
             "examples": list(cfg.web.examples),
+            "url": cfg.web.url,
         }
     )
     telegram_view = (
@@ -898,6 +904,16 @@ def update_config_sections(patch: dict) -> Config:
             new_web["examples"] = list(web["examples"])
         elif cfg.web is not None:
             new_web["examples"] = list(cfg.web.examples)
+        if "url" in web:
+            url = web["url"]
+            if url is None:
+                new_web["url"] = None
+            elif not isinstance(url, str):
+                raise ValueError("web.url must be a string or null")
+            else:
+                new_web["url"] = url.strip() or None
+        elif cfg.web is not None and cfg.web.url is not None:
+            new_web["url"] = cfg.web.url
         raw["web"] = new_web
 
     if "telegram" in patch:

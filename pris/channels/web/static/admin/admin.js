@@ -3517,6 +3517,11 @@ async function renderConfig(seq) {
   const webHost = el("input", { type: "text", required: true, value: cfg.web.host });
   const webPort = el("input", { type: "number", required: true, value: String(cfg.web.port) });
   const webTitle = el("input", { type: "text", required: true, value: cfg.web.title });
+  const webUrl = el("input", {
+    type: "url",
+    placeholder: "https://pris.example.com",
+    value: cfg.web.url !== null ? cfg.web.url : "",
+  });
   const webExamples = el("textarea", {
     placeholder: "One starter prompt per line",
     value: cfg.web.examples.join("\n"),
@@ -3715,6 +3720,7 @@ async function renderConfig(seq) {
                 port: Number(webPort.value),
                 title: webTitle.value.trim(),
                 examples,
+                url: trimOrNull(webUrl.value.trim()),
               },
               telegram: telegramPatch,
               cron: { enabled: cronEnabled.checked },
@@ -3738,6 +3744,7 @@ async function renderConfig(seq) {
         el("div", { className: "field" }, el("label", { textContent: "Host" }), webHost),
         el("div", { className: "field" }, el("label", { textContent: "Port" }), webPort),
         el("div", { className: "field" }, el("label", { textContent: "Title" }), webTitle),
+        el("div", { className: "field full" }, el("label", { textContent: "Public URL (links to the admin inbox from answers)" }), webUrl),
         el("div", { className: "field full" }, el("label", { textContent: "Starter example prompts (one per line)" }), webExamples),
       ),
       el(

@@ -16,9 +16,9 @@ from pydantic import BaseModel, Field
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
-from pris.core import db, status
+from pris.core import brain, db, status
 from pris.core.commands import commands_for, execute_command, parse_command
-from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
+from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     ensure_conv_dirs,
     follow,
@@ -120,7 +120,12 @@ def meta() -> dict:
     cfg = load_config()
     if cfg.web is None:
         raise RuntimeError("web is not configured")
-    return {"title": cfg.web.title, "examples": list(cfg.web.examples)}
+    return {
+        "title": cfg.web.title,
+        "examples": list(cfg.web.examples),
+        "admin_url": cfg.web.url,
+        "pending_brain": len(brain.pending(BRAIN_DIR)),
+    }
 
 
 def _owned(conversation_id: str, ident: WebIdentity) -> dict:

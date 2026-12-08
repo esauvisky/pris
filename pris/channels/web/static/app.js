@@ -36,6 +36,8 @@ let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter in the history drawer; "" = all channels
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
+let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
+let pendingBrain = 0;  // brain changes waiting for a decision, from /api/meta
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
 
 const MAX_IMAGES = 5;
@@ -829,7 +831,17 @@ class Turn {
     }
     const n = this.$(".steps").children.length;
     this.$(".steps-toggle").textContent = `Show steps (${n})`;
-    this.$(".stats").textContent = clock(ms);
+    const stat = document.createElement("span");
+    stat.textContent = clock(ms);
+    if (pendingBrain > 0) {
+      const sep = document.createTextNode(" · ");
+      const link = document.createElement("a");
+      link.href = inboxUrl !== null ? inboxUrl : "/admin#inbox";
+      link.textContent = `${pendingBrain} brain changes to confirm`;
+      this.$(".stats").replaceChildren(stat, sep, link);
+    } else {
+      this.$(".stats").textContent = clock(ms);
+    }
     this.$(".when").textContent = clock(ms);
     this.$(".turn-foot").hidden = n === 0;
   }
@@ -1370,6 +1382,8 @@ async function loadMeta() {
   document.title = `${meta.title} ✦`;
   document.getElementById("sr-title").textContent = meta.title;
   document.getElementById("intro-title").textContent = meta.title;
+  inboxUrl = meta.admin_url !== null ? `${meta.admin_url.replace(/\/+$/, "")}/admin#inbox` : null;
+  pendingBrain = meta.pending_brain;
   const examples = document.getElementById("examples");
   examples.replaceChildren();
   if (meta.examples.length === 0) {

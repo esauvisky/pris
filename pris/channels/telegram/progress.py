@@ -11,7 +11,8 @@ from aiogram.methods import DeleteMessage, EditMessageText, SendRichMessage, Sen
 from aiogram.types import InputRichMessage
 
 from pris.channels.telegram.format import RICH_BYTES, answer_markdown, clip, one_line, scrub_secrets, send_api
-from pris.core.config import Config
+from pris.core import brain
+from pris.core.config import BRAIN_DIR, Config
 
 log = logging.getLogger("pris.telegram.progress")
 
@@ -162,6 +163,8 @@ class Progress:
         self._interval = DRAFT_INTERVAL if self._draft else MESSAGE_INTERVAL
         self._tick = DRAFT_TICK if self._draft else MESSAGE_TICK
         self._entries: list[_Thought | _Note | _Step] = []
+        # Public URL of the admin inbox, for the pending brain changes the turn leaves behind.
+        self._inbox_url = None if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#inbox"
         self._by_tool: dict[str, _Step] = {}
         self._by_task: dict[str, _Step] = {}
         # The newest text of the main agent. It becomes narration when anything follows it; the text a
@@ -317,15 +320,18 @@ class Progress:
         steps = [e for e in self._entries if isinstance(e, _Step)]
         failed = sum(s.state == "failed" for s in steps)
         duration = _format_duration(now - self._started)
-        if steps or interrupted:
-            parts = ["Stopped"] if interrupted else []
-            if steps:
-                parts.append(_plural(len(steps), "step", "steps"))
-            if failed:
-                parts.append(f"{failed} failed")
-            summary = " · ".join([*parts, duration])
-        else:
-            summary = f"Thought for {duration}"
+        pending = len(brain.pending(BRAIN_DIR))
+        parts = ["Stopped"] if interrupted else []
+        if steps:
+            parts.append(_plural(len(steps), "step", "steps"))
+        if failed:
+            parts.append(f"{failed} failed")
+        summary = " · ".join([*parts, duration]) if parts else f"Thought for {duration}"
+        if pending and self._inbox_url is not None:
+            # The count links to the admin inbox, where those changes are committed or discarded.
+            summary += f" · <a href=\"{html.escape(self._inbox_url, quote=True)}\">{pending} brain changes to confirm</a>"
+        elif pending:
+            summary += f" · {pending} brain changes to confirm"
 
         kept: list[_Thought | _Note | _Step] = []
         for entry in reversed(self._entries):
