@@ -232,7 +232,7 @@ def test_a_split_answer_replies_and_marks_new_session_in_live_view_and_summary()
     markdown = answers[0].rich_message.markdown
     assert markdown.startswith("the answer\n\n<details>")
     assert "**New session**" not in markdown
-    assert "<summary><sup>Session 13 (New) · m1 high · 1 step" in markdown
+    assert "<summary><sup>Session 13 (New) · m1 high<br>1 step · " in markdown
     assert answers[0].reply_parameters.message_id == 42
 
 
@@ -251,7 +251,7 @@ def test_a_split_answer_with_no_steps_still_has_the_new_session_summary():
     answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
     assert len(answers) == 1
     markdown = answers[0].rich_message.markdown
-    assert markdown.startswith("the answer\n\n<details><summary><sup>Session 13 (New) · m1 high · ")
+    assert markdown.startswith("the answer\n\n<details><summary><sup>Session 13 (New) · m1 high<br>")
     assert "No steps." in markdown
     assert answers[0].reply_parameters.message_id == 42
 
@@ -273,7 +273,7 @@ def test_a_plain_answer_neither_replies_nor_says_new_session_but_names_the_model
     assert "<footer>Session 4 · 1s</footer>" in initial_live
     assert len(calls) == 1 and calls[0].reply_parameters is None
     markdown = calls[0].rich_message.markdown
-    assert markdown.startswith("the answer\n\n<details><summary><sup>Session 4 · m1 low · ") and "(New)" not in markdown
+    assert markdown.startswith("the answer\n\n<details><summary><sup>Session 4 · m1 low<br>") and "(New)" not in markdown
 
 
 def test_voice_reopens_the_mic_by_the_model_or_by_the_question_mark(monkeypatch):

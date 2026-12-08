@@ -394,17 +394,18 @@ class Progress:
         failed = sum(s.state == "failed" for s in steps)
         duration = _format_duration(now - self._started)
         pending = len(brain.pending(BRAIN_DIR))
-        parts = [self._session_label()]
+        line1 = html.escape(f"{self._session_label()} · {self._model} {self._effort}", quote=False)
+        metrics: list[str] = []
         if interrupted:
-            parts.append("Stopped")
-        parts.append(f"{self._model} {self._effort}")
+            metrics.append("Stopped")
         if steps:
-            parts.append(_plural(len(steps), "step", "steps"))
+            metrics.append(_plural(len(steps), "step", "steps"))
         if failed:
-            parts.append(f"{failed} failed")
-        summary = " · ".join([*parts, duration])
+            metrics.append(f"{failed} failed")
+        metrics.append(duration)
         if pending:
-            summary += f" · {pending} brain changes to confirm"
+            metrics.append(f"{pending} brain changes to confirm")
+        summary = f"{line1}<br>{' · '.join(metrics)}"
         # A link in the summary cannot be tapped: a tap folds the trail open. It ends the trail instead.
         link = (
             f"<footer><a href=\"{html.escape(self._inbox_url, quote=True)}\">Confirm {pending} brain changes</a></footer>"
