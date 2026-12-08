@@ -103,7 +103,8 @@ async def main() -> None:
         # Stands for the person's message that started a session of its own.
         sent = await real(SendMessage(chat_id=CHAT_ID, text="Layout test: a message on a new topic."))
         reply_to = sent.message_id
-    p = progress.Progress(LoggingBot(real), CHAT_ID, None, Cfg(), new_session=args.split)
+    chat = LIVE_CONFIG["agents"]["chat"]
+    p = progress.Progress(LoggingBot(real), CHAT_ID, None, Cfg(), model=chat["model"], effort=chat["effort"], new_session=args.split)
     if args.edited:
         # Progress picks the draft for a private chat. The writer task has not run yet: this makes it
         # take the path of a group, in a chat where only the account sees it.

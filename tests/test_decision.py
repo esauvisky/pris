@@ -217,7 +217,7 @@ def test_a_split_answer_replies_and_marks_new_session_in_live_view_and_summary()
         return types.SimpleNamespace(message_id=100 + len(calls))
 
     async def play() -> tuple[str, list[int]]:
-        progress = Progress(fake_bot, -5, None, load_config(), new_session=True)
+        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="high", new_session=True)
         # Shown from the beginning, before any step runs.
         initial_live = progress._live(progress._started)
         progress.add({"type": "tool_use", "agent": None, "id": "t1", "name": "Read", "input": {"file_path": "/x/notes.md"}})
@@ -232,7 +232,7 @@ def test_a_split_answer_replies_and_marks_new_session_in_live_view_and_summary()
     markdown = answers[0].rich_message.markdown
     assert markdown.startswith("the answer\n\n<details>")
     assert "**New session**" not in markdown
-    assert "<summary><sup>New session · 1 step" in markdown
+    assert "<summary><sup>New session · m1 high · 1 step" in markdown
     assert answers[0].reply_parameters.message_id == 42
 
 
@@ -244,19 +244,19 @@ def test_a_split_answer_with_no_steps_still_has_the_new_session_summary():
         return types.SimpleNamespace(message_id=len(calls))
 
     async def play() -> None:
-        progress = Progress(fake_bot, -5, None, load_config(), new_session=True)
+        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="high", new_session=True)
         await progress.finish("the answer", interrupted=False, reply_to=42)
 
     asyncio.run(play())
     answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
     assert len(answers) == 1
     markdown = answers[0].rich_message.markdown
-    assert markdown.startswith("the answer\n\n<details><summary><sup>New session · ")
-    assert "Started a new session." in markdown
+    assert markdown.startswith("the answer\n\n<details><summary><sup>New session · m1 high · ")
+    assert "No steps." in markdown
     assert answers[0].reply_parameters.message_id == 42
 
 
-def test_a_plain_answer_neither_replies_nor_says_new_session():
+def test_a_plain_answer_neither_replies_nor_says_new_session_but_names_the_model():
     calls = []
 
     async def fake_bot(method):
@@ -264,11 +264,13 @@ def test_a_plain_answer_neither_replies_nor_says_new_session():
         return types.SimpleNamespace(message_id=len(calls))
 
     async def play() -> None:
-        progress = Progress(fake_bot, -5, None, load_config())
+        progress = Progress(fake_bot, -5, None, load_config(), model="m1", effort="low")
         await progress.finish("the answer", interrupted=False)
 
     asyncio.run(play())
-    assert [m.rich_message.markdown for m in calls] == ["the answer"] and calls[0].reply_parameters is None
+    assert len(calls) == 1 and calls[0].reply_parameters is None
+    markdown = calls[0].rich_message.markdown
+    assert markdown.startswith("the answer\n\n<details><summary><sup>m1 low · ") and "New session" not in markdown
 
 
 def test_voice_reopens_the_mic_by_the_model_or_by_the_question_mark(monkeypatch):

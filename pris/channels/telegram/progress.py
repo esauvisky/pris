@@ -186,12 +186,17 @@ class Progress:
         topic_id: int | None,
         cfg: Config,
         *,
+        model: str,
+        effort: str,
         new_session: bool = False,
     ) -> None:
         self._bot = bot
         self._chat_id = chat_id
         self._topic_id = topic_id
         self._secrets = cfg.secret_values()
+        # The model and effort the turn runs on, named in the folded trail's summary.
+        self._model = model
+        self._effort = effort
         self._new_session = new_session
         self._started = time.monotonic()
         # Telegram ids of users, and so of private chats, are positive; groups and channels are negative.
@@ -384,11 +389,12 @@ class Progress:
         parts = ["New session"] if self._new_session else []
         if interrupted:
             parts.append("Stopped")
+        parts.append(f"{self._model} {self._effort}")
         if steps:
             parts.append(_plural(len(steps), "step", "steps"))
         if failed:
             parts.append(f"{failed} failed")
-        summary = " · ".join([*parts, duration]) if parts else f"Thought for {duration}"
+        summary = " · ".join([*parts, duration])
         if pending:
             summary += f" · {pending} brain changes to confirm"
         # A link in the summary cannot be tapped: a tap folds the trail open. It ends the trail instead.
@@ -412,7 +418,7 @@ class Progress:
         for is_thought, group in itertools.groupby(kept, key=lambda e: isinstance(e, _Thought)):
             body += "".join(e.footer() for e in group) if is_thought else self._rows(list(group), now)
         if not body and not link:
-            body = "<footer><i>Started a new session.</i></footer>"
+            body = "<footer><i>No steps.</i></footer>"
         # A summary has no small type of its own; superscript is the small type an inline run can have.
         return f"<details><summary><sup>{summary}</sup></summary>{body}{link}</details>"
 
@@ -494,7 +500,7 @@ class Progress:
                     entry.state = "stopped"
 
         messages = answer_markdown(answer)
-        if self._entries or self._new_session:
+        if messages or self._entries:
             now = time.monotonic()
             room = RICH_BYTES - len(messages[-1].encode("utf-8")) if messages else 0
             # Rich Markdown takes HTML: the trail is an HTML block of its own, after a blank line.

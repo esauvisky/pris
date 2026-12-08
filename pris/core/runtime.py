@@ -51,6 +51,9 @@ class Started:
     after: int  # events with seq > after belong to this message
     steered: bool  # True: injected into the turn already running in this conversation
     out_before: dict[str, int]  # out/ file name -> st_mtime_ns when the message was accepted
+    # Of the turn that takes the message: a steered message runs on the running turn's model and effort.
+    model: str
+    effort: str
 
 
 @dataclass(frozen=True)
@@ -498,7 +501,7 @@ async def start_or_steer(
             run.notify()
         # The user event is stored when the agent takes the message.
         await run.turn.steer(prompt, images, stored_user)
-        return Started(conversation_id, after, True, out_before)
+        return Started(conversation_id, after, True, out_before, run.turn.profile.model, run.turn.profile.effort)
 
     conv = db.get_conversation(conversation_id)
     db.append_event(conversation_id, stored_user)
@@ -518,7 +521,7 @@ async def start_or_steer(
     db.mark_turn_running(conversation_id)
     run.task = asyncio.create_task(_drive(conversation_id, run))
     run.task.add_done_callback(_log_failure)
-    return Started(conversation_id, after, False, out_before)
+    return Started(conversation_id, after, False, out_before, profile.model, profile.effort)
 
 
 async def follow(conversation_id: str, after: int, heartbeat: float | None = None) -> AsyncIterator[dict]:

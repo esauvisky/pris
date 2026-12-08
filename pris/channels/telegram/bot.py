@@ -241,7 +241,7 @@ async def deliver_turn_to_chat(
     deliveries.append(delivery)
 
     typing_task = asyncio.create_task(_typing_loop())
-    progress = Progress(bot, chat_id, topic_id, cfg, new_session=new_session)
+    progress = Progress(bot, chat_id, topic_id, cfg, model=started.model, effort=started.effort, new_session=new_session)
     _draft_conversations[(chat_id, progress.draft_id)] = conversation_id
     question_tasks: list[asyncio.Task] = []
     turn_qids: set[str] = set()
