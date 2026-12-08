@@ -209,25 +209,50 @@ def test_effort_is_the_likeliest_of_the_configured_ones(monkeypatch):
     assert set(criteria) == {"low", "medium", "high"} and "compare three flights" in state
 
 
-def test_a_split_answer_replies_and_says_new_session():
+def test_a_split_answer_replies_and_marks_new_session_in_live_view_and_summary():
     calls = []
 
     async def fake_bot(method):
         calls.append(method)
         return types.SimpleNamespace(message_id=100 + len(calls))
 
-    async def play() -> list[int]:
-        progress = Progress(fake_bot, -5, None, load_config())
+    async def play() -> tuple[str, list[int]]:
+        progress = Progress(fake_bot, -5, None, load_config(), new_session=True)
+        # Shown from the beginning, before any step runs.
+        initial_live = progress._live(progress._started)
         progress.add({"type": "tool_use", "agent": None, "id": "t1", "name": "Read", "input": {"file_path": "/x/notes.md"}})
         progress.add({"type": "tool_result", "tool_use_id": "t1", "is_error": False})
-        return await progress.finish("the answer", interrupted=False, reply_to=42, new_session=True)
+        sent = await progress.finish("the answer", interrupted=False, reply_to=42)
+        return initial_live, sent
 
-    sent_ids = asyncio.run(play())
+    initial_live, sent_ids = asyncio.run(play())
+    assert "<footer>New session · 1s</footer>" in initial_live
     answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
     assert sent_ids == [100 + calls.index(m) + 1 for m in answers] and len(answers) == 1
     markdown = answers[0].rich_message.markdown
-    assert markdown.startswith("**New session**\n\nthe answer")
+    assert markdown.startswith("the answer\n\n<details>")
+    assert "**New session**" not in markdown
     assert "<summary><sup>New session · 1 step" in markdown
+    assert answers[0].reply_parameters.message_id == 42
+
+
+def test_a_split_answer_with_no_steps_still_has_the_new_session_summary():
+    calls = []
+
+    async def fake_bot(method):
+        calls.append(method)
+        return types.SimpleNamespace(message_id=len(calls))
+
+    async def play() -> None:
+        progress = Progress(fake_bot, -5, None, load_config(), new_session=True)
+        await progress.finish("the answer", interrupted=False, reply_to=42)
+
+    asyncio.run(play())
+    answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
+    assert len(answers) == 1
+    markdown = answers[0].rich_message.markdown
+    assert markdown.startswith("the answer\n\n<details><summary><sup>New session · ")
+    assert "Started a new session." in markdown
     assert answers[0].reply_parameters.message_id == 42
 
 

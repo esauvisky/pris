@@ -241,7 +241,7 @@ async def deliver_turn_to_chat(
     deliveries.append(delivery)
 
     typing_task = asyncio.create_task(_typing_loop())
-    progress = Progress(bot, chat_id, topic_id, cfg)
+    progress = Progress(bot, chat_id, topic_id, cfg, new_session=new_session)
     _draft_conversations[(chat_id, progress.draft_id)] = conversation_id
     question_tasks: list[asyncio.Task] = []
     turn_qids: set[str] = set()
@@ -270,7 +270,6 @@ async def deliver_turn_to_chat(
             out.text,
             interrupted=out.interrupted,
             reply_to=reply_to if new_session or delivery.concurrent else None,
-            new_session=new_session,
         )
         for message_id in sent_ids:
             db.add_telegram_message(chat_key, message_id, conversation_id)

@@ -103,7 +103,7 @@ async def main() -> None:
         # Stands for the person's message that started a session of its own.
         sent = await real(SendMessage(chat_id=CHAT_ID, text="Layout test: a message on a new topic."))
         reply_to = sent.message_id
-    p = progress.Progress(LoggingBot(real), CHAT_ID, None, Cfg())
+    p = progress.Progress(LoggingBot(real), CHAT_ID, None, Cfg(), new_session=args.split)
     if args.edited:
         # Progress picks the draft for a private chat. The writer task has not run yet: this makes it
         # take the path of a group, in a chat where only the account sees it.
@@ -146,7 +146,7 @@ async def main() -> None:
         await ev(2.0, {"type": "tool_use", "agent": "t5", "id": "s1", "name": "Grep", "input": {"pattern": "route"}})
         await ev(7.0, task("progress", "running", "Read"))
         if args.stopped:
-            await p.finish("", interrupted=True, reply_to=reply_to, new_session=args.split)
+            await p.finish("", interrupted=True, reply_to=reply_to)
             return
         await ev(2.0, task("done", "completed"))
         await ev(0.1, result("t5"))
@@ -158,7 +158,7 @@ async def main() -> None:
             await ev(0.6, use(f"b{i}", "Bash", {"command": f"cd /root/pris && PRIS_ROOT=/root/pris {command}"}))
             await ev(0.8, result(f"b{i}", is_error=i == 2))
         await ev(2.0, {"type": "text", "agent": A, "text": ANSWER})
-        await p.finish(ANSWER, interrupted=False, reply_to=reply_to, new_session=args.split)
+        await p.finish(ANSWER, interrupted=False, reply_to=reply_to)
     finally:
         p.stop()
         await real.session.close()

@@ -179,11 +179,20 @@ class Progress:
 
     finish() sends the answer as a new message, with the whole trail folded under it."""
 
-    def __init__(self, bot: Bot, chat_id: int, topic_id: int | None, cfg: Config) -> None:
+    def __init__(
+        self,
+        bot: Bot,
+        chat_id: int,
+        topic_id: int | None,
+        cfg: Config,
+        *,
+        new_session: bool = False,
+    ) -> None:
         self._bot = bot
         self._chat_id = chat_id
         self._topic_id = topic_id
         self._secrets = cfg.secret_values()
+        self._new_session = new_session
         self._started = time.monotonic()
         # Telegram ids of users, and so of private chats, are positive; groups and channels are negative.
         self._draft = chat_id > 0
@@ -203,8 +212,8 @@ class Progress:
         self._shown = ""
         self._dirty = asyncio.Event()
         self._ended = asyncio.Event()
-        if self._draft:
-            # A draft shows the thinking placeholder from the first moment of the turn.
+        if self._draft or self._new_session:
+            # A draft (and a split-off turn in a group) shows from the first moment of the turn.
             self._dirty.set()
         self._writer = asyncio.create_task(self._write_loop())
 
@@ -348,8 +357,8 @@ class Progress:
         # The thinking block exists only in drafts.
         view = f"<tg-thinking>{headline}</tg-thinking>" if self._draft else f"<p><i>{headline}</i></p>"
         rows = [e for e in self._entries if not isinstance(e, _Thought)]
+        parts = ["New session"] if self._new_session else []
         if rows:
-            parts = []
             steps = sum(isinstance(e, _Step) for e in rows)
             if steps:
                 parts.append(_plural(steps, "step", "steps"))
@@ -357,12 +366,14 @@ class Progress:
             runs = [list(g) for _, g in itertools.groupby(rows, key=lambda e: e.tool if isinstance(e, _Step) else id(e))]
             if len(runs) > LIVE_STEPS:
                 parts.append(f"latest {LIVE_STEPS} rows shown")
-            parts.append(_format_duration(now - self._started))
             shown = [entry for run in runs[-LIVE_STEPS:] for entry in run]
-            view += f"{self._rows(shown, now)}<footer>{' · '.join(parts)}</footer>"
+            view += self._rows(shown, now)
+        if rows or parts:
+            parts.append(_format_duration(now - self._started))
+            view += f"<footer>{' · '.join(parts)}</footer>"
         return view
 
-    def _trail(self, budget: int, now: float, *, interrupted: bool, new_session: bool) -> str:
+    def _trail(self, budget: int, now: float, *, interrupted: bool) -> str:
         """The whole turn, folded, as one line of rich message HTML: its thoughts and its steps in the
         order they happened, all in small type. When they do not all fit in `budget` bytes, the oldest
         are left out."""
@@ -370,7 +381,7 @@ class Progress:
         failed = sum(s.state == "failed" for s in steps)
         duration = _format_duration(now - self._started)
         pending = len(brain.pending(BRAIN_DIR))
-        parts = ["New session"] if new_session else []
+        parts = ["New session"] if self._new_session else []
         if interrupted:
             parts.append("Stopped")
         if steps:
@@ -400,6 +411,8 @@ class Progress:
         body = f"<footer><i>{omitted} earlier omitted</i></footer>" if omitted else ""
         for is_thought, group in itertools.groupby(kept, key=lambda e: isinstance(e, _Thought)):
             body += "".join(e.footer() for e in group) if is_thought else self._rows(list(group), now)
+        if not body and not link:
+            body = "<footer><i>Started a new session.</i></footer>"
         # A summary has no small type of its own; superscript is the small type an inline run can have.
         return f"<details><summary><sup>{summary}</sup></summary>{body}{link}</details>"
 
@@ -412,8 +425,8 @@ class Progress:
             if self._ended.is_set():
                 return
             self._dirty.clear()
-            # A message appears once there is something to show; a draft shows from the start.
-            if not self._draft and not self._entries:
+            # A message appears once there is something to show; a draft (or a split-off turn) shows from the start.
+            if not self._draft and not self._entries and not self._new_session:
                 continue
             await self._write(self._live(time.monotonic()))
             # Nothing more is written for the interval, unless the turn ends first.
@@ -461,12 +474,10 @@ class Progress:
         *,
         interrupted: bool,
         reply_to: int | None = None,
-        new_session: bool = False,
     ) -> list[int]:
         """Ends the live view and sends what the turn ends as: the answer, in as many messages as it
         needs, and under it the folded trail. Sends nothing when the turn has neither. Returns the ids of
-        the messages sent. `reply_to` is the message the first of them replies to; None sends it plain.
-        `new_session` marks the answer and the trail of a turn that was split off into a session of its own."""
+        the messages sent. `reply_to` is the message the first of them replies to; None sends it plain."""
         self._ended.set()
         self._dirty.set()
         try:
@@ -483,16 +494,14 @@ class Progress:
                     entry.state = "stopped"
 
         messages = answer_markdown(answer)
-        if new_session and messages:
-            messages[0] = "**New session**\n\n" + messages[0]
-        if self._entries:
+        if self._entries or self._new_session:
             now = time.monotonic()
             room = RICH_BYTES - len(messages[-1].encode("utf-8")) if messages else 0
             # Rich Markdown takes HTML: the trail is an HTML block of its own, after a blank line.
             if room >= TRAIL_MIN_BYTES:
-                messages[-1] += "\n\n" + self._trail(room, now, interrupted=interrupted, new_session=new_session)
+                messages[-1] += "\n\n" + self._trail(room, now, interrupted=interrupted)
             else:
-                messages.append(self._trail(RICH_BYTES, now, interrupted=interrupted, new_session=new_session))
+                messages.append(self._trail(RICH_BYTES, now, interrupted=interrupted))
         # The person may delete their message while the turn runs; the answer is then sent plain.
         reply = None if reply_to is None else ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
         sent_ids: list[int] = []
