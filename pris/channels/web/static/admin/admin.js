@@ -4005,6 +4005,7 @@ async function renderConfig(seq) {
   const decToken = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.access_token : "" });
   const decRefEnabled = el("input", { type: "checkbox", checked: decRefresh !== null });
   const decRefUrl = el("input", { type: "url", value: decRefresh !== null ? decRefresh.url : "" });
+  const decRefDevice = el("input", { type: "url", value: decRefresh !== null ? decRefresh.device_url : "" });
   const decRefClient = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.client_id : "" });
   const decRefToken = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.refresh_token : "" });
   const decRefExpires = el("input", { type: "text", className: "mono", placeholder: "2026-01-31T12:00:00Z", value: decRefresh !== null ? decRefresh.expires_at : "" });
@@ -4012,11 +4013,35 @@ async function renderConfig(seq) {
     "div",
     { className: "form-grid", style: "margin-top:12px", hidden: decRefresh === null },
     el("div", { className: "field full" }, el("label", { textContent: "Token URL" }), decRefUrl),
+    el("div", { className: "field full" }, el("label", { textContent: "Device sign-in URL" }), decRefDevice),
     el("div", { className: "field" }, el("label", { textContent: "Client ID" }), decRefClient),
     el("div", { className: "field" }, el("label", { textContent: "Refresh token" }), decRefToken),
     el("div", { className: "field full" }, el("label", { textContent: "Access token expires (ISO 8601 with offset)" }), decRefExpires),
   );
   decRefEnabled.addEventListener("change", () => { decRefFields.hidden = !decRefEnabled.checked; });
+  // A new device sign-in replaces both tokens, for a login that was revoked or a first setup.
+  const signInStatus = el("div", { className: "muted", style: "margin-top:8px" });
+  const signInBtn = el("button", { type: "button", className: "btn", textContent: "Sign in again" });
+  signInBtn.addEventListener("click", () => runAction(signInBtn, async () => {
+    const login = await api("/api/admin/decision/login", { method: "POST" });
+    signInStatus.replaceChildren(
+      el("span", { textContent: "Approve this sign-in, code " }),
+      el("strong", { className: "mono", textContent: login.user_code }),
+      el("span", { textContent: ": " }),
+      el("a", { href: login.url, target: "_blank", rel: "noopener noreferrer", textContent: login.url }),
+    );
+    const deadline = Date.now() + login.expires_in * 1000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      const poll = await api(`/api/admin/decision/login/${login.id}/poll`, { method: "POST" });
+      if (poll.approved) {
+        showOk("Decision model signed in.");
+        await renderConfig(seq);
+        return;
+      }
+    }
+    signInStatus.textContent = "The sign-in expired before it was approved.";
+  }));
 
   // Each use of the model is switched on its own; a use that is off keeps its rule without the model.
   const probInput = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: value === null ? "" : String(value) });
@@ -4102,6 +4127,7 @@ async function renderConfig(seq) {
     ),
     el("label", { className: "check-field", style: "margin-top:12px" }, decRefEnabled, el("span", { textContent: "Refresh the access token before it expires" })),
     decRefFields,
+    decRefresh !== null ? el("div", { style: "margin-top:10px" }, signInBtn, signInStatus) : null,
     el("h3", { className: "subsection-title", textContent: "Uses" }),
     useTg.node,
     useVc.node,
@@ -4127,6 +4153,7 @@ async function renderConfig(seq) {
                 refresh: decRefEnabled.checked
                   ? {
                       url: decRefUrl.value.trim(),
+                      device_url: decRefDevice.value.trim(),
                       client_id: decRefClient.value.trim(),
                       refresh_token: decRefToken.value.trim(),
                       expires_at: decRefExpires.value.trim(),

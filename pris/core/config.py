@@ -153,7 +153,8 @@ class SpeechConfig:
 
 @dataclass(frozen=True)
 class DecisionRefreshConfig:
-    url: str  # OAuth token endpoint: takes the refresh token, returns a new token pair
+    url: str  # OAuth token endpoint: takes the refresh token (or an approved device code), returns a new token pair
+    device_url: str  # OAuth device authorization endpoint, where the admin panel starts a new sign-in
     client_id: str
     refresh_token: str
     expires_at: datetime  # when access_token expires; timezone-aware
@@ -632,6 +633,7 @@ def _parse_decision(raw_dec) -> DecisionConfig:
         efforts=None if raw_efforts is None else tuple(e for e in EFFORTS if e in raw_efforts),
         refresh=None if raw_refresh is None else DecisionRefreshConfig(
             url=_require_nonempty_str(raw_refresh["url"], "decision.refresh.url"),
+            device_url=_require_nonempty_str(raw_refresh["device_url"], "decision.refresh.device_url"),
             client_id=_require_nonempty_str(raw_refresh["client_id"], "decision.refresh.client_id"),
             refresh_token=_require_nonempty_str(raw_refresh["refresh_token"], "decision.refresh.refresh_token"),
             expires_at=_require_aware_time(raw_refresh["expires_at"], "decision.refresh.expires_at"),
@@ -920,6 +922,7 @@ def masked_config_view(cfg: Config) -> dict:
             "efforts": None if cfg.decision.efforts is None else list(cfg.decision.efforts),
             "refresh": None if refresh is None else {
                 "url": refresh.url,
+                "device_url": refresh.device_url,
                 "client_id": refresh.client_id,
                 "refresh_token": SECRET_MASK,
                 "expires_at": refresh.expires_at.isoformat(timespec="seconds"),
@@ -1351,7 +1354,7 @@ def update_config_sections(patch: dict) -> Config:
             if ref is not None:
                 if not isinstance(ref, dict):
                     raise ValueError("decision.refresh must be an object or null")
-                for field in ("url", "client_id", "refresh_token", "expires_at"):
+                for field in ("url", "device_url", "client_id", "refresh_token", "expires_at"):
                     if field not in ref:
                         raise ValueError(f"decision.refresh.{field} is required")
                 refresh_token = ref["refresh_token"]
@@ -1361,6 +1364,7 @@ def update_config_sections(patch: dict) -> Config:
                     refresh_token = cfg.decision.refresh.refresh_token
                 new_decision["refresh"] = {
                     "url": ref["url"],
+                    "device_url": ref["device_url"],
                     "client_id": ref["client_id"],
                     "refresh_token": refresh_token,
                     "expires_at": ref["expires_at"],

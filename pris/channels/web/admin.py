@@ -2,6 +2,7 @@ import json
 import os
 import re
 import tempfile
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin
-from pris.core import brain, db, restart, runtime, skills, status, users, websessions
+from pris.core import brain, db, decision, restart, runtime, skills, status, users, websessions
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
     AGENT_NAMES,
@@ -883,6 +884,32 @@ def install_admin_routes(app: FastAPI) -> None:
     @app.get("/api/admin/config")
     def admin_config(admin: User = Depends(require_admin)) -> dict:
         return _config_view(load_config())
+
+    # Device sign-ins of the decision model in progress: login id -> device code. Lost on restart, like the page.
+    decision_logins: dict[str, str] = {}
+
+    @app.post("/api/admin/decision/login")
+    async def admin_decision_login(admin: User = Depends(require_admin)) -> dict:
+        dec = load_config().decision
+        if dec is None or dec.refresh is None:
+            raise HTTPException(400, "the decision model has no refresh settings to sign in with")
+        login = await decision.start_login(dec)
+        login_id = uuid.uuid4().hex
+        decision_logins[login_id] = login.pop("device_code")
+        return {"id": login_id} | login
+
+    @app.post("/api/admin/decision/login/{login_id}/poll")
+    async def admin_decision_login_poll(login_id: str, admin: User = Depends(require_admin)) -> dict:
+        if login_id not in decision_logins:
+            raise HTTPException(404, "unknown sign-in")
+        try:
+            approved = await decision.poll_login(load_config().decision, decision_logins[login_id])
+        except RuntimeError as e:
+            del decision_logins[login_id]
+            raise HTTPException(400, str(e)) from e
+        if approved:
+            del decision_logins[login_id]
+        return {"approved": approved}
 
     @app.put("/api/admin/config")
     def admin_update_config(patch: dict[str, Any] = Body(...), admin: User = Depends(require_admin)) -> dict:

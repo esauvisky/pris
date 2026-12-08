@@ -142,6 +142,7 @@
     "efforts": ["low", "medium", "high"],
     "refresh": {
       "url": "https://decision.example.com/auth/device/token",
+      "device_url": "https://decision.example.com/auth/device/code",
       "client_id": "YOUR_CLIENT_ID",
       "refresh_token": "YOUR_DECISION_REFRESH_TOKEN",
       "expires_at": "2030-01-01T00:00:00+00:00"

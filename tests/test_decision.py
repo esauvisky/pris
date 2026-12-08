@@ -129,7 +129,8 @@ def test_choose_refreshes_a_token_that_is_about_to_expire(monkeypatch):
 
 
 def test_a_failed_refresh_or_decision_raises(monkeypatch):
-    _serve(monkeypatch, lambda request: httpx.Response(401))
+    # A server failure is not a sign-out: it raises as it is.
+    _serve(monkeypatch, lambda request: httpx.Response(503))
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(decision.choose("state", {"A": "only"}))
     raw = copy.deepcopy(load_config().raw)
@@ -371,3 +372,93 @@ def test_a_long_estimate_says_its_opener_and_hands_off_at_once(monkeypatch):
 
     pieces = asyncio.run(play())
     assert len(pieces) == 1 and pieces[0].startswith("[fast] Sure, about three minutes.") and slot.acked and handed
+
+
+def _telegram(monkeypatch) -> None:
+    raw = copy.deepcopy(load_config().raw)
+    raw["telegram"] = {"bot_token": "123456:telegram-test-token", "home_channel": "111"}
+    raw["web"]["url"] = "https://pris.example.com"
+    save_config(raw)
+    monkeypatch.setattr(decision, "_alerted_token", None)
+
+
+def test_a_refused_token_alerts_the_admins_once_and_raises(monkeypatch):
+    _telegram(monkeypatch)
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.telegram.org":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(401, json={"error": {"type": "authentication_error"}})
+
+    _serve(monkeypatch, handler)
+    for _ in range(2):
+        with pytest.raises(decision.SignedOut):
+            asyncio.run(decision.choose("state", {"A": "only"}))
+    # One alert, to the one admin with a Telegram id, linking the config page of the public URL.
+    assert len(sent) == 1 and sent[0]["chat_id"] == 111
+    assert "access token refused" in sent[0]["text"] and sent[0]["text"].endswith("https://pris.example.com/admin#config")
+
+
+def test_a_refused_refresh_token_is_a_sign_out(monkeypatch):
+    _telegram(monkeypatch)
+    raw = copy.deepcopy(load_config().raw)
+    raw["decision"]["refresh"]["expires_at"] = "2020-01-01T00:00:00+00:00"
+    save_config(raw)
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.telegram.org":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(400, json={"error": "invalid_grant"})
+
+    _serve(monkeypatch, handler)
+    with pytest.raises(decision.SignedOut):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+    assert len(sent) == 1 and "refresh token refused" in sent[0]["text"]
+
+
+def test_admin_sign_in_stores_the_new_tokens(admin_client, monkeypatch):
+    monkeypatch.setattr(decision, "_alerted_token", "old")
+    dec = load_config().decision
+    polls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if str(request.url) == dec.refresh.device_url:
+            assert body == {"client_id": dec.refresh.client_id}
+            return httpx.Response(200, json={
+                "device_code": "dev-1", "user_code": "ABCD-EFGH", "expires_in": 600, "interval": 5,
+                "verification_uri_complete": "/device?user_code=ABCD-EFGH",
+            })
+        polls.append(body)
+        if len(polls) == 1:
+            return httpx.Response(400, json={"error": "authorization_pending"})
+        return httpx.Response(200, json={"access_token": "access-new", "refresh_token": "refresh-new", "expires_in": 3600})
+
+    _serve(monkeypatch, handler)
+    login = admin_client.post("/api/admin/decision/login").json()
+    assert login["url"] == "https://decision.example.com/device?user_code=ABCD-EFGH" and login["user_code"] == "ABCD-EFGH"
+    assert "device_code" not in login
+    poll = f"/api/admin/decision/login/{login['id']}/poll"
+    assert admin_client.post(poll).json() == {"approved": False}
+    assert admin_client.post(poll).json() == {"approved": True}
+    assert polls[0] == {"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "dev-1", "client_id": dec.refresh.client_id}
+    new = load_config().decision
+    assert new.access_token == "access-new" and new.refresh.refresh_token == "refresh-new" and decision._alerted_token is None
+    # The sign-in is over: its id is gone.
+    assert admin_client.post(poll).status_code == 404
+
+
+def test_admin_sign_in_reports_a_refused_login(admin_client, monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/code"):
+            return httpx.Response(200, json={"device_code": "d", "user_code": "u", "expires_in": 600, "interval": 5, "verification_uri_complete": "/x"})
+        return httpx.Response(400, json={"error": "access_denied"})
+
+    _serve(monkeypatch, handler)
+    login = admin_client.post("/api/admin/decision/login").json()
+    refused = admin_client.post(f"/api/admin/decision/login/{login['id']}/poll")
+    assert refused.status_code == 400 and "access_denied" in refused.json()["detail"]
