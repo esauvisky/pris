@@ -39,6 +39,8 @@ _MD_STRIP = re.compile(r"[*#`_~>|]")
 IDLE_SECONDS = 1200
 # The answers the decision model picks from when it estimates how many more minutes a late answer needs.
 DELAY_MINUTES = (2, 5, 10, 20)
+# The answers it picks from when it estimates how many seconds a request takes to answer.
+DURATION_SECONDS = (5, 10, 20, 30, 60, 90, 120, 180, 300, 600)
 
 
 @contextlib.asynccontextmanager
@@ -70,6 +72,10 @@ class _Slot:
     # Spoken at the start of this request, before the turn runs. None: the decision model expects a quick
     # answer, which is awaited without one.
     opener: str | None
+    # How long the answer is awaited before the turn is handed to the late announce (when voice.announce is set).
+    wait_seconds: float
+    # When the wait runs out, the delay message with the model's estimate is said; otherwise nothing more is.
+    delay_on_timeout: bool
     answered_at: float | None  # time.time() when its HTTP reply was produced; None while the request is open
     superseded: bool  # a newer request merged it; its HTTP reply must be empty
     acked: bool = False  # its HTTP reply was only the opener: the turn is still researching
@@ -179,6 +185,37 @@ async def _delay_message(cfg: Config, slot: _Slot, started_at: float) -> str:
     return cfg.decision.voice_opener.delay_message.replace("{{minutes}}", minutes)
 
 
+def _duration(seconds: int) -> str:
+    return f"{seconds} seconds" if seconds < 120 else f"{seconds // 60} minutes"
+
+
+async def _estimate_seconds(cfg: Config, request: str) -> int:
+    """The decision model's estimate of how many seconds the request takes to answer, of DURATION_SECONDS."""
+    state = scrub_secrets(load_prompt("voice-duration-route", request=request), cfg.secret_values())
+    probabilities = await decision.choose(
+        state, {str(s): load_prompt("voice-duration-option", duration=_duration(s)) for s in DURATION_SECONDS}
+    )
+    seconds = int(max(probabilities, key=probabilities.__getitem__))
+    log.info("Voice request estimate: %s s %s", seconds, probabilities)
+    return seconds
+
+
+def _opening(cfg: Config, estimate: int | None) -> tuple[str | None, float, bool]:
+    """(opener, wait_seconds, delay_on_timeout) of a request with the decision model's estimate in seconds,
+    or without one (None, when the voice opener use is off)."""
+    voice_cfg = cfg.voice
+    if estimate is None:
+        return random.choice(voice_cfg.openers), voice_cfg.wait_seconds, False
+    op = cfg.decision.voice_opener
+    if estimate < op.silent_below_seconds:
+        return None, op.wait_up_to_seconds, True
+    if estimate <= op.wait_up_to_seconds:
+        return random.choice(voice_cfg.openers), op.wait_up_to_seconds, True
+    # A long request says how long it will take, and its answer is announced when it is ready.
+    text = next(o.text for o in op.long_openers if o.up_to_seconds is None or estimate <= o.up_to_seconds)
+    return text, 0.0, False
+
+
 async def _announce_when_done(cfg: Config, collecting: asyncio.Task[TurnOutput], voice_cfg: VoiceConfig) -> None:
     # working is optional by design: when set, it hears "on" while the late answer is being worked on and "off"
     # once the turn is over, before the answer is announced and also when there is nothing to announce.
@@ -264,11 +301,10 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             busy = conv_id is not None and is_running(conv_id)
         # The decision model's verdicts for this request, asked at once. Each use is optional by design.
         judge_session = not mergeable and conv_id is not None and not busy and dec is not None and dec.voice_new_probability is not None
-        new_session, effort, long_probability = await asyncio.gather(
+        new_session, effort, estimate = await asyncio.gather(
             decision.starts_new_session(cfg, conv_id, prompt, dec.voice_new_probability) if judge_session else _none(),
             decision.pick_effort(cfg, conv_id, prompt) if dec is not None and dec.efforts is not None else _none(),
-            decision.ask(cfg, "voice-length-route", {"QUICK": "voice-length-quick", "LONG": "voice-length-long"}, request=prompt)
-            if dec is not None and dec.voice_opener is not None else _none(),
+            _estimate_seconds(cfg, prompt) if dec is not None and dec.voice_opener is not None else _none(),
         )
         if not mergeable:
             if conv_id is None or busy:
@@ -287,13 +323,13 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             await stop_turn(conv_id)
             if is_running(conv_id):
                 raise RuntimeError(f"voice turn {conv_id} is still running after stop: cannot restart it merged")
-        quick = long_probability is not None and long_probability["LONG"] < dec.voice_opener.long_probability
-        if long_probability is not None:
-            log.info("Voice request length: LONG %.2f, opener at %.2f", long_probability["LONG"], dec.voice_opener.long_probability)
+        opener, wait_seconds, delay_on_timeout = _opening(cfg, estimate)
         slot = _Slot(
             conversation_id=conv_id,
             text=prompt,
-            opener=None if quick else random.choice(voice_cfg.openers),
+            opener=opener,
+            wait_seconds=wait_seconds,
+            delay_on_timeout=delay_on_timeout,
             answered_at=None,
             superseded=False,
         )
@@ -332,9 +368,9 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
     """The spoken reply as text pieces, ready to stream to the voice client. The opener comes first, then the
     answer one sentence at a time, each followed by a blank line: the voice client's sentence splitter ends a
     sentence at a blank line at once, whereas at punctuation it waits for the next sentence to start with a plain
-    letter, which never happens before a [tag]. A turn that outlasts wait_seconds is handed to the late announce.
-    Without an opener (an answer expected to be quick) the answer is awaited for quick_wait_seconds; when none of
-    it came by then, the delay message is said and the turn is handed to the late announce."""
+    letter, which never happens before a [tag]. A turn that outlasts the slot's wait is handed to the late
+    announce. With delay_on_timeout the answer is no longer handed off once it is being spoken, and when none of
+    it came in time the delay message is said first."""
     voice_cfg = cfg.voice
     started_at = time.monotonic()
     # The voice client only starts streaming TTS after it has received more than 60 characters of reply text,
@@ -344,9 +380,7 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
         # The opener is spoken at once, before the turn produces any text.
         yield slot.opener + "\n\n" + padding
         padding = ""
-        deadline: float | None = started_at + voice_cfg.wait_seconds
-    else:
-        deadline = started_at + cfg.decision.voice_opener.quick_wait_seconds
+    deadline: float | None = started_at + slot.wait_seconds
     buffer = ""
     handed_off = False
     while True:
@@ -357,7 +391,7 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
                 item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
         except TimeoutError:
             handed_off = True
-            if slot.opener is None and not slot.superseded:
+            if slot.delay_on_timeout and not slot.superseded:
                 yield await _delay_message(cfg, slot, started_at) + "\n\n" + padding
             break
         if item is None:
@@ -370,8 +404,8 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
             if buffer.strip():
                 yield buffer.strip() + "\n\n" + padding
                 padding = ""
-                # The answer is being spoken: an awaited quick answer is no longer handed off.
-                if slot.opener is None:
+                # The answer is being spoken: an awaited answer is no longer handed off.
+                if slot.delay_on_timeout:
                     deadline = None
             buffer = ""
             continue
@@ -380,7 +414,7 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
             buffer = buffer[match.end():]
             yield match.group(1).strip() + "\n\n" + padding
             padding = ""
-            if slot.opener is None:
+            if slot.delay_on_timeout:
                 deadline = None
     if handed_off:
         if not slot.superseded:
@@ -442,8 +476,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
     if voice_cfg.announce is None:
         reply = lead + _spoken(await collecting)
     else:
-        wait = voice_cfg.wait_seconds if slot.opener is not None else cfg.decision.voice_opener.quick_wait_seconds
-        done, _ = await asyncio.wait({collecting}, timeout=wait)
+        done, _ = await asyncio.wait({collecting}, timeout=slot.wait_seconds)
         if done:
             reply = lead + _spoken(collecting.result())
         elif slot.superseded:
@@ -453,7 +486,7 @@ async def voice_completions(request: Request, authorization: str | None = Header
             _late_answers.add(late)
             late.add_done_callback(_late_answers.discard)
             late.add_done_callback(_log_late_failure)
-            reply = slot.opener if slot.opener is not None else await _delay_message(cfg, slot, started_at)
+            reply = await _delay_message(cfg, slot, started_at) if slot.delay_on_timeout else slot.opener
             slot.acked = True
     # A newer request took over this one: its stopped turn has nothing to say. The empty content makes the voice
     # client speak nothing (unverified against the satellite client). The newer request answers.

@@ -33,7 +33,7 @@ def test_config_view_masks_both_tokens(admin_client):
     view = body["decision"]
     assert view["enabled"] and view["access_token"] == SECRET_MASK and view["refresh"]["refresh_token"] == SECRET_MASK
     assert view["telegram_new_probability"] == 0.8 and view["efforts"] == ["low", "medium", "high"]
-    assert view["voice_opener"]["quick_wait_seconds"] == 8
+    assert view["voice_opener"]["wait_up_to_seconds"] == 30 and view["voice_opener"]["long_openers"][-1]["up_to_seconds"] is None
     assert body["efforts"] == ["low", "medium", "high", "xhigh", "max"]
 
 
@@ -52,7 +52,12 @@ def test_config_patch_keeps_masked_tokens_and_validates(admin_client):
         view | {"efforts": ["low"]},
         view | {"efforts": ["low", "huge"]},
         view | {"voice_opener": view["voice_opener"] | {"delay_message": "no minutes here"}},
-        view | {"voice_opener": view["voice_opener"] | {"quick_wait_seconds": 0}},
+        view | {"voice_opener": view["voice_opener"] | {"silent_below_seconds": 40}},
+        view | {"voice_opener": view["voice_opener"] | {"wait_up_to_seconds": 2.5}},
+        view | {"voice_opener": view["voice_opener"] | {"long_openers": []}},
+        view | {"voice_opener": view["voice_opener"] | {"long_openers": [{"up_to_seconds": 90, "text": "x"}]}},
+        view | {"voice_opener": view["voice_opener"] | {"long_openers": [{"up_to_seconds": 20, "text": "x"}, {"up_to_seconds": None, "text": "y"}]}},
+        view | {"voice_opener": view["voice_opener"] | {"long_openers": [{"up_to_seconds": 90, "text": "x"}, {"up_to_seconds": 60, "text": "y"}, {"up_to_seconds": None, "text": "z"}]}},
         {k: v for k, v in view.items() if k != "model"},
         {k: v for k, v in view.items() if k != "efforts"},
     ):
@@ -265,16 +270,16 @@ def test_a_late_quick_voice_answer_says_the_estimated_delay(monkeypatch):
     db.append_event(conversation_id, {"type": "user", "text": "what is on tv"})
     db.append_event(conversation_id, {"type": "tool_use", "agent": None, "id": "t1", "name": "WebSearch", "input": {}})
     asked = _answering(monkeypatch, {"2": 0.1, "5": 0.7, "10": 0.15, "20": 0.05})
-    slot = voice._Slot(conversation_id=conversation_id, text="what is on tv", opener=None, answered_at=None, superseded=False)
+    slot = voice._Slot(
+        conversation_id=conversation_id, text="what is on tv", opener=None, wait_seconds=0.05, delay_on_timeout=True,
+        answered_at=None, superseded=False,
+    )
     deltas: asyncio.Queue = asyncio.Queue()
 
     async def play() -> list[str]:
         collecting = asyncio.get_running_loop().create_future()
         monkeypatch.setattr(voice, "_announce_when_done", lambda *a: asyncio.sleep(0))
-        raw = copy.deepcopy(cfg.raw)
-        raw["decision"]["voice_opener"]["quick_wait_seconds"] = 0.05
-        quick = save_config(raw)
-        pieces = [piece async for piece in voice._reply_text(quick, slot, deltas, collecting)]
+        pieces = [piece async for piece in voice._reply_text(cfg, slot, deltas, collecting)]
         collecting.cancel()
         return pieces
 
@@ -289,7 +294,10 @@ def test_a_quick_voice_answer_is_spoken_without_the_opener(monkeypatch):
     from pris.channels import voice
 
     cfg = load_config()
-    slot = voice._Slot(conversation_id=str(uuid.uuid4()), text="what time is it", opener=None, answered_at=None, superseded=False)
+    slot = voice._Slot(
+        conversation_id=str(uuid.uuid4()), text="what time is it", opener=None, wait_seconds=30, delay_on_timeout=True,
+        answered_at=None, superseded=False,
+    )
 
     async def play() -> list[str]:
         deltas: asyncio.Queue = asyncio.Queue()
@@ -303,3 +311,63 @@ def test_a_quick_voice_answer_is_spoken_without_the_opener(monkeypatch):
     pieces = asyncio.run(play())
     assert pieces[0].startswith("It is noon.") and pieces[0].endswith(" " * voice._STREAM_START_PADDING)
     assert pieces[1:] == ["Lunch time."] and not slot.acked
+
+
+def test_the_voice_estimate_is_the_likeliest_duration(monkeypatch):
+    from pris.channels import voice
+
+    asked = _answering(monkeypatch, {str(s): 0.05 for s in voice.DURATION_SECONDS} | {"90": 0.55})
+    assert asyncio.run(voice._estimate_seconds(load_config(), "find flights to Lisbon")) == 90
+    state, criteria = asked[0]
+    assert "find flights to Lisbon" in state
+    assert criteria["5"] == "Ready in about 5 seconds." and criteria["600"] == "Ready in about 10 minutes."
+
+
+@pytest.mark.parametrize("estimate,opener,wait,delay", [
+    (5, None, 30, True),
+    (10, "voice", 30, True),
+    (30, "voice", 30, True),
+    (60, "[fast] Sure, but this will probably take me a minute or so.", 0, False),
+    (90, "[fast] Sure, but this will probably take me a minute or so.", 0, False),
+    (180, "[fast] Sure, this will take about three minutes, so hold tight.", 0, False),
+    (600, "[fast] Sure, this will take a while. I'll tell you when it's done.", 0, False),
+])
+def test_the_estimate_picks_the_opener_and_the_wait(estimate, opener, wait, delay):
+    from pris.channels import voice
+
+    cfg = load_config()
+    got_opener, got_wait, got_delay = voice._opening(cfg, estimate)
+    if opener == "voice":
+        assert got_opener in cfg.voice.openers
+    else:
+        assert got_opener == opener
+    assert (got_wait, got_delay) == (wait, delay)
+
+
+def test_without_the_opener_use_every_request_gets_an_opener_and_the_voice_wait():
+    from pris.channels import voice
+
+    cfg = load_config()
+    opener, wait, delay = voice._opening(cfg, None)
+    assert opener in cfg.voice.openers and wait == cfg.voice.wait_seconds and delay is False
+
+
+def test_a_long_estimate_says_its_opener_and_hands_off_at_once(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    handed = []
+    monkeypatch.setattr(voice, "_announce_when_done", lambda *a: handed.append(a) or asyncio.sleep(0))
+    slot = voice._Slot(
+        conversation_id=str(uuid.uuid4()), text="plan my week", opener="[fast] Sure, about three minutes.",
+        wait_seconds=0.0, delay_on_timeout=False, answered_at=None, superseded=False,
+    )
+
+    async def play() -> list[str]:
+        collecting = asyncio.get_running_loop().create_future()
+        pieces = [piece async for piece in voice._reply_text(cfg, slot, asyncio.Queue(), collecting)]
+        collecting.cancel()
+        return pieces
+
+    pieces = asyncio.run(play())
+    assert len(pieces) == 1 and pieces[0].startswith("[fast] Sure, about three minutes.") and slot.acked and handed

@@ -160,12 +160,22 @@ class DecisionRefreshConfig:
 
 
 @dataclass(frozen=True)
+class LongOpener:
+    up_to_seconds: int | None  # None: every estimate above the previous opener's
+    text: str
+
+
+@dataclass(frozen=True)
 class VoiceOpenerDecisionConfig:
-    # The opener is spoken when the model gives LONG at least this probability; otherwise the answer is awaited.
-    long_probability: float
-    # How long an answer expected to be quick is awaited before the delay message hands it to the announce webhook.
-    quick_wait_seconds: float
-    # Spoken when an answer expected to be quick runs past quick_wait_seconds; {{minutes}} is the model's estimate.
+    # A request estimated under this many seconds gets no opener; its answer is awaited.
+    silent_below_seconds: int
+    # A request estimated up to this many seconds gets a voice.openers opener and its answer is awaited, as is a
+    # silent one; either is cut off this many seconds after it started, when the delay message hands it off.
+    wait_up_to_seconds: int
+    # A request estimated longer gets the first of these whose up_to_seconds covers the estimate, and its answer
+    # goes to the announce webhook at once. Ascending; the last one has up_to_seconds None.
+    long_openers: tuple[LongOpener, ...]
+    # Spoken when an awaited answer runs past wait_up_to_seconds; {{minutes}} is the model's estimate.
     delay_message: str
 
 
@@ -553,18 +563,45 @@ def _optional_probability(raw_dec: dict, field: str) -> float | None:
     return None if value is None else _require_probability(value, f"decision.{field}")
 
 
+def _require_seconds(value, path: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{path} must be a whole number of seconds above 0")
+    return value
+
+
 def _parse_voice_opener_decision(raw) -> VoiceOpenerDecisionConfig:
+    path = "decision.voice_opener"
     if not isinstance(raw, dict):
-        raise ValueError("decision.voice_opener must be an object or null")
-    wait = raw["quick_wait_seconds"]
-    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not math.isfinite(wait) or wait <= 0:
-        raise ValueError("decision.voice_opener.quick_wait_seconds must be a number above 0")
-    message = _require_nonempty_str(raw["delay_message"], "decision.voice_opener.delay_message")
+        raise ValueError(f"{path} must be an object or null")
+    silent = _require_seconds(raw["silent_below_seconds"], f"{path}.silent_below_seconds")
+    wait = _require_seconds(raw["wait_up_to_seconds"], f"{path}.wait_up_to_seconds")
+    if silent > wait:
+        raise ValueError(f"{path}.silent_below_seconds must not be above wait_up_to_seconds")
+    raw_long = raw["long_openers"]
+    if not isinstance(raw_long, list) or not raw_long:
+        raise ValueError(f"{path}.long_openers must be a non-empty list")
+    long_openers: list[LongOpener] = []
+    floor = wait
+    for i, item in enumerate(raw_long):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}.long_openers[{i}] must be an object")
+        last = i == len(raw_long) - 1
+        up_to = item["up_to_seconds"]
+        if last and up_to is not None:
+            raise ValueError(f"{path}.long_openers: the last one must have up_to_seconds null")
+        if not last:
+            up_to = _require_seconds(up_to, f"{path}.long_openers[{i}].up_to_seconds")
+            if up_to <= floor:
+                raise ValueError(f"{path}.long_openers[{i}].up_to_seconds must be above {floor}")
+            floor = up_to
+        long_openers.append(LongOpener(up_to, _require_nonempty_str(item["text"], f"{path}.long_openers[{i}].text")))
+    message = _require_nonempty_str(raw["delay_message"], f"{path}.delay_message")
     if "{{minutes}}" not in message:
-        raise ValueError("decision.voice_opener.delay_message must contain {{minutes}}")
+        raise ValueError(f"{path}.delay_message must contain {{{{minutes}}}}")
     return VoiceOpenerDecisionConfig(
-        long_probability=_require_probability(raw["long_probability"], "decision.voice_opener.long_probability"),
-        quick_wait_seconds=float(wait),
+        silent_below_seconds=silent,
+        wait_up_to_seconds=wait,
+        long_openers=tuple(long_openers),
         delay_message=message,
     )
 
@@ -872,8 +909,11 @@ def masked_config_view(cfg: Config) -> dict:
             "telegram_new_probability": cfg.decision.telegram_new_probability,
             "voice_new_probability": cfg.decision.voice_new_probability,
             "voice_opener": None if cfg.decision.voice_opener is None else {
-                "long_probability": cfg.decision.voice_opener.long_probability,
-                "quick_wait_seconds": cfg.decision.voice_opener.quick_wait_seconds,
+                "silent_below_seconds": cfg.decision.voice_opener.silent_below_seconds,
+                "wait_up_to_seconds": cfg.decision.voice_opener.wait_up_to_seconds,
+                "long_openers": [
+                    {"up_to_seconds": o.up_to_seconds, "text": o.text} for o in cfg.decision.voice_opener.long_openers
+                ],
                 "delay_message": cfg.decision.voice_opener.delay_message,
             },
             "voice_follow_up_probability": cfg.decision.voice_follow_up_probability,

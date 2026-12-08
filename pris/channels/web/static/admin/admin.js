@@ -4033,13 +4033,52 @@ async function renderConfig(seq) {
   const useVc = decUse("Voice: start a new conversation for a new topic (replaces the 20-minute cutoff)", decOn && cfg.decision.voice_new_probability !== null,
     [el("div", { className: "field" }, el("label", { textContent: "New conversation at NEW probability" }), vcNew)]);
   const op = decOn ? cfg.decision.voice_opener : null;
-  const opLong = probInput(op !== null ? op.long_probability : 0.5);
-  const opWait = el("input", { type: "number", step: "any", min: "0.1", value: op !== null ? String(op.quick_wait_seconds) : "8" });
+  const secondsInput = (value) => el("input", { type: "number", step: "1", min: "1", value: String(value) });
+  const opSilent = secondsInput(op !== null ? op.silent_below_seconds : 10);
+  const opWait = secondsInput(op !== null ? op.wait_up_to_seconds : 30);
   const opDelay = el("input", { type: "text", value: op !== null ? op.delay_message : "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes." });
-  const useOp = decUse("Voice: say the opener only when the answer will take long", op !== null, [
-    el("div", { className: "field" }, el("label", { textContent: "Opener at LONG probability" }), opLong),
-    el("div", { className: "field" }, el("label", { textContent: "Wait for a quick answer (seconds)" }), opWait),
-    el("div", { className: "field full" }, el("label", { textContent: "Said when a quick answer runs late ({{minutes}} = model estimate)" }), opDelay),
+  // Openers for longer estimates: each covers estimates up to its seconds; the last one covers the rest.
+  const longRows = [];
+  const longHost = el("div", { className: "stack" });
+  const drawLong = () => {
+    longHost.replaceChildren(...longRows.map((row, i) => {
+      row.upTo.hidden = i === longRows.length - 1;
+      row.rest.hidden = i !== longRows.length - 1;
+      return row.node;
+    }));
+  };
+  const addLong = (upTo, text) => {
+    const row = {
+      upTo: el("input", { type: "number", step: "1", min: "1", value: upTo === null ? "" : String(upTo), style: "max-width:110px" }),
+      rest: el("span", { className: "muted", textContent: "longer", style: "min-width:110px" }),
+      text: el("input", { type: "text", value: text }),
+    };
+    const remove = el("button", { type: "button", className: "btn", textContent: "Remove", onClick: () => {
+      if (longRows.length === 1) return;
+      longRows.splice(longRows.indexOf(row), 1);
+      drawLong();
+    } });
+    row.node = el("div", { className: "badge-row", style: "flex-wrap:nowrap;gap:8px" }, el("span", { className: "muted", textContent: "up to" }), row.upTo, row.rest, el("span", { className: "muted", textContent: "s" }), row.text, remove);
+    longRows.push(row);
+  };
+  (op !== null ? op.long_openers : [
+    { up_to_seconds: 90, text: "[fast] Sure, but this will probably take me a minute or so." },
+    { up_to_seconds: 240, text: "[fast] Sure, this will take about three minutes, so hold tight." },
+    { up_to_seconds: null, text: "[fast] Sure, this will take a while. I'll tell you when it's done." },
+  ]).forEach((o) => addLong(o.up_to_seconds, o.text));
+  drawLong();
+  const addLongBtn = el("button", { type: "button", className: "btn", textContent: "Add opener", onClick: () => {
+    // The new row goes before the last one, which keeps covering every longer estimate.
+    const last = longRows.pop();
+    addLong(null, "");
+    longRows.push(last);
+    drawLong();
+  } });
+  const useOp = decUse("Voice: pick the opener by the estimated answer time", op !== null, [
+    el("div", { className: "field" }, el("label", { textContent: "No opener below (seconds)" }), opSilent),
+    el("div", { className: "field" }, el("label", { textContent: "Opener and wait up to (seconds)" }), opWait),
+    el("div", { className: "field full" }, el("label", { textContent: "Longer: say this, then announce the answer when ready" }), longHost, el("div", { style: "margin-top:6px" }, addLongBtn)),
+    el("div", { className: "field full" }, el("label", { textContent: "Said when an awaited answer runs past the wait ({{minutes}} = model estimate)" }), opDelay),
   ]);
   const fuProb = probInput(decOn ? cfg.decision.voice_follow_up_probability : 0.5);
   const useFu = decUse("Voice: reopen the mic when a late answer expects a reply (replaces 'ends with ?')", decOn && cfg.decision.voice_follow_up_probability !== null,
@@ -4096,7 +4135,15 @@ async function renderConfig(seq) {
                 telegram_new_probability: useTg.box.checked ? Number(tgNew.value) : null,
                 voice_new_probability: useVc.box.checked ? Number(vcNew.value) : null,
                 voice_opener: useOp.box.checked
-                  ? { long_probability: Number(opLong.value), quick_wait_seconds: Number(opWait.value), delay_message: opDelay.value.trim() }
+                  ? {
+                      silent_below_seconds: Number(opSilent.value),
+                      wait_up_to_seconds: Number(opWait.value),
+                      long_openers: longRows.map((row, i) => ({
+                        up_to_seconds: i === longRows.length - 1 ? null : Number(row.upTo.value),
+                        text: row.text.value.trim(),
+                      })),
+                      delay_message: opDelay.value.trim(),
+                    }
                   : null,
                 voice_follow_up_probability: useFu.box.checked ? Number(fuProb.value) : null,
                 efforts: useEf.box.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,

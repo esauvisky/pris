@@ -1,0 +1,1 @@
+Ready in about {{duration}}.

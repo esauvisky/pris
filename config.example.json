@@ -129,8 +129,13 @@
     "telegram_new_probability": 0.8,
     "voice_new_probability": 0.8,
     "voice_opener": {
-      "long_probability": 0.5,
-      "quick_wait_seconds": 8,
+      "silent_below_seconds": 10,
+      "wait_up_to_seconds": 30,
+      "long_openers": [
+        {"up_to_seconds": 90, "text": "[fast] Sure, but this will probably take me a minute or so."},
+        {"up_to_seconds": 240, "text": "[fast] Sure, this will take about three minutes, so hold tight."},
+        {"up_to_seconds": null, "text": "[fast] Sure, this will take a while. I'll tell you when it's done."}
+      ],
       "delay_message": "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes."
     },
     "voice_follow_up_probability": 0.5,
