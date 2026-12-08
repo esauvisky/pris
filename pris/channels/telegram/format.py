@@ -1,13 +1,12 @@
 import asyncio
-import html
 import logging
 import re
 from collections.abc import Callable, Iterator
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.methods import SendDocument, SendMessage, SendRichMessage, TelegramMethod
-from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InputRichMessage, LinkPreviewOptions, Message
+from aiogram.methods import SendMessage, SendRichMessage, TelegramMethod
+from aiogram.types import InlineKeyboardMarkup, InputRichMessage, Message
 
 from pris.core import users
 
@@ -15,7 +14,6 @@ log = logging.getLogger("pris.telegram.format")
 
 # Bot API: a message text is "1-4096 characters after entities parsing".
 MAX_TG_LEN = 4096
-MAX_INLINE_DIFF_CHARS = 3500
 # Bot API: a rich message holds "up to 32768 UTF-8 characters" and 500 blocks, nested ones included.
 RICH_BYTES = 30000
 # One paragraph or code block of an answer holds at most this many characters, so that it fits in a
@@ -32,7 +30,6 @@ INLINE_CODE = re.compile(r"`([^`\n]+)`")
 # What prose can hold that changes how Telegram reads it: a Markdown link, an HTML tag (an autolink
 # is one), a bare URL, a dollar sign.
 _PROSE_TOKEN = re.compile(r"\[[^\]\n]*\]\([^)\n]*\)|<[^>\n]*>|https?://[^\s<>]+|\$")
-_TAG_RE = re.compile(r"<[^>]+>")
 
 
 async def send_api[T](bot: Bot, method: TelegramMethod[T]) -> T:
@@ -49,11 +46,6 @@ def tg_len(text: str) -> int:
     """Length in UTF-16 code units, the unit of Telegram's entity offsets: a character outside the BMP
     (most emoji) counts as two. Whichever unit the 4096 limit uses, a text that fits by this count fits."""
     return len(text) + sum(ord(ch) > 0xFFFF for ch in text)
-
-
-def rendered_tg_len(markup: str) -> int:
-    """Length Telegram counts against MAX_TG_LEN: visible characters after HTML tag and entity parsing."""
-    return tg_len(html.unescape(_TAG_RE.sub("", markup)))
 
 
 def pieces(text: str, render: Callable[[str], str]) -> Iterator[str]:
@@ -171,38 +163,10 @@ async def send_answer(bot: Bot, chat_id: int, topic_id: int | None, text: str) -
         ))
 
 
-async def send_brain_notice(bot: Bot, chat_id: int, topic_id: int | None, event: dict) -> None:
-    """Sends what a turn changed in the brain: file list + diff as a code block in a collapsed quote,
-    or as a .diff document when len(diff) > 3500 or the rendered HTML exceeds MAX_TG_LEN."""
-    files = ", ".join(event["files"])
-    diff = event["diff"]
-    inline = (
-        f"<b>brain</b> (uncommitted): {html.escape(files, quote=False)}\n"
-        f'<blockquote expandable><pre><code class="language-diff">{html.escape(diff, quote=False)}</code></pre></blockquote>'
-    )
-    if len(diff) > MAX_INLINE_DIFF_CHARS or rendered_tg_len(inline) > MAX_TG_LEN:
-        await send_api(bot, SendDocument(
-            chat_id=chat_id,
-            message_thread_id=topic_id,
-            document=BufferedInputFile(diff.encode("utf-8"), filename="brain.diff"),
-            caption=clip(f"brain (uncommitted): {files}", 1024),
-        ))
-        return
-    await send_api(bot, SendMessage(
-        chat_id=chat_id,
-        message_thread_id=topic_id,
-        text=inline,
-        parse_mode="HTML",
-        link_preview_options=LinkPreviewOptions(is_disabled=True),
-    ))
-
-
-async def send_admin_notices(bot: Bot, brain_events: list[dict], notices: list[str]) -> None:
-    """Sends what a turn without a chat of its own has to report (brain changes, then plain notices) to the
-    DM of every admin with a Telegram id. RuntimeError when there is no such admin."""
+async def send_admin_notices(bot: Bot, notices: list[str]) -> None:
+    """Sends what a turn without a chat of its own has to report to the DM of every admin with a Telegram id.
+    Brain changes are not among it: they wait in the admin inbox. RuntimeError when there is no such admin."""
     for chat_id in users.admin_telegram_ids():
-        for event in brain_events:
-            await send_brain_notice(bot, chat_id, None, event)
         for text in notices:
             for piece in pieces(text, str):
                 await send_api(bot, SendMessage(chat_id=chat_id, text=piece))

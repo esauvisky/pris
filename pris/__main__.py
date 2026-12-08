@@ -130,7 +130,7 @@ async def main() -> None:
     if cfg.voice is not None:
         from pris.channels import voice
 
-        # Voice turns send brain diff notices to the admin's Telegram DM when Telegram is enabled.
+        # Voice turns send notices to the admin's Telegram DM when Telegram is enabled.
         if bot is not None:
             voice.set_bot(bot)
         late_answers = voice._late_answers
@@ -148,7 +148,7 @@ async def main() -> None:
     if cfg.webhook is not None:
         from pris.channels import webhook
 
-        # Webhook turns send brain diff notices and optional replies to the admin's Telegram DM.
+        # Webhook turns send notices and optional replies to the admin's Telegram DM.
         if bot is not None:
             webhook.set_bot(bot)
         webhook_tasks = webhook._tasks
@@ -316,7 +316,7 @@ async def main() -> None:
             if out.error is not None:
                 log.error("Post-restart %s continuation failed in %s: %s", source, req.conversation_id, out.error)
             if bot is not None and cur_cfg.telegram is not None and (
-                out.error is not None or out.text.strip() or out.brain or out.notices
+                out.error is not None or out.text.strip() or out.notices
             ):
                 from pris.channels.telegram.format import send_admin_notices, send_answer
 
@@ -325,7 +325,7 @@ async def main() -> None:
                     for admin_id in users.admin_telegram_ids():
                         await send_answer(bot, admin_id, None, out.text)
                 reports = out.notices if out.error is None else [*out.notices, f"continuation ({source}) failed: {out.error}"]
-                await send_admin_notices(bot, out.brain, reports)
+                await send_admin_notices(bot, reports)
         except asyncio.CancelledError:
             raise
         except Exception:

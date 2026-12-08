@@ -59,7 +59,6 @@ class TurnOutput:
     files: list[Path]  # out/ files absent from out_before or with a changed mtime, oldest first
     error: str | None  # failure message; None = the turn did not fail
     interrupted: bool  # the last result seen was ended by a stop or by shutdown
-    brain: list[dict]  # {"type": "brain", "files", "diff"} events from this turn
     notices: list[str]  # text of every {"type": "notice", "text": ...} event from this turn
 
 
@@ -549,14 +548,10 @@ async def collect_turn_output(started: Started, on_event: Callable[[dict], None]
     text = ""
     error: str | None = None
     interrupted = False
-    brain_events: list[dict] = []
     notices: list[str] = []
     async for event in follow(started.conversation_id, started.after):
         if on_event is not None:
             on_event(event)
-        if event["type"] == "brain":
-            brain_events.append(event)
-            continue
         if event["type"] == "notice":
             notices.append(event["text"])
             continue
@@ -588,4 +583,4 @@ async def collect_turn_output(started: Started, on_event: Callable[[dict], None]
         (p for p in out_dir.iterdir() if p.is_file() and (p.name, p.stat().st_mtime_ns) not in before),
         key=lambda p: p.stat().st_mtime_ns,
     )
-    return TurnOutput(text, files, error, interrupted, brain_events, notices)
+    return TurnOutput(text, files, error, interrupted, notices)

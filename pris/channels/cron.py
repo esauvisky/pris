@@ -121,8 +121,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             title=job["name"],
         )
         out = await collect_turn_output(started)
-    if out.brain or out.notices:
-        await send_admin_notices(bot, out.brain, out.notices)
+    if out.notices:
+        await send_admin_notices(bot, out.notices)
     if out.error is not None:
         log.error("Cron job %s failed: %s", job["id"], out.error)
         db.mark_cron_ran(job, f"error: {out.error[:200]}")
@@ -392,13 +392,13 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
         reverted = tuple(reverted_items)
 
         # Telegram is optional by design: reflection reports go to the admins' DMs when Telegram is configured.
-        if bot is not None and cfg.telegram is not None and (out.error is not None or reverted or out.brain):
+        if bot is not None and cfg.telegram is not None and (out.error is not None or reverted):
             reports: list[str] = []
             if out.error is not None:
                 reports.append(f"reflection {label} failed: {out.error}")
             if reverted:
                 reports.append(f"reflection {label}: reverted disallowed brain changes: {', '.join(reverted)}")
-            await send_admin_notices(bot, out.brain, reports)
+            await send_admin_notices(bot, reports)
 
         return ReflectionResult(
             day=label,
