@@ -1,0 +1,1 @@
+About {{minutes}} more minutes.

@@ -15,7 +15,7 @@ src/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <admin|user> [telegram_id]
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # account CLI: add an account (`useradd`)
-    ├── core/               # config, users, db, agent, runtime, commands, speculation, speech, brain, status, restart, websessions, skills
+    ├── core/               # config, users, db, agent, runtime, commands, speculation, speech, decision, brain, status, restart, websessions, skills
     ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
     └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system, purchases)
 ```
@@ -87,6 +87,20 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - The voice server also speaks an Ollama-compatible API (`GET /api/tags`, streaming `POST /api/chat`, same bearer key) next to the OpenAI-style `/v1/chat/completions`. A voice client's stock Ollama integration streams the reply into TTS as it is generated, with no custom integration code. The reply is streamed as an opener, then one sentence at a time, each followed by a blank line (the client splits sentences there at once, even before a `[tag]`), and the opener is padded with whitespace past the client's 60-character streaming threshold.
 - A voice request merges into the previous one when that request's reply is still pending or was returned less than `voice.merge_seconds` ago (optional, default 4.0). The previous turn is stopped (`runtime.stop_turn`), the new turn runs `merge_utterances(previous, new)` in the same conversation, and the earlier HTTP request returns an empty-content reply (Home Assistant then speaks nothing; unverified). A request whose reply was the late-answer ack is not merged. Side effects the stopped turn already ran may be repeated.
 - `pris/core/speculation.py` gates voice turns: a `PreToolUse` hook in `agent.py` makes every tool outside `READ_ONLY_TOOLS` wait until `voice.confirm_seconds` (optional, default 2.0) have passed with no newer request in the conversation. Read-only tools and thinking run immediately.
+
+## Decision Model
+
+- Optional `config.json["decision"]`: `url` (a System One decision endpoint), `model`, `access_token`, `refresh` (`url`, `client_id`, `refresh_token`, `expires_at`; null for a token that does not expire), and one entry per use, each null to switch that use off: `telegram_new_probability`, `voice_new_probability`, `voice_opener` (`long_probability`, `quick_wait_seconds`, `delay_message` with `{{minutes}}`), `voice_follow_up_probability`, `efforts` (two or more of `EFFORTS`). Edited in the admin `#config` "Decision model" card, one switch and threshold per use. A use that is off keeps its rule without the model.
+- `pris/core/decision.py`: `choose(state, criteria)` posts `{model, state, questions: {choice: {type: "choice", criteria}}}` with the bearer token and returns the probability of every option; `ask(cfg, prompt, criteria, **values)` fills the state and the criteria from prompts and scrubs secrets; `starts_new_session` and `pick_effort` are shared by Telegram and voice. A failed call raises: there is no default answer.
+- With `refresh`, an access token with less than 5 minutes left is replaced before the call: `POST refresh.url` with JSON `{grant_type: "refresh_token", refresh_token, client_id}`. The returned `access_token`, `refresh_token` and `expires_in` are stored in `config.json` (`config.store_decision_tokens`). The refresh token rotates and the old one is refused, so one credential has one holder.
+- Telegram sessions (`telegram_new_probability`): a message that arrives while the chat has a session is judged against that session's last 8 texts (`prompts/session-route*.md`). At NEW above the threshold it starts a session of its own, which becomes the chat's session; the earlier one keeps running. Its answer replies to the message and starts with `New session`, and so does the folded trail's summary. The idle and daily resets apply only to a message with nothing to judge (a bare photo or file). Not judged: a reply, a bare photo or file, the plain answer to a pending question. When the decision call fails, the message gets `error: ...` and reaches no session.
+- `telegram_messages` records the session of every message a person sent into one and of every message sent for a turn (answers, questions, files, errors, notices). A reply to a recorded message goes to that message's session, past the resets, with or without `decision`. `db.chat_key_for_conversation` reads this table.
+- A turn that ran while another session's turn ran in the same chat sends its answer as a reply to the message it answers. A draft's Stop button stops the draft's own turn; `/stop`, `/new`, `/retry` and `/status` act on the chat's session.
+- Effort (`efforts`): a Telegram message that starts a turn, and every voice request, gets the likeliest of the listed efforts (`prompts/effort-*.md`). A chat's `/effort` override wins; a message steered into a running turn keeps that turn's.
+- Voice conversations (`voice_new_probability`): a request judged NEW starts a conversation of its own, instead of the 20-minute cutoff. Merges and requests that arrive while a late answer runs are not judged.
+- Voice opener (`voice_opener`): the opener is spoken only at LONG above `long_probability` (`prompts/voice-length-*.md`). An answer expected to be quick is awaited without one for `quick_wait_seconds`, then streamed as usual. When none of it came by then (and `voice.announce` is set), the model estimates the minutes still needed from the request, the elapsed time and the steps so far (`prompts/voice-delay-*.md`, 2, 5, 10 or 20), `delay_message` is spoken with that number, and the answer goes to the announce webhook.
+- Voice follow-up (`voice_follow_up_probability`): a late answer goes to `voice.follow_up` when the model finds it expects a reply (`prompts/voice-follow-up-*.md`), instead of when it ends with a question mark.
+- The verdicts of a voice request are asked at once, before its turn starts (about 0.3 s). The web chat names its conversation in every request and runs no decision; cron and webhook start a conversation per run.
 
 ## Webhook Channel
 
@@ -176,6 +190,7 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 - `$PRIS_ROOT/config.json["voice"]["announce"]` (generic HTTP webhook for late voice replies)
 - `$PRIS_ROOT/config.json["voice"]["follow_up"]` (optional second generic webhook with the same `{url, headers, body}` shape and `{{message}}` substitution, called instead of `announce` when the late reply ends with a question mark so the satellite can reopen the mic)
 - `$PRIS_ROOT/config.json["voice"]["working"]` (optional third generic webhook with the same shape: `{{message}}` is `on` when a late reply starts being worked on and `off` when its turn ends, before the reply is announced; it has no field in the admin form and a save keeps it)
+- `$PRIS_ROOT/config.json["decision"]` (decision endpoint and its token refresh, see Decision Model and Telegram Sessions)
 - `$PRIS_ROOT/config.json["webhook"]` (inbound hooks, see Webhook Channel) and `$PRIS_ROOT/config.json["browser"]` (`novnc_url`, `vnc_password`)
 
 ## Testing

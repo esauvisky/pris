@@ -16,8 +16,8 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from pris.channels.telegram.format import send_admin_notices
-from pris.core import db, speculation, status, users
-from pris.core.config import Config, VoiceAnnounceConfig, VoiceConfig, load_config
+from pris.core import db, decision, speculation, status, users
+from pris.core.config import Config, VoiceAnnounceConfig, VoiceConfig, load_config, load_prompt, scrub_secrets
 from pris.core.runtime import (
     Started,
     TurnOutput,
@@ -35,6 +35,10 @@ _STREAM_START_PADDING = 64
 # A finished sentence of the streamed answer: ends at ., !, ? or an ellipsis, then whitespace and more text.
 _SENTENCE_SPLIT = re.compile(r"(.*?[.!?\u2026]+[\"')\]]*)\s+(?=\S)", re.S)
 _MD_STRIP = re.compile(r"[*#`_~>|]")
+# Without a decision model, a voice request continues the last conversation when it was active this recently.
+IDLE_SECONDS = 1200
+# The answers the decision model picks from when it estimates how many more minutes a late answer needs.
+DELAY_MINUTES = (2, 5, 10, 20)
 
 
 @contextlib.asynccontextmanager
@@ -61,8 +65,11 @@ _bot: Bot | None = None
 
 @dataclass
 class _Slot:
+    conversation_id: str
     text: str  # user text of the latest request in this conversation (merged text if merged)
-    opener: str  # opener spoken at the start of this request, before the turn runs
+    # Spoken at the start of this request, before the turn runs. None: the decision model expects a quick
+    # answer, which is awaited without one.
+    opener: str | None
     answered_at: float | None  # time.time() when its HTTP reply was produced; None while the request is open
     superseded: bool  # a newer request merged it; its HTTP reply must be empty
     acked: bool = False  # its HTTP reply was only the opener: the turn is still researching
@@ -138,7 +145,41 @@ async def _post_voice_hook(hook: VoiceAnnounceConfig, message: str) -> None:
     r.raise_for_status()
 
 
-async def _announce_when_done(collecting: asyncio.Task[TurnOutput], voice_cfg: VoiceConfig) -> None:
+async def _expects_reply(cfg: Config, spoken: str) -> bool:
+    """Whether a late answer waits for the listener to say something, so the satellite reopens the mic."""
+    # The decision model is optional by design: without it, a reply that ends with a question mark expects one.
+    if cfg.decision is None or cfg.decision.voice_follow_up_probability is None:
+        return spoken.endswith("?")
+    probabilities = await decision.ask(
+        cfg, "voice-follow-up-route", {"YES": "voice-follow-up-yes", "NO": "voice-follow-up-no"}, reply=spoken
+    )
+    return probabilities["YES"] >= cfg.decision.voice_follow_up_probability
+
+
+async def _delay_message(cfg: Config, slot: _Slot, started_at: float) -> str:
+    """What is said when an answer expected to be quick is not ready: the delay message with the decision
+    model's estimate of the minutes still needed, judged from the request and the steps the turn took."""
+    events = db.conversation_events(slot.conversation_id)
+    last_user = max(i for i, ev in enumerate(events) if ev["type"] == "user")
+    steps = [ev["name"] for ev in events[last_user:] if ev["type"] == "tool_use"]
+    state = scrub_secrets(
+        load_prompt(
+            "voice-delay-route",
+            request=slot.text,
+            elapsed=str(round(time.monotonic() - started_at)),
+            steps=", ".join(steps) if steps else "none",
+        ),
+        cfg.secret_values(),
+    )
+    probabilities = await decision.choose(
+        state, {str(m): load_prompt("voice-delay-option", minutes=str(m)) for m in DELAY_MINUTES}
+    )
+    minutes = max(probabilities, key=probabilities.__getitem__)
+    log.info("Voice answer of %s is late: about %s more minutes %s", slot.conversation_id, minutes, probabilities)
+    return cfg.decision.voice_opener.delay_message.replace("{{minutes}}", minutes)
+
+
+async def _announce_when_done(cfg: Config, collecting: asyncio.Task[TurnOutput], voice_cfg: VoiceConfig) -> None:
     # working is optional by design: when set, it hears "on" while the late answer is being worked on and "off"
     # once the turn is over, before the answer is announced and also when there is nothing to announce.
     if voice_cfg.working is not None:
@@ -153,9 +194,9 @@ async def _announce_when_done(collecting: asyncio.Task[TurnOutput], voice_cfg: V
         log.warning("Voice turn interrupted: nothing to announce")
         return
     spoken = _spoken(out)
-    # follow_up is optional by design: a reply that ends with a question is sent to it instead of announce so
+    # follow_up is optional by design: a reply that expects an answer is sent to it instead of announce so
     # the satellite can reopen the mic.
-    hook = voice_cfg.follow_up if voice_cfg.follow_up is not None and spoken.endswith("?") else voice_cfg.announce
+    hook = voice_cfg.follow_up if voice_cfg.follow_up is not None and await _expects_reply(cfg, spoken) else voice_cfg.announce
     await _post_voice_hook(hook, spoken)
 
 
@@ -213,6 +254,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
         )
         prompt = user_text
         busy = False
+        dec = cfg.decision
         if mergeable:
             prompt = merge_utterances(slot.text, user_text)
             conv_id = _last_conv_id
@@ -220,7 +262,21 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             # A request that arrives while a late answer is still being worked on gets its own conversation and
             # leaves the session pointer alone, so follow-ups after the announcement still have the research.
             busy = conv_id is not None and is_running(conv_id)
-            if conv_id is None or busy or time.time() - db.get_conversation(conv_id)["last_activity_at"] > 1200:
+        # The decision model's verdicts for this request, asked at once. Each use is optional by design.
+        judge_session = not mergeable and conv_id is not None and not busy and dec is not None and dec.voice_new_probability is not None
+        new_session, effort, long_probability = await asyncio.gather(
+            decision.starts_new_session(cfg, conv_id, prompt, dec.voice_new_probability) if judge_session else _none(),
+            decision.pick_effort(cfg, conv_id, prompt) if dec is not None and dec.efforts is not None else _none(),
+            decision.ask(cfg, "voice-length-route", {"QUICK": "voice-length-quick", "LONG": "voice-length-long"}, request=prompt)
+            if dec is not None and dec.voice_opener is not None else _none(),
+        )
+        if not mergeable:
+            if conv_id is None or busy:
+                conv_id = str(uuid.uuid4())
+            elif judge_session:
+                if new_session:
+                    conv_id = str(uuid.uuid4())
+            elif time.time() - db.get_conversation(conv_id)["last_activity_at"] > IDLE_SECONDS:
                 conv_id = str(uuid.uuid4())
         # Before the stop, so the side-effect gate of the turn being stopped already sees the newer request.
         speculation.note_request(conv_id)
@@ -231,7 +287,16 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             await stop_turn(conv_id)
             if is_running(conv_id):
                 raise RuntimeError(f"voice turn {conv_id} is still running after stop: cannot restart it merged")
-        slot = _Slot(text=prompt, opener=random.choice(voice_cfg.openers), answered_at=None, superseded=False)
+        quick = long_probability is not None and long_probability["LONG"] < dec.voice_opener.long_probability
+        if long_probability is not None:
+            log.info("Voice request length: LONG %.2f, opener at %.2f", long_probability["LONG"], dec.voice_opener.long_probability)
+        slot = _Slot(
+            conversation_id=conv_id,
+            text=prompt,
+            opener=None if quick else random.choice(voice_cfg.openers),
+            answered_at=None,
+            superseded=False,
+        )
         _slots[conv_id] = slot
         _last_conv_id = conv_id
 
@@ -244,9 +309,9 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             prompt=prompt,
             images=[],
             user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
-            # No override: input is speech, so there is no /model or /effort for the voice chat.
+            # No /model or /effort for the voice chat: input is speech. The decision model may pick the effort.
             model=None,
-            effort=None,
+            effort=effort,
             title=" ".join(prompt.split())[:120],
         )
         # Subscribed before anything awaits, so no text delta of the new turn is missed.
@@ -259,26 +324,41 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
     return slot, deltas, collecting
 
 
-async def _reply_text(voice_cfg: VoiceConfig, slot: _Slot, deltas: asyncio.Queue, collecting: asyncio.Task):
+async def _none() -> None:
+    return None
+
+
+async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collecting: asyncio.Task):
     """The spoken reply as text pieces, ready to stream to the voice client. The opener comes first, then the
     answer one sentence at a time, each followed by a blank line: the voice client's sentence splitter ends a
     sentence at a blank line at once, whereas at punctuation it waits for the next sentence to start with a plain
-    letter, which never happens before a [tag]. A turn that outlasts wait_seconds is handed to the late announce."""
-    # The opener is spoken at once, before the turn produces any text. The voice client only starts streaming
-    # TTS after it has received more than 60 characters of reply text, whitespace included, so the padding
-    # makes any short opener start the speech immediately instead of waiting for the answer.
-    yield slot.opener + "\n\n" + " " * _STREAM_START_PADDING
+    letter, which never happens before a [tag]. A turn that outlasts wait_seconds is handed to the late announce.
+    Without an opener (an answer expected to be quick) the answer is awaited for quick_wait_seconds; when none of
+    it came by then, the delay message is said and the turn is handed to the late announce."""
+    voice_cfg = cfg.voice
+    started_at = time.monotonic()
+    # The voice client only starts streaming TTS after it has received more than 60 characters of reply text,
+    # whitespace included, so the first piece is padded: a short one starts the speech at once.
+    padding = " " * _STREAM_START_PADDING
+    if slot.opener is not None:
+        # The opener is spoken at once, before the turn produces any text.
+        yield slot.opener + "\n\n" + padding
+        padding = ""
+        deadline: float | None = started_at + voice_cfg.wait_seconds
+    else:
+        deadline = started_at + cfg.decision.voice_opener.quick_wait_seconds
     buffer = ""
     handed_off = False
-    deadline = time.monotonic() + voice_cfg.wait_seconds
     while True:
         try:
-            if voice_cfg.announce is None:
+            if voice_cfg.announce is None or deadline is None:
                 item = await deltas.get()
             else:
                 item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
         except TimeoutError:
             handed_off = True
+            if slot.opener is None and not slot.superseded:
+                yield await _delay_message(cfg, slot, started_at) + "\n\n" + padding
             break
         if item is None:
             break
@@ -288,16 +368,23 @@ async def _reply_text(voice_cfg: VoiceConfig, slot: _Slot, deltas: asyncio.Queue
         if item["new_block"]:
             # A text block of the turn is over (a heads-up, then the answer): speak what is left of it.
             if buffer.strip():
-                yield buffer.strip() + "\n\n"
+                yield buffer.strip() + "\n\n" + padding
+                padding = ""
+                # The answer is being spoken: an awaited quick answer is no longer handed off.
+                if slot.opener is None:
+                    deadline = None
             buffer = ""
             continue
         buffer += _MD_STRIP.sub("", item["text"])
         while match := _SENTENCE_SPLIT.match(buffer):
             buffer = buffer[match.end():]
-            yield match.group(1).strip() + "\n\n"
+            yield match.group(1).strip() + "\n\n" + padding
+            padding = ""
+            if slot.opener is None:
+                deadline = None
     if handed_off:
         if not slot.superseded:
-            late = asyncio.create_task(_announce_when_done(collecting, voice_cfg))
+            late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
             _late_answers.add(late)
             late.add_done_callback(_late_answers.discard)
             late.add_done_callback(_log_late_failure)
@@ -341,28 +428,32 @@ async def voice_completions(request: Request, authorization: str | None = Header
     if stream_mode:
         async def sse():
             yield frame({"role": "assistant", "content": ""})
-            async for text in _reply_text(voice_cfg, slot, deltas, collecting):
+            async for text in _reply_text(cfg, slot, deltas, collecting):
                 yield frame({"content": text})
             yield frame({}, "stop")
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
+    started_at = time.monotonic()
+    # An answer expected to be quick is said without an opener.
+    lead = "" if slot.opener is None else f"{slot.opener} "
     # announce is optional by design: when omitted, wait for completion instead of speaking the opener early.
     if voice_cfg.announce is None:
-        reply = f"{slot.opener} {_spoken(await collecting)}"
+        reply = lead + _spoken(await collecting)
     else:
-        done, _ = await asyncio.wait({collecting}, timeout=voice_cfg.wait_seconds)
+        wait = voice_cfg.wait_seconds if slot.opener is not None else cfg.decision.voice_opener.quick_wait_seconds
+        done, _ = await asyncio.wait({collecting}, timeout=wait)
         if done:
-            reply = f"{slot.opener} {_spoken(collecting.result())}"
+            reply = lead + _spoken(collecting.result())
         elif slot.superseded:
             reply = ""
         else:
-            late = asyncio.create_task(_announce_when_done(collecting, voice_cfg))
+            late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
             _late_answers.add(late)
             late.add_done_callback(_late_answers.discard)
             late.add_done_callback(_log_late_failure)
-            reply = slot.opener
+            reply = slot.opener if slot.opener is not None else await _delay_message(cfg, slot, started_at)
             slot.acked = True
     # A newer request took over this one: its stopped turn has nothing to say. The empty content makes the voice
     # client speak nothing (unverified against the satellite client). The newer request answers.
@@ -410,7 +501,7 @@ async def voice_ollama_chat(request: Request, authorization: str | None = Header
         return json.dumps(data) + "\n"
 
     async def ndjson():
-        async for text in _reply_text(cfg.voice, slot, deltas, collecting):
+        async for text in _reply_text(cfg, slot, deltas, collecting):
             yield line(text, False)
         yield line("", True)
 

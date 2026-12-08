@@ -7,12 +7,21 @@ import re
 import time
 import uuid
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError
-from aiogram.methods import EditMessageText, SendAudio, SendDocument, SendMessage, SendPhoto, SendVoice
+from aiogram.methods import (
+    EditMessageText,
+    SendAudio,
+    SendDocument,
+    SendMessage,
+    SendPhoto,
+    SendVoice,
+    TelegramMethod,
+)
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
@@ -34,7 +43,7 @@ from pris.channels.telegram.format import (
     tg_len,
 )
 from pris.channels.telegram.progress import Progress
-from pris.core import db, users, websessions
+from pris.core import db, decision, users, websessions
 from pris.core.commands import (
     COMMAND_RE,
     KNOWN_COMMANDS,
@@ -70,11 +79,27 @@ _collecting: Counter[str] = Counter()
 _question_msgs: dict[str, tuple[int, int, str]] = {}
 _question_send_tasks: dict[str, asyncio.Task] = {}
 
+@dataclass
+class _Delivery:
+    """A turn whose output a handler is collecting for a chat."""
+
+    conversation_id: str
+    # Another conversation's turn ran in the same chat while this one did. Its answer is then sent as a
+    # reply, so that it shows which message it answers.
+    concurrent: bool = False
+
+
+# chat key -> the turns being delivered to that chat.
+_deliveries: dict[str, list[_Delivery]] = {}
+# (chat id, draft id) of a live draft -> its conversation, for the draft's Stop button.
+_draft_conversations: dict[tuple[int, int], str] = {}
+
 
 async def _send_question_msg(
     bot: Bot,
     chat_id: int,
     topic_id: int | None,
+    conversation_id: str,
     qid: str,
     question: str,
     options: list[str] | None,
@@ -103,6 +128,7 @@ async def _send_question_msg(
             ),
         )
         _question_msgs[qid] = (chat_id, sent.message_id, question)
+        db.add_telegram_message(_key(chat_id, topic_id), sent.message_id, conversation_id)
     except TelegramAPIError:
         # Cancel the pending question so mcp__pris__ask_user unblocks instead of hanging until timeout.
         log.exception("Failed to send question %s; cancelling pending question", qid)
@@ -154,9 +180,12 @@ def _topic_id(msg: Message) -> int | None:
     return msg.message_thread_id if msg.is_topic_message else None
 
 
+def _key(chat_id: int, topic_id: int | None) -> str:
+    return f"{chat_id}:{topic_id}" if topic_id else str(chat_id)
+
+
 def _chat_key(msg: Message) -> str:
-    tid = _topic_id(msg)
-    return f"{msg.chat.id}:{tid}" if tid else str(msg.chat.id)
+    return _key(msg.chat.id, _topic_id(msg))
 
 
 def _allowed_user(tg_user: TgUser | None) -> User | None:
@@ -173,9 +202,20 @@ async def deliver_turn_to_chat(
     chat_id: int,
     topic_id: int | None,
     started: Started,
+    *,
+    reply_to: int | None,
+    new_session: bool,
 ) -> None:
+    """Shows the turn that took a message while it runs and sends what it ends as. `reply_to` is the message
+    of the person that the turn answers, None when there is none (a continuation after a restart).
+    `new_session`: the message was split off into a session of its own."""
     conversation_id = started.conversation_id
+    chat_key = _key(chat_id, topic_id)
     typing_stop = asyncio.Event()
+
+    async def _send(method: TelegramMethod[Message]) -> None:
+        sent = await send_api(bot, method)
+        db.add_telegram_message(chat_key, sent.message_id, conversation_id)
 
     async def _typing_loop() -> None:
         while not typing_stop.is_set():
@@ -193,8 +233,16 @@ async def deliver_turn_to_chat(
             except asyncio.TimeoutError:
                 pass
 
+    deliveries = _deliveries.setdefault(chat_key, [])
+    delivery = _Delivery(conversation_id)
+    for other in deliveries:
+        if other.conversation_id != conversation_id:
+            other.concurrent = delivery.concurrent = True
+    deliveries.append(delivery)
+
     typing_task = asyncio.create_task(_typing_loop())
     progress = Progress(bot, chat_id, topic_id, cfg)
+    _draft_conversations[(chat_id, progress.draft_id)] = conversation_id
     question_tasks: list[asyncio.Task] = []
     turn_qids: set[str] = set()
 
@@ -204,7 +252,7 @@ async def deliver_turn_to_chat(
             qid = ev["id"]
             turn_qids.add(qid)
             task = asyncio.create_task(
-                _send_question_msg(bot, chat_id, topic_id, qid, ev["question"], ev["options"])
+                _send_question_msg(bot, chat_id, topic_id, conversation_id, qid, ev["question"], ev["options"])
             )
             _question_send_tasks[qid] = task
             question_tasks.append(task)
@@ -218,8 +266,17 @@ async def deliver_turn_to_chat(
         out = await collect_turn_output(started, on_event=_on_event)
         if question_tasks:
             await asyncio.gather(*question_tasks)
-        await progress.finish(out.text, interrupted=out.interrupted)
+        sent_ids = await progress.finish(
+            out.text,
+            interrupted=out.interrupted,
+            reply_to=reply_to if new_session or delivery.concurrent else None,
+            new_session=new_session,
+        )
+        for message_id in sent_ids:
+            db.add_telegram_message(chat_key, message_id, conversation_id)
     finally:
+        deliveries.remove(delivery)
+        del _draft_conversations[(chat_id, progress.draft_id)]
         for task in question_tasks:
             if not task.done():
                 task.cancel()
@@ -233,35 +290,32 @@ async def deliver_turn_to_chat(
     if out.error is not None:
         log.error("Turn of conversation %s failed: %s", conversation_id, out.error)
         for chunk in pieces(f"error: {out.error}", str):
-            await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
+            await _send(SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
 
     for fp in out.files:
         fobj = FSInputFile(str(fp))
         suf = fp.suffix.lower()
         try:
             if suf in (".jpg", ".jpeg", ".png", ".webp"):
-                await send_api(bot, SendPhoto(chat_id=chat_id, message_thread_id=topic_id, photo=fobj))
+                await _send(SendPhoto(chat_id=chat_id, message_thread_id=topic_id, photo=fobj))
             elif suf in (".mp3", ".m4a"):
-                await send_api(bot, SendAudio(chat_id=chat_id, message_thread_id=topic_id, audio=fobj))
+                await _send(SendAudio(chat_id=chat_id, message_thread_id=topic_id, audio=fobj))
             elif suf in (".ogg", ".opus"):
-                await send_api(bot, SendVoice(chat_id=chat_id, message_thread_id=topic_id, voice=fobj))
+                await _send(SendVoice(chat_id=chat_id, message_thread_id=topic_id, voice=fobj))
             else:
-                await send_api(bot, SendDocument(chat_id=chat_id, message_thread_id=topic_id, document=fobj))
+                await _send(SendDocument(chat_id=chat_id, message_thread_id=topic_id, document=fobj))
         except TelegramAPIError as e:
             # One rejected file must not cost the user the remaining ones.
             log.exception("Failed to send %s", fp)
-            await send_api(
-                bot,
-                SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=f"failed to send {fp.name}: {e}"),
-            )
+            await _send(SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=f"failed to send {fp.name}: {e}"))
 
     # A /stop or a steering message ends a turn without an answer; that is not worth a notice.
     if not out.text.strip() and out.error is None and not out.files and not out.interrupted:
-        await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text="(turn ended with no reply)"))
+        await _send(SendMessage(chat_id=chat_id, message_thread_id=topic_id, text="(turn ended with no reply)"))
 
     for text in out.notices:
         for chunk in pieces(text, str):
-            await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
+            await _send(SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
 
 
 async def run_continuation(
@@ -296,7 +350,7 @@ async def run_continuation(
         return
     _collecting[conversation_id] += 1
     try:
-        await deliver_turn_to_chat(bot, cfg, chat_id, topic_id, started)
+        await deliver_turn_to_chat(bot, cfg, chat_id, topic_id, started, reply_to=None, new_session=False)
     finally:
         _collecting[conversation_id] -= 1
 
@@ -346,9 +400,13 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             cur_cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id, actor=actor
         )
 
-    async def _deliver_turn(cur_cfg: Config, msg: Message, tid: int | None, started: Started) -> None:
+    async def _deliver_turn(
+        cur_cfg: Config, msg: Message, tid: int | None, started: Started, *, new_session: bool
+    ) -> None:
         try:
-            await deliver_turn_to_chat(bot, cur_cfg, msg.chat.id, tid, started)
+            await deliver_turn_to_chat(
+                bot, cur_cfg, msg.chat.id, tid, started, reply_to=msg.message_id, new_session=new_session
+            )
         finally:
             _collecting[started.conversation_id] -= 1
 
@@ -399,7 +457,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     )
                     _collecting[res.retry.conversation_id] += 1
             if started is not None:
-                await _deliver_turn(cur_cfg, msg, tid, started)
+                await _deliver_turn(cur_cfg, msg, tid, started, new_session=False)
                 return
         else:
             res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
@@ -479,9 +537,19 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         user = users.user_by_telegram_id(stopped.chat.id)
         if user is None:
             return
-        tid = stopped.message_thread_id
-        ck = f"{stopped.chat.id}:{tid}" if tid else str(stopped.chat.id)
-        await _exec_command(load_config(), ck, "stop", "", users.actor_for_user(user))
+        # A chat runs several sessions at once, each with a draft of its own: the button stops its own turn.
+        conv_id = _draft_conversations.get((stopped.chat.id, stopped.draft_id))
+        # A draft stays on screen for a moment after its turn ended; there is nothing to stop then.
+        if conv_id is None:
+            return
+        await execute_command(
+            load_config(),
+            "stop",
+            "",
+            chat_key=_key(stopped.chat.id, stopped.message_thread_id),
+            active_conversation_id=conv_id,
+            actor=users.actor_for_user(user),
+        )
 
     @dp.callback_query(F.data.startswith("cmd:"))
     async def handle_callback(callback: CallbackQuery) -> None:
@@ -554,13 +622,26 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             model = None if st is None else st["model"]
             effort = None if st is None else st["effort"]
 
-            if conv_id is not None and not is_running(conv_id):
+            # A reply to a message of a session goes to that session, whichever one the chat is in now.
+            # reply_to_message is set only on a reply; a message no session was recorded for (a cron
+            # delivery, a topic's service message) leaves the reply to the chat's session.
+            replied_conv = None
+            if msg.reply_to_message is not None:
+                replied_conv = db.telegram_message_conversation(ck, msg.reply_to_message.message_id)
+            # With the decision model judging sessions, the idle and daily resets only decide for a message
+            # there is nothing to judge in (a bare photo or file); that waits until the message is read.
+            judges = cur_cfg.decision is not None and cur_cfg.decision.telegram_new_probability is not None
+            stale = False
+            if replied_conv is not None:
+                conv_id = replied_conv
+            elif conv_id is not None and not is_running(conv_id):
                 now = time.time()
                 last = db.get_conversation(conv_id)["last_activity_at"]
                 last_dt = datetime.fromtimestamp(last, tz=cur_cfg.timezone)
                 now_dt = datetime.fromtimestamp(now, tz=cur_cfg.timezone)
                 reset_today = now_dt.replace(hour=cur_cfg.session_reset.at_hour, minute=0, second=0, microsecond=0)
-                if (now - last) > cur_cfg.session_reset.idle_minutes * 60 or last_dt < reset_today <= now_dt:
+                stale = (now - last) > cur_cfg.session_reset.idle_minutes * 60 or last_dt < reset_today <= now_dt
+                if stale and not judges:
                     conv_id = None
 
             conversation_id = str(uuid.uuid4()) if conv_id is None else conv_id
@@ -573,6 +654,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 text = msg.caption.strip()
             else:
                 text = ""
+            # What the person wrote or spoke, without the stand-in text of a bare photo or file.
+            said = text
             images: list[dict] = []
             image_names: list[str] = []
             attached_files: list[tuple[str, Path]] = []
@@ -594,6 +677,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 local_audio = uploads_dir / f"{uuid.uuid4().hex}{audio_suffix if audio_suffix else '.mp3'}"
                 await bot.download(media, destination=local_audio)
                 transcript = await transcribe_groq(cur_cfg, local_audio)
+                said = f"{said}\n{transcript}".strip()
                 text = load_prompt("audio-transcript", text=text, transcript=transcript) if text else transcript
                 if msg.audio is not None:
                     attached_files.append((audio_name, local_audio))
@@ -652,6 +736,34 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         await _edit_question_msg(bot, pending_q["id"], "answered", text)
                         return
 
+            # With the decision model judging sessions, a message on a topic of its own gets a session of its
+            # own, next to the one the chat is in, which keeps running. A reply chose its session already.
+            new_session = False
+            restart_quietly = False
+            if judges and replied_conv is None and conv_id is not None:
+                if said:
+                    new_session = await decision.starts_new_session(
+                        cur_cfg, conv_id, said, cur_cfg.decision.telegram_new_probability
+                    )
+                else:
+                    restart_quietly = stale
+            if new_session or restart_quietly:
+                conversation_id = str(uuid.uuid4())
+                new_uploads = ensure_conv_dirs(conversation_id) / "uploads"
+                attached_files = [(name, path.rename(new_uploads / path.name)) for name, path in attached_files]
+
+            # A message that starts a turn may get its effort from the decision model; one steered into a
+            # running turn keeps that turn's, and a chat's /effort override always wins.
+            if (
+                cur_cfg.decision is not None
+                and cur_cfg.decision.efforts is not None
+                and effort is None
+                and not is_running(conversation_id)
+            ):
+                effort = await decision.pick_effort(
+                    cur_cfg, None if conversation_id != conv_id else conv_id, said if said else text
+                )
+
             prompt = text
             if attached_files:
                 prompt = load_prompt(
@@ -688,6 +800,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 effort=effort,
             )
             db.set_chat_state(ck, active_conversation_id=conversation_id)
+            db.add_telegram_message(ck, msg.message_id, conversation_id)
 
             # The handler that follows this turn shows the steered message in its progress message and
             # delivers the answer. A turn that the web chat started has no such handler: this one follows it.
@@ -695,7 +808,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 return
             _collecting[conversation_id] += 1
 
-        await _deliver_turn(cur_cfg, msg, tid, started)
+        await _deliver_turn(cur_cfg, msg, tid, started, new_session=new_session)
 
     return bot, dp
 

@@ -80,7 +80,7 @@ def test_the_inbox_link_ends_the_trail_and_the_summary_only_counts(monkeypatch):
         p, _ = _progress()
         p._inbox_url = "https://pris.example.com/admin#inbox"
         _use(p, "r1", "Read", {"file_path": "/x/notes.md"})
-        trail = p._trail(30000, 0.0, interrupted=False)
+        trail = p._trail(30000, 0.0, interrupted=False, new_session=False)
         p.stop()
         return trail
 

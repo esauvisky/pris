@@ -153,6 +153,13 @@ CREATE TABLE IF NOT EXISTS purchase_approvals (
     decided_at      REAL
 );
 CREATE INDEX IF NOT EXISTS purchase_approvals_status ON purchase_approvals (status, created_at);
+CREATE TABLE IF NOT EXISTS telegram_messages (
+    chat_key        TEXT NOT NULL,             -- "<chat_id>" or "<chat_id>:<topic_id>"
+    message_id      INTEGER NOT NULL,
+    conversation_id TEXT NOT NULL REFERENCES conversations (id),
+    PRIMARY KEY (chat_key, message_id)
+);
+CREATE INDEX IF NOT EXISTS telegram_messages_conversation ON telegram_messages (conversation_id, message_id);
 """
 
 class _ThreadLocalConn:
@@ -1087,13 +1094,40 @@ def list_active_turn_ids() -> list[str]:
     return alive
 
 
-def chat_key_for_conversation(conversation_id: str) -> str | None:
-    """Returns chat_key from chat_state WHERE active_conversation_id = ? ORDER BY updated_at DESC LIMIT 1, or None."""
+def add_telegram_message(chat_key: str, message_id: int, conversation_id: str) -> None:
+    """Records which conversation a Telegram message belongs to: one a person sent into it, or one sent for it."""
+    _conn.execute(
+        "INSERT INTO telegram_messages (chat_key, message_id, conversation_id) VALUES (?, ?, ?)",
+        (chat_key, message_id, conversation_id),
+    )
+
+
+def telegram_message_conversation(chat_key: str, message_id: int) -> str | None:
+    """The conversation a Telegram message belongs to, or None for a message no conversation was recorded for."""
     row = _conn.execute(
-        "SELECT chat_key FROM chat_state WHERE active_conversation_id = ? ORDER BY updated_at DESC LIMIT 1",
+        "SELECT conversation_id FROM telegram_messages WHERE chat_key = ? AND message_id = ?",
+        (chat_key, message_id),
+    ).fetchone()
+    return None if row is None else row["conversation_id"]
+
+
+def chat_key_for_conversation(conversation_id: str) -> str | None:
+    """The Telegram chat the conversation's newest recorded message is in, or None when it has none. A chat
+    runs several conversations at once, so chat_state's active one does not answer this."""
+    row = _conn.execute(
+        "SELECT chat_key FROM telegram_messages WHERE conversation_id = ? ORDER BY message_id DESC LIMIT 1",
         (conversation_id,),
     ).fetchone()
     return None if row is None else row["chat_key"]
+
+
+def recent_messages(conversation_id: str, limit: int) -> list[tuple[str, str]]:
+    """The newest `limit` texts of a conversation as (role, text), oldest first; role is user or assistant."""
+    rows = _conn.execute(
+        "SELECT role, text FROM events_fts WHERE conversation_id = ? ORDER BY rowid DESC LIMIT ?",
+        (conversation_id, limit),
+    ).fetchall()
+    return [(r["role"], r["text"]) for r in reversed(rows)]
 
 
 def conversations_in_window(

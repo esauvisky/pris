@@ -6,6 +6,7 @@ import re
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -150,6 +151,43 @@ class SpeechConfig:
     elevenlabs_model_id: str | None
 
 
+@dataclass(frozen=True)
+class DecisionRefreshConfig:
+    url: str  # OAuth token endpoint: takes the refresh token, returns a new token pair
+    client_id: str
+    refresh_token: str
+    expires_at: datetime  # when access_token expires; timezone-aware
+
+
+@dataclass(frozen=True)
+class VoiceOpenerDecisionConfig:
+    # The opener is spoken when the model gives LONG at least this probability; otherwise the answer is awaited.
+    long_probability: float
+    # How long an answer expected to be quick is awaited before the delay message hands it to the announce webhook.
+    quick_wait_seconds: float
+    # Spoken when an answer expected to be quick runs past quick_wait_seconds; {{minutes}} is the model's estimate.
+    delay_message: str
+
+
+@dataclass(frozen=True)
+class DecisionConfig:
+    url: str  # System One decision endpoint
+    model: str
+    access_token: str
+    refresh: DecisionRefreshConfig | None
+    # Each use below is optional by design: None turns that use off and keeps its rule without a model.
+    # A Telegram message starts a session of its own at this NEW probability; the idle and daily resets then
+    # apply only to a message there is nothing to judge in.
+    telegram_new_probability: float | None
+    # A voice request starts a conversation of its own at this NEW probability, instead of the idle cutoff.
+    voice_new_probability: float | None
+    voice_opener: VoiceOpenerDecisionConfig | None
+    # A late voice answer goes to voice.follow_up at this probability that it expects a reply, instead of "ends with ?".
+    voice_follow_up_probability: float | None
+    # The efforts a Telegram or voice turn may get, picked per message; a chat's /effort override still wins.
+    efforts: tuple[str, ...] | None
+
+
 _KNOWN_SECTIONS = frozenset(
     {
         "timezone",
@@ -164,6 +202,7 @@ _KNOWN_SECTIONS = frozenset(
         "cron",
         "reflection",
         "speech",
+        "decision",
         "mcp_servers",
     }
 )
@@ -234,6 +273,7 @@ class Config:
     cron_enabled: bool
     reflection: ReflectionConfig | None
     speech: SpeechConfig | None
+    decision: DecisionConfig | None
     mcp_servers: dict[str, dict]
 
     def child_env(self) -> dict[str, str]:
@@ -278,6 +318,10 @@ class Config:
                 candidates.append(self.speech.groq_api_key)
             if self.speech.elevenlabs_api_key is not None:
                 candidates.append(self.speech.elevenlabs_api_key)
+        if self.decision is not None:
+            candidates.append(self.decision.access_token)
+            if self.decision.refresh is not None:
+                candidates.append(self.decision.refresh.refresh_token)
         for spec in self.mcp_servers.values():
             if "env" in spec and isinstance(spec["env"], dict):
                 candidates.extend(v for v in spec["env"].values() if isinstance(v, str))
@@ -485,6 +529,79 @@ def _parse_speech(raw_speech: dict) -> SpeechConfig:
     )
 
 
+def _require_probability(value, path: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0 < value <= 1):
+        raise ValueError(f"{path} must be a number above 0 and at most 1")
+    return float(value)
+
+
+def _require_aware_time(value, path: str) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError(f"{path} must be an ISO 8601 time")
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError as e:
+        raise ValueError(f"{path} must be an ISO 8601 time, found {value!r}") from e
+    if at.tzinfo is None:
+        raise ValueError(f"{path} must carry a UTC offset, found {value!r}")
+    return at
+
+
+def _optional_probability(raw_dec: dict, field: str) -> float | None:
+    # Every use of the decision model is optional by design: null or absent turns it off.
+    value = raw_dec[field] if field in raw_dec else None
+    return None if value is None else _require_probability(value, f"decision.{field}")
+
+
+def _parse_voice_opener_decision(raw) -> VoiceOpenerDecisionConfig:
+    if not isinstance(raw, dict):
+        raise ValueError("decision.voice_opener must be an object or null")
+    wait = raw["quick_wait_seconds"]
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not math.isfinite(wait) or wait <= 0:
+        raise ValueError("decision.voice_opener.quick_wait_seconds must be a number above 0")
+    message = _require_nonempty_str(raw["delay_message"], "decision.voice_opener.delay_message")
+    if "{{minutes}}" not in message:
+        raise ValueError("decision.voice_opener.delay_message must contain {{minutes}}")
+    return VoiceOpenerDecisionConfig(
+        long_probability=_require_probability(raw["long_probability"], "decision.voice_opener.long_probability"),
+        quick_wait_seconds=float(wait),
+        delay_message=message,
+    )
+
+
+def _parse_decision(raw_dec) -> DecisionConfig:
+    if not isinstance(raw_dec, dict):
+        raise ValueError("decision must be an object")
+    # refresh is optional by design: an access token that does not expire needs none.
+    raw_refresh = raw_dec["refresh"] if "refresh" in raw_dec else None
+    if raw_refresh is not None and not isinstance(raw_refresh, dict):
+        raise ValueError("decision.refresh must be an object or null")
+    raw_opener = raw_dec["voice_opener"] if "voice_opener" in raw_dec else None
+    raw_efforts = raw_dec["efforts"] if "efforts" in raw_dec else None
+    if raw_efforts is not None and (
+        not isinstance(raw_efforts, list) or len(raw_efforts) < 2 or any(e not in EFFORTS for e in raw_efforts)
+        or len(set(raw_efforts)) != len(raw_efforts)
+    ):
+        raise ValueError(f"decision.efforts must list two or more distinct efforts of {', '.join(EFFORTS)}, or be null")
+    return DecisionConfig(
+        url=_require_nonempty_str(raw_dec["url"], "decision.url"),
+        model=_require_nonempty_str(raw_dec["model"], "decision.model"),
+        access_token=_require_nonempty_str(raw_dec["access_token"], "decision.access_token"),
+        telegram_new_probability=_optional_probability(raw_dec, "telegram_new_probability"),
+        voice_new_probability=_optional_probability(raw_dec, "voice_new_probability"),
+        voice_opener=None if raw_opener is None else _parse_voice_opener_decision(raw_opener),
+        voice_follow_up_probability=_optional_probability(raw_dec, "voice_follow_up_probability"),
+        # Kept in EFFORTS order, lowest first, whatever order the config lists them in.
+        efforts=None if raw_efforts is None else tuple(e for e in EFFORTS if e in raw_efforts),
+        refresh=None if raw_refresh is None else DecisionRefreshConfig(
+            url=_require_nonempty_str(raw_refresh["url"], "decision.refresh.url"),
+            client_id=_require_nonempty_str(raw_refresh["client_id"], "decision.refresh.client_id"),
+            refresh_token=_require_nonempty_str(raw_refresh["refresh_token"], "decision.refresh.refresh_token"),
+            expires_at=_require_aware_time(raw_refresh["expires_at"], "decision.refresh.expires_at"),
+        ),
+    )
+
+
 def _parse_reflection(raw_refl) -> ReflectionConfig:
     if not isinstance(raw_refl, dict):
         raise ValueError("reflection must be an object")
@@ -535,6 +652,8 @@ def _parse_config(raw: dict) -> Config:
     # reflection is optional by design: omitting or setting it to null disables nightly reflection.
     raw_reflection = raw["reflection"] if "reflection" in raw else None
     raw_speech = raw["speech"] if "speech" in raw else None
+    # decision is optional by design: without it no decision model is called and nothing depends on one.
+    raw_decision = raw["decision"] if "decision" in raw else None
     raw_mcp = raw["mcp_servers"] if "mcp_servers" in raw else None
 
     web = None if raw_web is None else _parse_web(raw_web)
@@ -571,6 +690,7 @@ def _parse_config(raw: dict) -> Config:
         cron_enabled=False if raw_cron is None else bool(raw_cron["enabled"]),
         reflection=None if raw_reflection is None else _parse_reflection(raw_reflection),
         speech=None if raw_speech is None else _parse_speech(raw_speech),
+        decision=None if raw_decision is None else _parse_decision(raw_decision),
         mcp_servers=mcp_servers,
     )
 
@@ -630,6 +750,15 @@ async def fetch_models(cfg: Config) -> list[str]:
         )
     r.raise_for_status()
     return [m["id"] for m in r.json()["data"]]
+
+
+def store_decision_tokens(access_token: str, refresh_token: str, expires_at: datetime) -> Config:
+    """Stores a refreshed token pair in config.json['decision'] and returns the new Config."""
+    raw = copy.deepcopy(load_config().raw)
+    raw["decision"]["access_token"] = access_token
+    raw["decision"]["refresh"]["refresh_token"] = refresh_token
+    raw["decision"]["refresh"]["expires_at"] = expires_at.isoformat(timespec="seconds")
+    return save_config(raw)
 
 
 def update_agents(agents: dict[str, dict]) -> Config:
@@ -731,6 +860,31 @@ def masked_config_view(cfg: Config) -> dict:
             "elevenlabs_model_id": cfg.speech.elevenlabs_model_id,
         }
     )
+    if cfg.decision is None:
+        decision_view: dict = {"enabled": False}
+    else:
+        refresh = cfg.decision.refresh
+        decision_view = {
+            "enabled": True,
+            "url": cfg.decision.url,
+            "model": cfg.decision.model,
+            "access_token": SECRET_MASK,
+            "telegram_new_probability": cfg.decision.telegram_new_probability,
+            "voice_new_probability": cfg.decision.voice_new_probability,
+            "voice_opener": None if cfg.decision.voice_opener is None else {
+                "long_probability": cfg.decision.voice_opener.long_probability,
+                "quick_wait_seconds": cfg.decision.voice_opener.quick_wait_seconds,
+                "delay_message": cfg.decision.voice_opener.delay_message,
+            },
+            "voice_follow_up_probability": cfg.decision.voice_follow_up_probability,
+            "efforts": None if cfg.decision.efforts is None else list(cfg.decision.efforts),
+            "refresh": None if refresh is None else {
+                "url": refresh.url,
+                "client_id": refresh.client_id,
+                "refresh_token": SECRET_MASK,
+                "expires_at": refresh.expires_at.isoformat(timespec="seconds"),
+            },
+        }
     masked_mcp: dict[str, dict] = {}
     for name, spec in cfg.mcp_servers.items():
         masked = copy.deepcopy(spec)
@@ -760,12 +914,13 @@ def masked_config_view(cfg: Config) -> dict:
             else {"enabled": cfg.reflection.enabled, "at": cfg.reflection.at}
         ),
         "speech": speech_view,
+        "decision": decision_view,
         "mcp_servers": masked_mcp,
     }
 
 
 _PATCHABLE_SECTIONS = frozenset(
-    {"timezone", "session_reset", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection", "speech", "mcp_servers"}
+    {"timezone", "session_reset", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection", "speech", "decision", "mcp_servers"}
 )
 
 
@@ -828,7 +983,7 @@ def _resolve_voice_webhook(hook, old: VoiceAnnounceConfig | None, path: str) -> 
 
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
-    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'mcp_servers'}
+    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers'}
     to a copy of cfg.raw, preserves unknown sidecar sections, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config."""
     if not isinstance(patch, dict):
@@ -1132,6 +1287,46 @@ def update_config_sections(patch: dict) -> Config:
                 "elevenlabs_voice_id": el_voice,
                 "elevenlabs_model_id": el_model,
             }
+
+    if "decision" in patch:
+        dec = patch["decision"]
+        if _is_disabled_section(dec):
+            raw.pop("decision", None)
+        else:
+            if not isinstance(dec, dict):
+                raise ValueError("decision must be an object")
+            fields = (
+                "url", "model", "access_token", "refresh", "telegram_new_probability", "voice_new_probability",
+                "voice_opener", "voice_follow_up_probability", "efforts",
+            )
+            for field in fields:
+                if field not in dec:
+                    raise ValueError(f"decision.{field} is required")
+            new_decision = {field: copy.deepcopy(dec[field]) for field in fields if field != "refresh"}
+            if new_decision["access_token"] == SECRET_MASK:
+                if cfg.decision is None:
+                    raise ValueError("decision.access_token has no existing value to preserve")
+                new_decision["access_token"] = cfg.decision.access_token
+            ref = dec["refresh"]
+            if ref is not None:
+                if not isinstance(ref, dict):
+                    raise ValueError("decision.refresh must be an object or null")
+                for field in ("url", "client_id", "refresh_token", "expires_at"):
+                    if field not in ref:
+                        raise ValueError(f"decision.refresh.{field} is required")
+                refresh_token = ref["refresh_token"]
+                if refresh_token == SECRET_MASK:
+                    if cfg.decision is None or cfg.decision.refresh is None:
+                        raise ValueError("decision.refresh.refresh_token has no existing value to preserve")
+                    refresh_token = cfg.decision.refresh.refresh_token
+                new_decision["refresh"] = {
+                    "url": ref["url"],
+                    "client_id": ref["client_id"],
+                    "refresh_token": refresh_token,
+                    "expires_at": ref["expires_at"],
+                }
+            # save_config validates every field through _parse_decision.
+            raw["decision"] = new_decision
 
     if "mcp_servers" in patch:
         mcp = patch["mcp_servers"]

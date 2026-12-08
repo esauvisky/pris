@@ -122,6 +122,26 @@
     "elevenlabs_voice_id": "YOUR_VOICE_ID",
     "elevenlabs_model_id": "eleven_v4_turbo"
   },
+  "decision": {
+    "url": "https://decision.example.com/v1/systemone",
+    "model": "YOUR_DECISION_MODEL",
+    "access_token": "YOUR_DECISION_ACCESS_TOKEN",
+    "telegram_new_probability": 0.8,
+    "voice_new_probability": 0.8,
+    "voice_opener": {
+      "long_probability": 0.5,
+      "quick_wait_seconds": 8,
+      "delay_message": "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes."
+    },
+    "voice_follow_up_probability": 0.5,
+    "efforts": ["low", "medium", "high"],
+    "refresh": {
+      "url": "https://decision.example.com/auth/device/token",
+      "client_id": "YOUR_CLIENT_ID",
+      "refresh_token": "YOUR_DECISION_REFRESH_TOKEN",
+      "expires_at": "2030-01-01T00:00:00+00:00"
+    }
+  },
   "mcp_servers": {
     "example-stdio": {
       "command": "/root/pris/.venv/bin/python",

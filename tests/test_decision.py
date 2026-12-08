@@ -1,0 +1,305 @@
+import asyncio
+import copy
+import json
+import types
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from aiogram.methods import SendRichMessage
+
+from pris.channels.telegram import bot as telegram_bot
+from pris.channels.telegram.progress import Progress
+from pris.core import db, decision
+from pris.core.config import CONFIG_PATH, SECRET_MASK, load_config, save_config
+
+
+@pytest.fixture(autouse=True)
+def pristine_config():
+    before = CONFIG_PATH.read_text(encoding="utf-8")
+    yield
+    CONFIG_PATH.write_text(before, encoding="utf-8")
+
+
+def _serve(monkeypatch, handler):
+    """Every httpx.AsyncClient made during the test answers from `handler` instead of the network."""
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+
+def test_config_view_masks_both_tokens(admin_client):
+    body = admin_client.get("/api/admin/config").json()
+    view = body["decision"]
+    assert view["enabled"] and view["access_token"] == SECRET_MASK and view["refresh"]["refresh_token"] == SECRET_MASK
+    assert view["telegram_new_probability"] == 0.8 and view["efforts"] == ["low", "medium", "high"]
+    assert view["voice_opener"]["quick_wait_seconds"] == 8
+    assert body["efforts"] == ["low", "medium", "high", "xhigh", "max"]
+
+
+def test_config_patch_keeps_masked_tokens_and_validates(admin_client):
+    before = load_config().decision
+    view = admin_client.get("/api/admin/config").json()["decision"]
+    saved = admin_client.put("/api/admin/config", json={"decision": view | {"telegram_new_probability": 0.6}})
+    assert saved.status_code == 200 and saved.json()["decision"]["telegram_new_probability"] == 0.6
+    after = load_config().decision
+    assert after.access_token == before.access_token and after.refresh.refresh_token == before.refresh.refresh_token
+
+    for bad in (
+        view | {"telegram_new_probability": 0},
+        view | {"voice_new_probability": 1.5},
+        view | {"refresh": view["refresh"] | {"expires_at": "2030-01-01T00:00:00"}},
+        view | {"efforts": ["low"]},
+        view | {"efforts": ["low", "huge"]},
+        view | {"voice_opener": view["voice_opener"] | {"delay_message": "no minutes here"}},
+        view | {"voice_opener": view["voice_opener"] | {"quick_wait_seconds": 0}},
+        {k: v for k, v in view.items() if k != "model"},
+        {k: v for k, v in view.items() if k != "efforts"},
+    ):
+        assert admin_client.put("/api/admin/config", json={"decision": bad}).status_code == 400, bad
+
+    # Every use switches off on its own; the efforts come back lowest first.
+    off = {"telegram_new_probability": None, "voice_new_probability": None, "voice_opener": None, "voice_follow_up_probability": None}
+    saved = admin_client.put("/api/admin/config", json={"decision": view | off | {"efforts": ["high", "low"]}}).json()["decision"]
+    assert all(saved[k] is None for k in off) and saved["efforts"] == ["low", "high"]
+    dec = load_config().decision
+    assert dec.telegram_new_probability is None and dec.voice_opener is None and dec.efforts == ("low", "high")
+
+    no_refresh = admin_client.put("/api/admin/config", json={"decision": view | {"refresh": None}}).json()["decision"]
+    assert no_refresh["refresh"] is None and load_config().decision.refresh is None
+
+    assert admin_client.put("/api/admin/config", json={"decision": {"enabled": False}}).json()["decision"] == {"enabled": False}
+    assert load_config().decision is None
+    # Nothing is left for a mask to stand for.
+    assert admin_client.put("/api/admin/config", json={"decision": view}).status_code == 400
+
+
+def test_choose_returns_the_probabilities(monkeypatch):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"answers": {"choice": {"choice": "B", "probabilities": {"A": 0.2, "B": 0.8}}}})
+
+    _serve(monkeypatch, handler)
+    dec = load_config().decision
+    assert asyncio.run(decision.choose("state", {"A": "first", "B": "second"})) == {"A": 0.2, "B": 0.8}
+    assert [str(r.url) for r in seen] == [dec.url]
+    assert seen[0].headers["authorization"] == f"Bearer {dec.access_token}"
+    assert json.loads(seen[0].content) == {
+        "model": dec.model,
+        "state": "state",
+        "questions": {"choice": {"type": "choice", "criteria": {"A": "first", "B": "second"}}},
+    }
+
+
+def test_choose_refreshes_a_token_that_is_about_to_expire(monkeypatch):
+    raw = copy.deepcopy(load_config().raw)
+    raw["decision"]["refresh"]["expires_at"] = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
+    old = save_config(raw).decision
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if str(request.url) == old.refresh.url:
+            return httpx.Response(200, json={"access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 3600})
+        return httpx.Response(200, json={"answers": {"choice": {"probabilities": {"A": 1.0}}}})
+
+    _serve(monkeypatch, handler)
+    asyncio.run(decision.choose("state", {"A": "only"}))
+    assert [str(r.url) for r in seen] == [old.refresh.url, old.url]
+    assert json.loads(seen[0].content) == {
+        "grant_type": "refresh_token",
+        "refresh_token": old.refresh.refresh_token,
+        "client_id": old.refresh.client_id,
+    }
+    assert seen[1].headers["authorization"] == "Bearer access-2"
+    new = load_config().decision
+    assert new.access_token == "access-2" and new.refresh.refresh_token == "refresh-2"
+    assert timedelta(minutes=59) < new.refresh.expires_at - datetime.now(timezone.utc) <= timedelta(hours=1)
+
+    # The stored pair is not due: the next call goes straight to the model.
+    asyncio.run(decision.choose("state", {"A": "only"}))
+    assert [str(r.url) for r in seen[2:]] == [old.url]
+
+
+def test_a_failed_refresh_or_decision_raises(monkeypatch):
+    _serve(monkeypatch, lambda request: httpx.Response(401))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+    raw = copy.deepcopy(load_config().raw)
+    raw["decision"]["refresh"]["expires_at"] = "2020-01-01T00:00:00+00:00"
+    old = save_config(raw).decision
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+    assert load_config().decision == old
+
+
+def test_choose_without_the_section_raises():
+    raw = copy.deepcopy(load_config().raw)
+    del raw["decision"]
+    save_config(raw)
+    with pytest.raises(RuntimeError):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+
+
+def test_telegram_messages_name_their_session():
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    for conversation_id in (first, second):
+        db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
+    chat_key = f"-{uuid.uuid4().int % 10**9}:7"
+    db.add_telegram_message(chat_key, 10, first)
+    db.add_telegram_message(chat_key, 11, second)
+    db.add_telegram_message(chat_key, 12, first)
+    assert db.telegram_message_conversation(chat_key, 11) == second
+    assert db.telegram_message_conversation(chat_key, 99) is None
+    assert db.telegram_message_conversation("1", 11) is None
+    # Both sessions run in the chat; neither needs to be its active one.
+    assert db.chat_key_for_conversation(first) == chat_key and db.chat_key_for_conversation(second) == chat_key
+    assert db.chat_key_for_conversation(str(uuid.uuid4())) is None
+
+
+def test_recent_messages_are_the_newest_in_order():
+    conversation_id = str(uuid.uuid4())
+    db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
+    for i in range(4):
+        db.append_event(conversation_id, {"type": "user", "text": f"q{i}"})
+        db.append_event(conversation_id, {"type": "text", "agent": None, "text": f"a{i}"})
+    assert db.recent_messages(conversation_id, 3) == [("assistant", "a2"), ("user", "q3"), ("assistant", "a3")]
+
+
+def _answering(monkeypatch, probabilities: dict[str, float]) -> list[tuple[str, dict[str, str]]]:
+    """Makes decision.choose answer `probabilities` and returns the list of what it was asked."""
+    asked = []
+
+    async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
+        asked.append((state, criteria))
+        return probabilities
+
+    monkeypatch.setattr(decision, "choose", choose)
+    return asked
+
+
+@pytest.mark.parametrize("new,splits", [(0.9, True), (0.8, True), (0.79, False)])
+def test_session_route_splits_at_the_given_probability(monkeypatch, new, splits):
+    conversation_id = str(uuid.uuid4())
+    db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
+    db.append_event(conversation_id, {"type": "user", "text": "how is the tide tonight"})
+    cfg = load_config()
+    asked = _answering(monkeypatch, {"NEW": new, "CONTINUE": 1 - new})
+    message = f"fix the sink, token {cfg.decision.access_token}"
+    assert asyncio.run(decision.starts_new_session(cfg, conversation_id, message, 0.8)) is splits
+    state, criteria = asked[0]
+    assert "user: how is the tide tonight" in state and "fix the sink" in state
+    assert cfg.decision.access_token not in state
+    assert set(criteria) == {"NEW", "CONTINUE"}
+
+
+def test_effort_is_the_likeliest_of_the_configured_ones(monkeypatch):
+    cfg = load_config()
+    asked = _answering(monkeypatch, {"low": 0.2, "medium": 0.3, "high": 0.5})
+    assert asyncio.run(decision.pick_effort(cfg, None, "compare three flights to Lisbon")) == "high"
+    state, criteria = asked[0]
+    assert set(criteria) == {"low", "medium", "high"} and "compare three flights" in state
+
+
+def test_a_split_answer_replies_and_says_new_session():
+    calls = []
+
+    async def fake_bot(method):
+        calls.append(method)
+        return types.SimpleNamespace(message_id=100 + len(calls))
+
+    async def play() -> list[int]:
+        progress = Progress(fake_bot, -5, None, load_config())
+        progress.add({"type": "tool_use", "agent": None, "id": "t1", "name": "Read", "input": {"file_path": "/x/notes.md"}})
+        progress.add({"type": "tool_result", "tool_use_id": "t1", "is_error": False})
+        return await progress.finish("the answer", interrupted=False, reply_to=42, new_session=True)
+
+    sent_ids = asyncio.run(play())
+    answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
+    assert sent_ids == [100 + calls.index(m) + 1 for m in answers] and len(answers) == 1
+    markdown = answers[0].rich_message.markdown
+    assert markdown.startswith("**New session**\n\nthe answer")
+    assert "<summary><sup>New session · 1 step" in markdown
+    assert answers[0].reply_parameters.message_id == 42
+
+
+def test_a_plain_answer_neither_replies_nor_says_new_session():
+    calls = []
+
+    async def fake_bot(method):
+        calls.append(method)
+        return types.SimpleNamespace(message_id=len(calls))
+
+    async def play() -> None:
+        progress = Progress(fake_bot, -5, None, load_config())
+        await progress.finish("the answer", interrupted=False)
+
+    asyncio.run(play())
+    assert [m.rich_message.markdown for m in calls] == ["the answer"] and calls[0].reply_parameters is None
+
+
+def test_voice_reopens_the_mic_by_the_model_or_by_the_question_mark(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    _answering(monkeypatch, {"YES": 0.7, "NO": 0.3})
+    assert asyncio.run(voice._expects_reply(cfg, "Turned it off. Want the bedroom too")) is True
+    _answering(monkeypatch, {"YES": 0.2, "NO": 0.8})
+    assert asyncio.run(voice._expects_reply(cfg, "Done?")) is False
+
+    raw = copy.deepcopy(cfg.raw)
+    raw["decision"]["voice_follow_up_probability"] = None
+    cfg = save_config(raw)
+    assert asyncio.run(voice._expects_reply(cfg, "Done?")) is True
+    assert asyncio.run(voice._expects_reply(cfg, "Done.")) is False
+
+
+def test_a_late_quick_voice_answer_says_the_estimated_delay(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    conversation_id = str(uuid.uuid4())
+    db.create_conversation(conversation_id, "voice", "voice", "probe", "m")
+    db.append_event(conversation_id, {"type": "user", "text": "what is on tv"})
+    db.append_event(conversation_id, {"type": "tool_use", "agent": None, "id": "t1", "name": "WebSearch", "input": {}})
+    asked = _answering(monkeypatch, {"2": 0.1, "5": 0.7, "10": 0.15, "20": 0.05})
+    slot = voice._Slot(conversation_id=conversation_id, text="what is on tv", opener=None, answered_at=None, superseded=False)
+    deltas: asyncio.Queue = asyncio.Queue()
+
+    async def play() -> list[str]:
+        collecting = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(voice, "_announce_when_done", lambda *a: asyncio.sleep(0))
+        raw = copy.deepcopy(cfg.raw)
+        raw["decision"]["voice_opener"]["quick_wait_seconds"] = 0.05
+        quick = save_config(raw)
+        pieces = [piece async for piece in voice._reply_text(quick, slot, deltas, collecting)]
+        collecting.cancel()
+        return pieces
+
+    pieces = asyncio.run(play())
+    assert len(pieces) == 1 and pieces[0].startswith("[fast] Sorry for the wait, this will probably take 5 more minutes.")
+    assert slot.acked
+    state, criteria = asked[0]
+    assert "what is on tv" in state and "WebSearch" in state and set(criteria) == {"2", "5", "10", "20"}
+
+
+def test_a_quick_voice_answer_is_spoken_without_the_opener(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    slot = voice._Slot(conversation_id=str(uuid.uuid4()), text="what time is it", opener=None, answered_at=None, superseded=False)
+
+    async def play() -> list[str]:
+        deltas: asyncio.Queue = asyncio.Queue()
+        for text in ("It is noon. ", "Lunch time."):
+            deltas.put_nowait({"type": "delta", "text": text, "new_block": False})
+        deltas.put_nowait(None)
+        collecting = asyncio.get_running_loop().create_future()
+        collecting.set_result(types.SimpleNamespace(error=None, text="It is noon. Lunch time.", interrupted=False))
+        return [piece async for piece in voice._reply_text(cfg, slot, deltas, collecting)]
+
+    pieces = asyncio.run(play())
+    assert pieces[0].startswith("It is noon.") and pieces[0].endswith(" " * voice._STREAM_START_PADDING)
+    assert pieces[1:] == ["Lunch time."] and not slot.acked

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import DeleteMessage, EditMessageText, SendRichMessage, SendRichMessageDraft
-from aiogram.types import InputRichMessage
+from aiogram.types import InputRichMessage, ReplyParameters
 
 from pris.channels.telegram.format import RICH_BYTES, answer_markdown, clip, one_line, scrub_secrets, send_api
 from pris.core import brain
@@ -187,7 +187,7 @@ class Progress:
         self._started = time.monotonic()
         # Telegram ids of users, and so of private chats, are positive; groups and channels are negative.
         self._draft = chat_id > 0
-        self._draft_id = next(_draft_ids)
+        self.draft_id = next(_draft_ids)
         self._interval = DRAFT_INTERVAL if self._draft else MESSAGE_INTERVAL
         self._tick = DRAFT_TICK if self._draft else MESSAGE_TICK
         self._entries: list[_Thought | _Note | _Step] = []
@@ -362,7 +362,7 @@ class Progress:
             view += f"{self._rows(shown, now)}<footer>{' · '.join(parts)}</footer>"
         return view
 
-    def _trail(self, budget: int, now: float, *, interrupted: bool) -> str:
+    def _trail(self, budget: int, now: float, *, interrupted: bool, new_session: bool) -> str:
         """The whole turn, folded, as one line of rich message HTML: its thoughts and its steps in the
         order they happened, all in small type. When they do not all fit in `budget` bytes, the oldest
         are left out."""
@@ -370,7 +370,9 @@ class Progress:
         failed = sum(s.state == "failed" for s in steps)
         duration = _format_duration(now - self._started)
         pending = len(brain.pending(BRAIN_DIR))
-        parts = ["Stopped"] if interrupted else []
+        parts = ["New session"] if new_session else []
+        if interrupted:
+            parts.append("Stopped")
         if steps:
             parts.append(_plural(len(steps), "step", "steps"))
         if failed:
@@ -385,7 +387,6 @@ class Progress:
             else ""
         )
         budget -= len(link.encode("utf-8"))
-
 
         kept: list[_Thought | _Note | _Step] = []
         for entry in reversed(self._entries):
@@ -429,7 +430,7 @@ class Progress:
             await send_api(self._bot, SendRichMessageDraft(
                 chat_id=self._chat_id,
                 message_thread_id=self._topic_id,
-                draft_id=self._draft_id,
+                draft_id=self.draft_id,
                 rich_message=message,
                 can_stop=True,
                 keep_on_stop=True,
@@ -454,9 +455,18 @@ class Progress:
             ))
         self._shown = view
 
-    async def finish(self, answer: str, *, interrupted: bool) -> None:
+    async def finish(
+        self,
+        answer: str,
+        *,
+        interrupted: bool,
+        reply_to: int | None = None,
+        new_session: bool = False,
+    ) -> list[int]:
         """Ends the live view and sends what the turn ends as: the answer, in as many messages as it
-        needs, and under it the folded trail. Sends nothing when the turn has neither."""
+        needs, and under it the folded trail. Sends nothing when the turn has neither. Returns the ids of
+        the messages sent. `reply_to` is the message the first of them replies to; None sends it plain.
+        `new_session` marks the answer and the trail of a turn that was split off into a session of its own."""
         self._ended.set()
         self._dirty.set()
         try:
@@ -473,20 +483,27 @@ class Progress:
                     entry.state = "stopped"
 
         messages = answer_markdown(answer)
+        if new_session and messages:
+            messages[0] = "**New session**\n\n" + messages[0]
         if self._entries:
             now = time.monotonic()
             room = RICH_BYTES - len(messages[-1].encode("utf-8")) if messages else 0
             # Rich Markdown takes HTML: the trail is an HTML block of its own, after a blank line.
             if room >= TRAIL_MIN_BYTES:
-                messages[-1] += "\n\n" + self._trail(room, now, interrupted=interrupted)
+                messages[-1] += "\n\n" + self._trail(room, now, interrupted=interrupted, new_session=new_session)
             else:
-                messages.append(self._trail(RICH_BYTES, now, interrupted=interrupted))
-        for markdown in messages:
-            await send_api(self._bot, SendRichMessage(
+                messages.append(self._trail(RICH_BYTES, now, interrupted=interrupted, new_session=new_session))
+        # The person may delete their message while the turn runs; the answer is then sent plain.
+        reply = None if reply_to is None else ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
+        sent_ids: list[int] = []
+        for i, markdown in enumerate(messages):
+            sent = await send_api(self._bot, SendRichMessage(
                 chat_id=self._chat_id,
                 message_thread_id=self._topic_id,
                 rich_message=InputRichMessage(markdown=markdown, skip_entity_detection=True),
+                reply_parameters=reply if i == 0 else None,
             ))
+            sent_ids.append(sent.message_id)
 
         if self._message_id is not None:
             try:
@@ -495,6 +512,7 @@ class Progress:
                 # The edited message is replaced by the one just sent. One the user already deleted must
                 # not cost the files and notices that follow the answer.
                 log.exception("Live message of chat %s was not deleted", self._chat_id)
+        return sent_ids
 
     def stop(self) -> None:
         """Ends the writer task when the handler leaves without finish(). After finish() it does nothing."""

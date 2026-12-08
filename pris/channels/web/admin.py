@@ -186,6 +186,8 @@ def _config_view(cfg: Config) -> dict:
             "checked_at": st["checked_at"],
         }
     view["mcp_servers"] = mcp_view
+    # The efforts the decision model's effort pick can be limited to.
+    view["efforts"] = list(EFFORTS)
     return view
 
 

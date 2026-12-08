@@ -3995,6 +3995,129 @@ async function renderConfig(seq) {
     el("div", { className: "card-foot" }, spSaveBtn),
   );
 
+  // --- Decision model card ---
+  const decOn = cfg.decision.enabled;
+  // decision.refresh is null for an access token that does not expire.
+  const decRefresh = decOn ? cfg.decision.refresh : null;
+  const decEnabled = el("input", { type: "checkbox", checked: decOn });
+  const decUrl = el("input", { type: "url", value: decOn ? cfg.decision.url : "" });
+  const decModel = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.model : "" });
+  const decToken = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.access_token : "" });
+  const decRefEnabled = el("input", { type: "checkbox", checked: decRefresh !== null });
+  const decRefUrl = el("input", { type: "url", value: decRefresh !== null ? decRefresh.url : "" });
+  const decRefClient = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.client_id : "" });
+  const decRefToken = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.refresh_token : "" });
+  const decRefExpires = el("input", { type: "text", className: "mono", placeholder: "2026-01-31T12:00:00Z", value: decRefresh !== null ? decRefresh.expires_at : "" });
+  const decRefFields = el(
+    "div",
+    { className: "form-grid", style: "margin-top:12px", hidden: decRefresh === null },
+    el("div", { className: "field full" }, el("label", { textContent: "Token URL" }), decRefUrl),
+    el("div", { className: "field" }, el("label", { textContent: "Client ID" }), decRefClient),
+    el("div", { className: "field" }, el("label", { textContent: "Refresh token" }), decRefToken),
+    el("div", { className: "field full" }, el("label", { textContent: "Access token expires (ISO 8601 with offset)" }), decRefExpires),
+  );
+  decRefEnabled.addEventListener("change", () => { decRefFields.hidden = !decRefEnabled.checked; });
+
+  // Each use of the model is switched on its own; a use that is off keeps its rule without the model.
+  const probInput = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: value === null ? "" : String(value) });
+  const decUse = (label, on, fields) => {
+    const box = el("input", { type: "checkbox", checked: on });
+    const body = el("div", { className: "form-grid", style: "margin-top:8px", hidden: !on }, ...fields);
+    box.addEventListener("change", () => { body.hidden = !box.checked; });
+    return { box, node: el("div", { style: "margin-top:14px" }, el("label", { className: "check-field" }, box, el("span", { textContent: label })), body) };
+  };
+  const tgNew = probInput(decOn ? cfg.decision.telegram_new_probability : 0.8);
+  const useTg = decUse("Telegram: split a new topic into its own session (replaces the idle reset)", decOn && cfg.decision.telegram_new_probability !== null,
+    [el("div", { className: "field" }, el("label", { textContent: "New session at NEW probability" }), tgNew)]);
+  const vcNew = probInput(decOn ? cfg.decision.voice_new_probability : 0.8);
+  const useVc = decUse("Voice: start a new conversation for a new topic (replaces the 20-minute cutoff)", decOn && cfg.decision.voice_new_probability !== null,
+    [el("div", { className: "field" }, el("label", { textContent: "New conversation at NEW probability" }), vcNew)]);
+  const op = decOn ? cfg.decision.voice_opener : null;
+  const opLong = probInput(op !== null ? op.long_probability : 0.5);
+  const opWait = el("input", { type: "number", step: "any", min: "0.1", value: op !== null ? String(op.quick_wait_seconds) : "8" });
+  const opDelay = el("input", { type: "text", value: op !== null ? op.delay_message : "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes." });
+  const useOp = decUse("Voice: say the opener only when the answer will take long", op !== null, [
+    el("div", { className: "field" }, el("label", { textContent: "Opener at LONG probability" }), opLong),
+    el("div", { className: "field" }, el("label", { textContent: "Wait for a quick answer (seconds)" }), opWait),
+    el("div", { className: "field full" }, el("label", { textContent: "Said when a quick answer runs late ({{minutes}} = model estimate)" }), opDelay),
+  ]);
+  const fuProb = probInput(decOn ? cfg.decision.voice_follow_up_probability : 0.5);
+  const useFu = decUse("Voice: reopen the mic when a late answer expects a reply (replaces 'ends with ?')", decOn && cfg.decision.voice_follow_up_probability !== null,
+    [el("div", { className: "field" }, el("label", { textContent: "Follow-up at YES probability" }), fuProb)]);
+  const effortBoxes = cfg.efforts.map((e) => {
+    const box = el("input", { type: "checkbox", checked: decOn && cfg.decision.efforts !== null ? cfg.decision.efforts.includes(e) : ["low", "medium", "high"].includes(e) });
+    return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
+  });
+  const useEf = decUse("Telegram and voice: pick the effort per message (a chat's /effort still wins)", decOn && cfg.decision.efforts !== null,
+    [el("div", { className: "field full" }, el("label", { textContent: "Efforts to pick from" }), el("div", { className: "badge-row" }, ...effortBoxes.map((b) => b.node)))]);
+
+  const decFields = el(
+    "div",
+    { hidden: !decOn },
+    el(
+      "div",
+      { className: "form-grid", style: "margin-top:12px" },
+      el("div", { className: "field full" }, el("label", { textContent: "Decision URL" }), decUrl),
+      el("div", { className: "field" }, el("label", { textContent: "Model" }), decModel),
+      el("div", { className: "field" }, el("label", { textContent: "Access token" }), decToken),
+    ),
+    el("label", { className: "check-field", style: "margin-top:12px" }, decRefEnabled, el("span", { textContent: "Refresh the access token before it expires" })),
+    decRefFields,
+    el("h3", { className: "subsection-title", textContent: "Uses" }),
+    useTg.node,
+    useVc.node,
+    useOp.node,
+    useFu.node,
+    useEf.node,
+  );
+  decEnabled.addEventListener("change", () => { decFields.hidden = !decEnabled.checked; });
+  const decSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save decision model" });
+  const decisionCard = el(
+    "form",
+    {
+      className: "card",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(decSaveBtn, async () => {
+          const patch = decEnabled.checked
+            ? {
+                enabled: true,
+                url: decUrl.value.trim(),
+                model: decModel.value.trim(),
+                access_token: decToken.value.trim(),
+                refresh: decRefEnabled.checked
+                  ? {
+                      url: decRefUrl.value.trim(),
+                      client_id: decRefClient.value.trim(),
+                      refresh_token: decRefToken.value.trim(),
+                      expires_at: decRefExpires.value.trim(),
+                    }
+                  : null,
+                telegram_new_probability: useTg.box.checked ? Number(tgNew.value) : null,
+                voice_new_probability: useVc.box.checked ? Number(vcNew.value) : null,
+                voice_opener: useOp.box.checked
+                  ? { long_probability: Number(opLong.value), quick_wait_seconds: Number(opWait.value), delay_message: opDelay.value.trim() }
+                  : null,
+                voice_follow_up_probability: useFu.box.checked ? Number(fuProb.value) : null,
+                efforts: useEf.box.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
+              }
+            : { enabled: false };
+          cfg = await api("/api/admin/config", { method: "PUT", body: { decision: patch } });
+          showOk("Decision model settings saved.");
+          await renderConfig(seq);
+        });
+      },
+    },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Decision model" })),
+    el(
+      "div",
+      { className: "card-body" },
+      el("label", { className: "check-field" }, decEnabled, el("span", { textContent: "Use a decision model (System One)" })),
+      decFields,
+    ),
+    el("div", { className: "card-foot" }, decSaveBtn),
+  );
+
   // --- MCP servers card ---
   const mcpFormHost = el("div");
   const mcpListHost = el("div");
@@ -4348,6 +4471,7 @@ async function renderConfig(seq) {
       webhookCard,
       browserCard,
       speechCard,
+      decisionCard,
       mcpCard,
       envCard,
     ),
