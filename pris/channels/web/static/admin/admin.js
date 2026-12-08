@@ -4067,15 +4067,18 @@ async function renderConfig(seq) {
   const longHost = el("div", { className: "stack" });
   const drawLong = () => {
     longHost.replaceChildren(...longRows.map((row, i) => {
-      row.upTo.hidden = i === longRows.length - 1;
-      row.rest.hidden = i !== longRows.length - 1;
+      const last = i === longRows.length - 1;
+      row.upTo.hidden = last;
+      row.unit.hidden = last;
+      row.label.textContent = last ? "longer" : "up to";
       return row.node;
     }));
   };
   const addLong = (upTo, text) => {
     const row = {
       upTo: el("input", { type: "number", step: "1", min: "1", value: upTo === null ? "" : String(upTo), style: "max-width:110px" }),
-      rest: el("span", { className: "muted", textContent: "longer", style: "min-width:110px" }),
+      label: el("span", { className: "muted", style: "white-space:nowrap;min-width:52px" }),
+      unit: el("span", { className: "muted", textContent: "s" }),
       text: el("input", { type: "text", value: text }),
     };
     const remove = el("button", { type: "button", className: "btn", textContent: "Remove", onClick: () => {
@@ -4083,7 +4086,7 @@ async function renderConfig(seq) {
       longRows.splice(longRows.indexOf(row), 1);
       drawLong();
     } });
-    row.node = el("div", { className: "badge-row", style: "flex-wrap:nowrap;gap:8px" }, el("span", { className: "muted", textContent: "up to" }), row.upTo, row.rest, el("span", { className: "muted", textContent: "s" }), row.text, remove);
+    row.node = el("div", { className: "badge-row", style: "flex-wrap:nowrap;gap:8px" }, row.label, row.upTo, row.unit, row.text, remove);
     longRows.push(row);
   };
   (op !== null ? op.long_openers : [
