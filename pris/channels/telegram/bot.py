@@ -698,10 +698,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             replied_conv = None
             if msg.reply_to_message is not None:
                 replied_conv = db.telegram_message_conversation(ck, msg.reply_to_message.message_id)
-            # With the decision model judging sessions, the idle and daily resets only decide for a message
-            # there is nothing to judge in (a bare photo or file); that waits until the message is read.
-            judges = cur_cfg.decision is not None and cur_cfg.decision.telegram_new_probability is not None
-            stale = False
             if replied_conv is not None:
                 conv_id = replied_conv
             elif conv_id is not None and not is_running(conv_id):
@@ -710,13 +706,13 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 last_dt = datetime.fromtimestamp(last, tz=cur_cfg.timezone)
                 now_dt = datetime.fromtimestamp(now, tz=cur_cfg.timezone)
                 reset_today = now_dt.replace(hour=cur_cfg.session_reset.at_hour, minute=0, second=0, microsecond=0)
-                stale = (now - last) > cur_cfg.session_reset.idle_minutes * 60 or last_dt < reset_today <= now_dt
-                if stale and not judges:
+                if (now - last) > cur_cfg.session_reset.idle_minutes * 60 or last_dt < reset_today <= now_dt:
                     conv_id = None
 
-            download_conv_id = str(uuid.uuid4()) if conv_id is None else conv_id
-            conversation_id = download_conv_id
-            uploads_dir = ensure_conv_dirs(download_conv_id) / "uploads"
+            new_session = conv_id is None
+            switched_session = replied_conv is not None and active_conv_id is not None and replied_conv != active_conv_id
+            conversation_id = str(uuid.uuid4()) if conv_id is None else conv_id
+            uploads_dir = ensure_conv_dirs(conversation_id) / "uploads"
 
             # Text and caption are optional in the Bot API: a bare photo, voice note or file has neither.
             if msg.text is not None:
@@ -804,60 +800,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         pass
                     else:
                         notify_conversation(conv_id)
-                        await _edit_question_msg(bot, pending_q["id"], "answered", text)
-                        return
-
-            # With the decision model judging sessions, one call compares the active session against up to
-            # OTHER_SESSIONS_LIMIT other sessions from the last 24 h (20 messages across them) and NEW.
-            # A reply chose its session already.
-            new_session = conv_id is None
-            switched_session = replied_conv is not None and active_conv_id is not None and replied_conv != active_conv_id
-            if judges and replied_conv is None and conv_id is not None:
-                if said:
-                    active_seq = db.ensure_chat_session(ck, conv_id)
-                    other_rows = db.recent_chat_sessions(
-                        ck,
-                        exclude=conv_id,
-                        since=time.time() - decision.OTHER_SESSIONS_WINDOW_SECONDS,
-                        limit=decision.OTHER_SESSIONS_LIMIT,
-                    )
-                    picked = await decision.route_session(
-                        cur_cfg,
-                        (active_seq, conv_id),
-                        [(r["seq"], r["conversation_id"]) for r in other_rows],
-                        said,
-                        cur_cfg.decision.telegram_new_probability,
-                    )
-                    if picked is None:
-                        conversation_id = str(uuid.uuid4())
-                        new_session = True
-                        switched_session = True
-                    elif picked != conv_id:
-                        conversation_id = picked
-                        switched_session = True
-                elif stale:
-                    conversation_id = str(uuid.uuid4())
-                    new_session = True
-            if conversation_id != download_conv_id and attached_files:
-                new_uploads = ensure_conv_dirs(conversation_id) / "uploads"
-                attached_files = [(name, path.rename(new_uploads / path.name)) for name, path in attached_files]
-
-            # If routing resumed another running session that has a pending question, answer it directly.
-            if (
-                switched_session
-                and not new_session
-                and not images
-                and not attached_files
-                and is_running(conversation_id)
-            ):
-                pending_q = db.active_pending_question(conversation_id)
-                if pending_q is not None:
-                    try:
-                        db.answer_pending_question(pending_q["id"], text)
-                    except ValueError:
-                        pass
-                    else:
-                        notify_conversation(conversation_id)
                         await _edit_question_msg(bot, pending_q["id"], "answered", text)
                         return
 

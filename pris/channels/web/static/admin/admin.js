@@ -4069,10 +4069,7 @@ async function renderConfig(seq) {
     box.addEventListener("change", () => { body.hidden = !box.checked; });
     return { box, node: el("div", { style: "margin-top:14px" }, el("label", { className: "check-field" }, box, el("span", { textContent: label })), body) };
   };
-  const tgNew = probInput(decOn ? cfg.decision.telegram_new_probability : 0.8);
-  const useTg = decUse("Telegram: split a new topic into its own session (replaces the idle reset)", decOn && cfg.decision.telegram_new_probability !== null,
-    [el("div", { className: "field" }, el("label", { textContent: "New session at NEW probability" }), tgNew)]);
-  const vcNew = probInput(decOn ? cfg.decision.voice_new_probability : 0.8);
+  const vcNew = probInput(decOn ? cfg.decision.voice_new_probability : 0.5);
   const useVc = decUse("Voice: start a new conversation for a new topic (replaces the 20-minute cutoff)", decOn && cfg.decision.voice_new_probability !== null,
     [el("div", { className: "field" }, el("label", { textContent: "New conversation at NEW probability" }), vcNew)]);
   const op = decOn ? cfg.decision.voice_opener : null;
@@ -4150,7 +4147,6 @@ async function renderConfig(seq) {
     decRefFields,
     decRefresh !== null ? el("div", { style: "margin-top:10px" }, signInBtn, signInStatus) : null,
     el("h3", { className: "subsection-title", textContent: "Uses" }),
-    useTg.node,
     useVc.node,
     useOp.node,
     useFu.node,
@@ -4180,7 +4176,6 @@ async function renderConfig(seq) {
                       expires_at: decRefExpires.value.trim(),
                     }
                   : null,
-                telegram_new_probability: useTg.box.checked ? Number(tgNew.value) : null,
                 voice_new_probability: useVc.box.checked ? Number(vcNew.value) : null,
                 voice_opener: useOp.box.checked
                   ? {

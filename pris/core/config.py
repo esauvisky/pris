@@ -188,9 +188,6 @@ class DecisionConfig:
     access_token: str
     refresh: DecisionRefreshConfig | None
     # Each use below is optional by design: None turns that use off and keeps its rule without a model.
-    # A Telegram message starts a session of its own at this NEW probability; the idle and daily resets then
-    # apply only to a message there is nothing to judge in.
-    telegram_new_probability: float | None
     # A voice request starts a conversation of its own at this NEW probability, instead of the idle cutoff.
     voice_new_probability: float | None
     voice_opener: VoiceOpenerDecisionConfig | None
@@ -634,7 +631,6 @@ def _parse_decision(raw_dec) -> DecisionConfig:
         url=_require_nonempty_str(raw_dec["url"], "decision.url"),
         model=_require_nonempty_str(raw_dec["model"], "decision.model"),
         access_token=_require_nonempty_str(raw_dec["access_token"], "decision.access_token"),
-        telegram_new_probability=_optional_probability(raw_dec, "telegram_new_probability"),
         voice_new_probability=_optional_probability(raw_dec, "voice_new_probability"),
         voice_opener=None if raw_opener is None else _parse_voice_opener_decision(raw_opener),
         voice_follow_up_probability=_optional_probability(raw_dec, "voice_follow_up_probability"),
@@ -919,7 +915,6 @@ def masked_config_view(cfg: Config) -> dict:
             "url": cfg.decision.url,
             "model": cfg.decision.model,
             "access_token": SECRET_MASK,
-            "telegram_new_probability": cfg.decision.telegram_new_probability,
             "voice_new_probability": cfg.decision.voice_new_probability,
             "voice_opener": None if cfg.decision.voice_opener is None else {
                 "silent_below_seconds": cfg.decision.voice_opener.silent_below_seconds,
@@ -1355,7 +1350,7 @@ def _update_config_sections(patch: dict) -> Config:
             if not isinstance(dec, dict):
                 raise ValueError("decision must be an object")
             fields = (
-                "url", "model", "access_token", "refresh", "telegram_new_probability", "voice_new_probability",
+                "url", "model", "access_token", "refresh", "voice_new_probability",
                 "voice_opener", "voice_follow_up_probability", "efforts",
             )
             for field in fields:

@@ -32,7 +32,7 @@ def test_config_view_masks_both_tokens(admin_client):
     body = admin_client.get("/api/admin/config").json()
     view = body["decision"]
     assert view["enabled"] and view["access_token"] == SECRET_MASK and view["refresh"]["refresh_token"] == SECRET_MASK
-    assert view["telegram_new_probability"] == 0.8 and view["efforts"] == ["low", "medium", "high"]
+    assert view["voice_new_probability"] == 0.5 and view["efforts"] == ["low", "medium", "high"]
     assert view["voice_opener"]["wait_up_to_seconds"] == 30 and view["voice_opener"]["long_openers"][-1]["up_to_seconds"] is None
     assert body["efforts"] == ["low", "medium", "high", "xhigh", "max"]
 
@@ -40,13 +40,13 @@ def test_config_view_masks_both_tokens(admin_client):
 def test_config_patch_keeps_masked_tokens_and_validates(admin_client):
     before = load_config().decision
     view = admin_client.get("/api/admin/config").json()["decision"]
-    saved = admin_client.put("/api/admin/config", json={"decision": view | {"telegram_new_probability": 0.6}})
-    assert saved.status_code == 200 and saved.json()["decision"]["telegram_new_probability"] == 0.6
+    saved = admin_client.put("/api/admin/config", json={"decision": view | {"voice_new_probability": 0.6}})
+    assert saved.status_code == 200 and saved.json()["decision"]["voice_new_probability"] == 0.6
     after = load_config().decision
     assert after.access_token == before.access_token and after.refresh.refresh_token == before.refresh.refresh_token
 
     for bad in (
-        view | {"telegram_new_probability": 0},
+        view | {"voice_new_probability": 0},
         view | {"voice_new_probability": 1.5},
         view | {"refresh": view["refresh"] | {"expires_at": "2030-01-01T00:00:00"}},
         view | {"efforts": ["low"]},
@@ -64,11 +64,11 @@ def test_config_patch_keeps_masked_tokens_and_validates(admin_client):
         assert admin_client.put("/api/admin/config", json={"decision": bad}).status_code == 400, bad
 
     # Every use switches off on its own; the efforts come back lowest first.
-    off = {"telegram_new_probability": None, "voice_new_probability": None, "voice_opener": None, "voice_follow_up_probability": None}
+    off = {"voice_new_probability": None, "voice_opener": None, "voice_follow_up_probability": None}
     saved = admin_client.put("/api/admin/config", json={"decision": view | off | {"efforts": ["high", "low"]}}).json()["decision"]
     assert all(saved[k] is None for k in off) and saved["efforts"] == ["low", "high"]
     dec = load_config().decision
-    assert dec.telegram_new_probability is None and dec.voice_opener is None and dec.efforts == ("low", "high")
+    assert dec.voice_new_probability is None and dec.voice_opener is None and dec.efforts == ("low", "high")
 
     no_refresh = admin_client.put("/api/admin/config", json={"decision": view | {"refresh": None}}).json()["decision"]
     assert no_refresh["refresh"] is None and load_config().decision.refresh is None
@@ -189,17 +189,16 @@ def _answering(monkeypatch, probabilities: dict[str, float]) -> list[tuple[str, 
 @pytest.mark.parametrize("new,splits", [(0.9, True), (0.8, True), (0.79, False)])
 def test_session_route_splits_at_the_given_probability(monkeypatch, new, splits):
     conversation_id = str(uuid.uuid4())
-    db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
+    db.create_conversation(conversation_id, "voice", "voice", "probe", "m")
     db.append_event(conversation_id, {"type": "user", "text": "how is the tide tonight"})
     cfg = load_config()
-    asked = _answering(monkeypatch, {"NEW": new, "S1": 1 - new})
+    asked = _answering(monkeypatch, {"NEW": new, "CONTINUE": 1 - new})
     message = f"fix the sink, token {cfg.decision.access_token}"
-    picked = asyncio.run(decision.route_session(cfg, (1, conversation_id), [], message, 0.8))
-    assert (picked is None) is splits
+    assert asyncio.run(decision.starts_new_session(cfg, conversation_id, message, 0.8)) is splits
     state, criteria = asked[0]
     assert "user: how is the tide tonight" in state and "fix the sink" in state
     assert cfg.decision.access_token not in state
-    assert set(criteria) == {"NEW", "S1"}
+    assert set(criteria) == {"NEW", "CONTINUE"}
 
 
 def test_effort_is_the_likeliest_of_the_configured_ones(monkeypatch):
@@ -667,7 +666,6 @@ def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_his
             db.create_conversation(cid, "voice", "voice", "probe", "m")
         return runtime.Started(cid, 0, False, {}, "m", "low")
 
-    db._conn.execute("DELETE FROM chat_sessions WHERE chat_key = 'voice'")
     monkeypatch.setattr(decision, "pick_effort", fake_pick_effort)
     monkeypatch.setattr(voice, "_estimate_seconds", fake_estimate)
     monkeypatch.setattr(voice, "stop_turn", fake_stop)
@@ -704,45 +702,6 @@ def test_chat_sessions_numbering_and_recent_window():
     db._conn.execute("UPDATE conversations SET last_activity_at = last_activity_at - 90000 WHERE id = ?", (cids[0],))
     recent = db.recent_chat_sessions(chat_key, exclude=cids[2], since=datetime.now(timezone.utc).timestamp() - 86400, limit=5)
     assert [r["seq"] for r in recent] == [2]
-
-
-def test_route_session_picks_active_other_or_new_in_one_call_and_caps_other_messages(monkeypatch):
-    chat_key = f"tg-{uuid.uuid4().hex[:8]}"
-    active_cid = str(uuid.uuid4())
-    db.create_conversation(active_cid, "telegram", "x", "sink", "m")
-    db.append_event(active_cid, {"type": "user", "text": "the sink is leaking"})
-    active_seq = db.ensure_chat_session(chat_key, active_cid)
-
-    others = []
-    for i in range(6):
-        cid = str(uuid.uuid4())
-        db.create_conversation(cid, "telegram", "x", f"other {i}", "m")
-        for m in range(6):
-            db.append_event(cid, {"type": "user", "text": f"s{i}-msg{m}"})
-        seq = db.ensure_chat_session(chat_key, cid)
-        others.append((seq, cid))
-
-    cfg = load_config()
-    # 1. Picks an older session (capped at 5 others, 20 messages across them).
-    asked = _answering(monkeypatch, {f"S{active_seq}": 0.05, f"S{others[1][0]}": 0.85, **{f"S{s}": 0.01 for s, _ in others[:5] if s != others[1][0]}, "NEW": 0.06})
-    picked = asyncio.run(decision.route_session(cfg, (active_seq, active_cid), others, f"about other 1 {cfg.decision.access_token}", 0.8))
-    assert picked == others[1][1]
-    state, criteria = asked[0]
-    assert cfg.decision.access_token not in state
-    # 1 active + 5 others (6th dropped) + NEW = 7 options.
-    assert set(criteria) == {f"S{active_seq}", *(f"S{s}" for s, _ in others[:5]), "NEW"}
-    assert f"Session {others[5][0]}:" not in state
-    # Round-robin 20 messages across 5 others -> 4 newest messages (msg2..msg5) per other session.
-    assert "s0-msg5" in state and "s0-msg2" in state and "s0-msg1" not in state
-    assert "s4-msg5" in state and "s4-msg2" in state and "s4-msg1" not in state
-
-    # 2. Starts NEW when NEW >= threshold.
-    _answering(monkeypatch, {f"S{active_seq}": 0.05, **{f"S{s}": 0.01 for s, _ in others[:5]}, "NEW": 0.85})
-    assert asyncio.run(decision.route_session(cfg, (active_seq, active_cid), others, "brand new topic", 0.8)) is None
-
-    # 3. Stays on active when NEW < threshold and active leads.
-    _answering(monkeypatch, {f"S{active_seq}": 0.55, **{f"S{s}": 0.05 for s, _ in others[:5]}, "NEW": 0.2})
-    assert asyncio.run(decision.route_session(cfg, (active_seq, active_cid), others, "still about the sink", 0.8)) == active_cid
 
 
 def test_new_and_resume_commands_keep_running_turns_and_launch_or_switch(admin, fake_run, monkeypatch):
@@ -803,55 +762,56 @@ def test_web_resume_command_switches_conversation(admin_client, admin):
     assert f'"type": "conversation", "id": "{c1}"' in r.text and f"resumed session {seq}" in r.text
 
 
-def test_voice_resumes_older_idle_session_and_skips_running_ones(monkeypatch):
+def test_voice_checks_new_session_on_idle_and_skips_when_busy(monkeypatch):
     from pris.channels import voice
     from pris.core import runtime
 
-    db._conn.execute("DELETE FROM chat_sessions WHERE chat_key = 'voice'")
     cfg = load_config()
-    c1, c2 = str(uuid.uuid4()), str(uuid.uuid4())
-    db.create_conversation(c1, "voice", "voice", "weather", "m")
-    db.append_event(c1, {"type": "user", "text": "como está o tempo amanhã"})
-    db.create_conversation(c2, "voice", "voice", "lights", "m")
-    db.append_event(c2, {"type": "user", "text": "liga a luz da sala"})
-    s1 = db.ensure_chat_session("voice", c1)
-    s2 = db.ensure_chat_session("voice", c2)
-    db.set_chat_state("voice", active_conversation_id=c2)
-    # Mark c2 as answered long enough ago so it does not merge.
+    c1 = str(uuid.uuid4())
+    db.create_conversation(c1, "voice", "voice", "lights", "m")
+    db.append_event(c1, {"type": "user", "text": "liga a luz da sala"})
+    db.set_chat_state("voice", active_conversation_id=c1)
+    # Mark c1 as answered long enough ago so it does not merge.
     monkeypatch.setattr(voice, "_slots", {
-        c2: voice._Slot(c2, "liga a luz da sala", None, 30, True, answered_at=1.0, superseded=False),
+        c1: voice._Slot(c1, "liga a luz da sala", None, 30, True, answered_at=1.0, superseded=False),
     })
-    monkeypatch.setattr(voice, "_last_conv_id", c2)
+    monkeypatch.setattr(voice, "_last_conv_id", c1)
 
-    routed_calls = []
+    checked: list[tuple[str, str]] = []
+    verdicts = iter([False, True])
 
-    async def fake_route(c, active, others, message, threshold):
-        routed_calls.append((active, others))
-        return c1
+    async def fake_starts_new(c, cid, message, threshold):
+        checked.append((cid, message))
+        return next(verdicts)
 
-    started_ids = []
+    started_ids: list[str] = []
 
     async def fake_start(c, cid, **kw):
         started_ids.append(cid)
         return runtime.Started(cid, 0, False, {}, "m", "low")
 
-    monkeypatch.setattr(decision, "route_session", fake_route)
+    monkeypatch.setattr(decision, "starts_new_session", fake_starts_new)
     monkeypatch.setattr(decision, "pick_effort", lambda *a: asyncio.sleep(0, result="low"))
     monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
     monkeypatch.setattr(voice, "start_or_steer", fake_start)
     monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
 
     async def play():
-        # 1. Both idle: routes with active=c2 and other=c1, resumes c1.
-        await voice._begin_turn(cfg, "e no fim de semana?", stream_mode=False)
-        assert routed_calls[0] == ((s2, c2), [(s1, c1)])
-        assert started_ids[-1] == c1 and db.get_chat_state("voice")["active_conversation_id"] == c1
+        # 1. Idle, verdict False -> continues c1.
+        await voice._begin_turn(cfg, "desliga também", stream_mode=False)
+        assert checked == [(c1, "desliga também")] and started_ids[-1] == c1
 
-        # 2. Active c1 is now running (busy, acked): routes with active=None and only idle c2; leaves pointer on c1.
-        voice._slots[c1].acked = True
-        monkeypatch.setattr(voice, "is_running", lambda cid: cid == c1)
-        await voice._begin_turn(cfg, "desliga a luz também", stream_mode=False)
-        assert routed_calls[1] == (None, [(s2, c2)])
-        assert db.get_chat_state("voice")["active_conversation_id"] == c1
+        # 2. Idle, verdict True -> starts a new conversation and updates the pointer.
+        voice._slots[c1].answered_at = 1.0
+        await voice._begin_turn(cfg, "como está o tempo amanhã?", stream_mode=False)
+        c2 = started_ids[-1]
+        assert len(checked) == 2 and c2 != c1 and db.get_chat_state("voice")["active_conversation_id"] == c2
+
+        # 3. Busy (acked late answer running) -> does not judge, starts a fresh conversation, keeps pointer on c2.
+        voice._slots[c2].acked = True
+        monkeypatch.setattr(voice, "is_running", lambda cid: cid == c2)
+        await voice._begin_turn(cfg, "que horas são?", stream_mode=False)
+        assert len(checked) == 2 and started_ids[-1] not in (c1, c2)
+        assert db.get_chat_state("voice")["active_conversation_id"] == c2
 
     asyncio.run(play())

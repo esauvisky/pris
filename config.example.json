@@ -126,7 +126,6 @@
     "url": "https://decision.example.com/v1/systemone",
     "model": "YOUR_DECISION_MODEL",
     "access_token": "YOUR_DECISION_ACCESS_TOKEN",
-    "telegram_new_probability": 0.8,
     "voice_new_probability": 0.5,
     "voice_opener": {
       "silent_below_seconds": 10,
