@@ -12,7 +12,16 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import DeleteMessage, EditMessageText, SendRichMessage, SendRichMessageDraft
 from aiogram.types import InputRichMessage, ReplyParameters
 
-from pris.channels.telegram.format import RICH_BYTES, answer_markdown, clip, one_line, scrub_secrets, send_api
+from pris.channels.telegram.format import (
+    RICH_BYTES,
+    answer_markdown,
+    clip,
+    copy_blocks,
+    one_line,
+    scrub_secrets,
+    send_api,
+    send_copy_messages,
+)
 from pris.core import brain
 from pris.core.config import BRAIN_DIR, Config
 
@@ -509,6 +518,7 @@ class Progress:
                     entry.state = "stopped"
 
         messages = answer_markdown(answer)
+        markup, long = copy_blocks(answer)
         if messages or self._entries:
             now = time.monotonic()
             room = RICH_BYTES - len(messages[-1].encode("utf-8")) if messages else 0
@@ -526,8 +536,10 @@ class Progress:
                 message_thread_id=self._topic_id,
                 rich_message=InputRichMessage(markdown=markdown, skip_entity_detection=True),
                 reply_parameters=reply if i == 0 else None,
+                reply_markup=markup if i == len(messages) - 1 else None,
             ))
             sent_ids.append(sent.message_id)
+        await send_copy_messages(self._bot, self._chat_id, self._topic_id, long)
 
         if self._message_id is not None:
             try:

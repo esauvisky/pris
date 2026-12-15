@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import SendMessage, SendRichMessage, TelegramMethod
-from aiogram.types import InlineKeyboardMarkup, InputRichMessage, Message
+from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, Message
 
 from pris.core import users
 
@@ -26,6 +26,12 @@ ANSWER_LINES = 150
 # line that holds only the closing fence. Groups: language (its first 40 characters, so the tag that
 # carries it always leaves room for code), code.
 FENCE = re.compile(r"^[ \t]*```([^\s`]{0,40})[^\n`]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+# Bot API: CopyTextButton.text holds 1-256 characters.
+COPY_TEXT_MAX = 256
+# The fence language that marks a block as text to copy (a draft to send someone).
+COPY_LANGUAGE = "text"
+# Characters of a draft shown on its copy button.
+COPY_LABEL_CHARS = 40
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
 # What prose can hold that changes how Telegram reads it: a Markdown link, an HTML tag (an autolink
 # is one), a bare URL, a dollar sign.
@@ -153,14 +159,44 @@ def answer_markdown(text: str) -> list[str]:
     return messages
 
 
+def copy_blocks(text: str) -> tuple[InlineKeyboardMarkup | None, list[str]]:
+    """The fenced blocks of an answer tagged COPY_LANGUAGE: a keyboard with one copy button per block
+    that fits in one (None when none does), and the blocks too long for a button, each to be sent as a
+    plain message of its own."""
+    parts = FENCE.split(text.replace("\r\n", "\n"))
+    rows: list[list[InlineKeyboardButton]] = []
+    long: list[str] = []
+    for i in range(1, len(parts), 3):
+        block = parts[i + 1].strip("\n")
+        if parts[i] != COPY_LANGUAGE or not block.strip():
+            continue
+        if len(block) > COPY_TEXT_MAX:
+            long.extend(pieces(block, str))
+            continue
+        label = "📋 " + clip(one_line(block, COPY_LABEL_CHARS * 2), COPY_LABEL_CHARS)
+        rows.append([InlineKeyboardButton(text=label, copy_text=CopyTextButton(text=block))])
+    return (InlineKeyboardMarkup(inline_keyboard=rows) if rows else None), long
+
+
+async def send_copy_messages(bot: Bot, chat_id: int, topic_id: int | None, blocks: list[str]) -> None:
+    """Sends each block too long for a copy button as a plain message, which copies whole on a long press."""
+    for block in blocks:
+        await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=block))
+
+
 async def send_answer(bot: Bot, chat_id: int, topic_id: int | None, text: str) -> None:
-    """Sends an answer of the model as Rich Markdown, in as many messages as it needs."""
-    for markdown in answer_markdown(text):
+    """Sends an answer of the model as Rich Markdown, in as many messages as it needs, with copy buttons
+    under its last message and a plain message after it for every long block to copy."""
+    markup, long = copy_blocks(text)
+    messages = answer_markdown(text)
+    for i, markdown in enumerate(messages):
         await send_api(bot, SendRichMessage(
             chat_id=chat_id,
             message_thread_id=topic_id,
             rich_message=InputRichMessage(markdown=markdown, skip_entity_detection=True),
+            reply_markup=markup if i == len(messages) - 1 else None,
         ))
+    await send_copy_messages(bot, chat_id, topic_id, long)
 
 
 async def send_admin_notices(bot: Bot, notices: list[str]) -> None:

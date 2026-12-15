@@ -105,17 +105,20 @@ async def _send_question_msg(
     options: list[str] | None,
 ) -> None:
     markup: InlineKeyboardMarkup | None = None
+    listing = ""
     if options:
+        # Buttons cut long labels: every option is written out numbered, and its button is its number.
         buttons = [
-            InlineKeyboardButton(text=opt, callback_data=f"ans:{qid}:{idx}")
-            for idx, opt in enumerate(options)
+            InlineKeyboardButton(text=str(idx + 1), callback_data=f"ans:{qid}:{idx}")
+            for idx in range(len(options))
         ]
-        rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
-        markup = InlineKeyboardMarkup(inline_keyboard=rows)
-        footer = "<i>Pick an option or reply with your own answer.</i>"
+        markup = InlineKeyboardMarkup(inline_keyboard=[buttons])
+        listing = "\n".join(f"<b>{idx + 1}.</b> {html.escape(opt, quote=False)}" for idx, opt in enumerate(options))
+        listing += "\n\n"
+        footer = "<i>Pick a number or reply with your own answer.</i>"
     else:
         footer = "<i>Reply with your answer.</i>"
-    text = f"<b>Question</b>\n{html.escape(clip(question, MAX_TG_LEN - 300), quote=False)}\n\n{footer}"
+    text = f"<b>Question</b>\n{html.escape(clip(question, MAX_TG_LEN - 1000), quote=False)}\n\n{listing}{footer}"
     try:
         sent = await send_api(
             bot,
