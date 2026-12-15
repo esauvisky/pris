@@ -140,7 +140,13 @@ def answer_markdown(text: str) -> list[str]:
                     units.append((_prose_markdown(piece), piece.count("\n") + 1))
         if i + 2 < len(parts):
             for piece in _chunks(parts[i + 2].strip("\n"), RICH_BLOCK_CHARS):
-                if piece.strip():
+                if not piece.strip():
+                    continue
+                if parts[i + 1] == COPY_LANGUAGE:
+                    # Text to copy has its own button; shown as a quote, it wraps instead of scrolling.
+                    quote = "  \n".join("> " + _prose_markdown(line) for line in piece.split("\n"))
+                    units.append((quote, piece.count("\n") + 1))
+                else:
                     units.append((f"```{parts[i + 1]}\n{piece}\n```", 1))
 
     messages: list[str] = []
@@ -173,7 +179,7 @@ def copy_blocks(text: str) -> tuple[InlineKeyboardMarkup | None, list[str]]:
         if len(block) > COPY_TEXT_MAX:
             long.extend(pieces(block, str))
             continue
-        label = "📋 " + clip(one_line(block, COPY_LABEL_CHARS * 2), COPY_LABEL_CHARS)
+        label = clip(one_line(block, COPY_LABEL_CHARS * 2), COPY_LABEL_CHARS)
         rows.append([InlineKeyboardButton(text=label, copy_text=CopyTextButton(text=block))])
     return (InlineKeyboardMarkup(inline_keyboard=rows) if rows else None), long
 
