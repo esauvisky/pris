@@ -1,19 +1,21 @@
 import asyncio
 import types
 
+from aiogram.methods import SendRichMessageDraft
+
 from pris.channels.telegram import progress
 from pris.channels.telegram.progress import Progress
 from pris.core.config import load_config
 
 
-def _progress() -> tuple[Progress, list]:
+def _progress(chat_id: int = -5) -> tuple[Progress, list]:
     calls = []
 
     async def fake_bot(method):
         calls.append(method)
         return types.SimpleNamespace(message_id=len(calls))
 
-    return Progress(fake_bot, -5, None, load_config(), model="m1", effort="low", session_number=4), calls
+    return Progress(fake_bot, chat_id, None, load_config(), model="m1", effort="low", session_number=4), calls
 
 
 def _use(p: Progress, tool_id: str, name: str, tool_input: dict, *, error: bool = False) -> None:
@@ -103,3 +105,17 @@ def test_parallel_running_step_stays_visible_when_newer_call_finishes_first():
         return rows
 
     assert asyncio.run(play()) == "<footer>• Agent (2x) first agent · Grep · 10s</footer>"
+
+
+def test_private_chat_draft_omits_stop_button():
+    async def play() -> list:
+        p, calls = _progress(chat_id=42)
+        p.stop()
+        await p._write("<tg-thinking>Thinking…</tg-thinking>")
+        return calls
+
+    calls = asyncio.run(play())
+    assert len(calls) == 1
+    assert isinstance(calls[0], SendRichMessageDraft)
+    assert calls[0].can_stop is None
+    assert calls[0].keep_on_stop is None

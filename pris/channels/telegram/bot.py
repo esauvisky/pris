@@ -30,7 +30,6 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
-    MessageGenerationStopped,
     User as TgUser,
 )
 
@@ -91,8 +90,6 @@ class _Delivery:
 
 # chat key -> the turns being delivered to that chat.
 _deliveries: dict[str, list[_Delivery]] = {}
-# (chat id, draft id) of a live draft -> its conversation, for the draft's Stop button.
-_draft_conversations: dict[tuple[int, int], str] = {}
 
 
 async def _send_question_msg(
@@ -257,7 +254,6 @@ async def deliver_turn_to_chat(
         session_number=session_number,
         new_session=new_session,
     )
-    _draft_conversations[(chat_id, progress.draft_id)] = conversation_id
     question_tasks: list[asyncio.Task] = []
     turn_qids: set[str] = set()
 
@@ -290,7 +286,6 @@ async def deliver_turn_to_chat(
             db.add_telegram_message(chat_key, message_id, conversation_id)
     finally:
         deliveries.remove(delivery)
-        del _draft_conversations[(chat_id, progress.draft_id)]
         for task in question_tasks:
             if not task.done():
                 task.cancel()
@@ -601,27 +596,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 reply_markup=None,
             ))
         await callback.answer(f"{status}.")
-
-    @dp.stopped_message_generation()
-    async def handle_stop_button(stopped: MessageGenerationStopped) -> None:
-        # The Stop button of a live draft. Drafts exist only in private chats, where the chat id is the
-        # Telegram id of the person. The draft is not answered: the turn ends as a message that says Stopped.
-        user = users.user_by_telegram_id(stopped.chat.id)
-        if user is None:
-            return
-        # A chat runs several sessions at once, each with a draft of its own: the button stops its own turn.
-        conv_id = _draft_conversations.get((stopped.chat.id, stopped.draft_id))
-        # A draft stays on screen for a moment after its turn ended; there is nothing to stop then.
-        if conv_id is None:
-            return
-        await execute_command(
-            load_config(),
-            "stop",
-            "",
-            chat_key=_key(stopped.chat.id, stopped.message_thread_id),
-            active_conversation_id=conv_id,
-            actor=users.actor_for_user(user),
-        )
 
     @dp.callback_query(F.data.startswith("cmd:"))
     async def handle_callback(callback: CallbackQuery) -> None:

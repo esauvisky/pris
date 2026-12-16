@@ -183,8 +183,8 @@ class Progress:
     """The live view of a turn, and the message the turn ends as.
 
     While the turn runs, the view shows the agent's newest thought above a row for each of its tool calls:
-    struck through when it failed, the running one with its elapsed time. In a private chat it is a native draft with
-    a Stop button. Drafts exist only there, so any other chat gets a silent message that is edited.
+    struck through when it failed, the running one with its elapsed time. In a private chat it is a native draft.
+    Drafts exist only there, so any other chat gets a silent message that is edited.
 
     finish() sends the answer as a new message, with the whole trail folded under it."""
 
@@ -212,7 +212,7 @@ class Progress:
         self._started = time.monotonic()
         # Telegram ids of users, and so of private chats, are positive; groups and channels are negative.
         self._draft = chat_id > 0
-        self.draft_id = next(_draft_ids)
+        self._draft_id = next(_draft_ids)
         self._interval = DRAFT_INTERVAL if self._draft else MESSAGE_INTERVAL
         self._tick = DRAFT_TICK if self._draft else MESSAGE_TICK
         self._entries: list[_Thought | _Note | _Step] = []
@@ -467,10 +467,8 @@ class Progress:
             await send_api(self._bot, SendRichMessageDraft(
                 chat_id=self._chat_id,
                 message_thread_id=self._topic_id,
-                draft_id=self.draft_id,
+                draft_id=self._draft_id,
                 rich_message=message,
-                can_stop=True,
-                keep_on_stop=True,
             ))
             return
         # Telegram refuses an edit that changes nothing.

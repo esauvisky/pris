@@ -4,11 +4,10 @@ live view and at the final message on a real client. Not a pytest test: it sends
     $PRIS_ROOT/.venv/bin/python tests/replay_telegram.py <live root> <account> [--edited] [--stopped] [--split]
 
 The bot token and the account's Telegram id are read from the live root; pris itself is imported against
-a throwaway root, so the live database is only read. The running service is not involved: pressing Stop
-on the draft does nothing here.
+a throwaway root, so the live database is only read. The running service is not involved.
 
 --edited   show the live view the way a group gets it (a silent message that is edited, then deleted)
---stopped  end the turn in the middle, the way /stop or the Stop button does
+--stopped  end the turn in the middle, the way /stop does
 --split    answer the way a message split off into a session of its own is answered: as a reply to a
            sample message, marked New session
 """
