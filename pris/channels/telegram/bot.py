@@ -704,6 +704,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             image_names: list[str] = []
             attached_files: list[tuple[str, Path]] = []
             event_files: list[dict[str, str]] = []
+            # Messages echoing an audio's transcript; recorded to the session once it exists.
+            transcript_msg_ids: list[int] = []
 
             if msg.voice is not None or msg.audio is not None:
                 if cur_cfg.speech is None or cur_cfg.speech.groq_api_key is None:
@@ -721,6 +723,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 local_audio = uploads_dir / f"{uuid.uuid4().hex}{audio_suffix if audio_suffix else '.mp3'}"
                 await bot.download(media, destination=local_audio)
                 transcript = await transcribe_groq(cur_cfg, local_audio)
+                # The transcript goes back as a reply to the audio, in its chat or topic, before the turn starts.
+                for piece in pieces(transcript, str):
+                    sent = await send_api(bot, msg.reply(piece))
+                    transcript_msg_ids.append(sent.message_id)
                 said = f"{said}\n{transcript}".strip()
                 text = load_prompt("audio-transcript", text=text, transcript=transcript) if text else transcript
                 if msg.audio is not None:
@@ -830,6 +836,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             session_number = db.ensure_chat_session(ck, conversation_id)
             db.set_chat_state(ck, active_conversation_id=conversation_id)
             db.add_telegram_message(ck, msg.message_id, conversation_id)
+            for transcript_msg_id in transcript_msg_ids:
+                db.add_telegram_message(ck, transcript_msg_id, conversation_id)
 
             # The handler that follows this turn shows the steered message in its progress message and
             # delivers the answer. A turn that the web chat started has no such handler: this one follows it.
