@@ -226,7 +226,7 @@ def test_a_split_answer_replies_and_marks_new_session_in_live_view_and_summary()
         return initial_live, sent
 
     initial_live, sent_ids = asyncio.run(play())
-    assert "<footer>Session 13 (New) · 1s</footer>" in initial_live
+    assert "<footer>Session 13 (New) · m1 high · 1s</footer>" in initial_live
     answers = [m for m in calls if isinstance(m, SendRichMessage) and m.rich_message.markdown is not None]
     assert sent_ids == [100 + calls.index(m) + 1 for m in answers] and len(answers) == 1
     markdown = answers[0].rich_message.markdown
@@ -270,7 +270,7 @@ def test_a_plain_answer_neither_replies_nor_says_new_session_but_names_the_model
         return initial_live
 
     initial_live = asyncio.run(play())
-    assert "<footer>Session 4 · 1s</footer>" in initial_live
+    assert "<footer>Session 4 · m1 low · 1s</footer>" in initial_live
     assert len(calls) == 1 and calls[0].reply_parameters is None
     markdown = calls[0].rich_message.markdown
     assert markdown.startswith("the answer\n\n<details><summary><sup>Session 4 · m1 low<br>") and "(New)" not in markdown

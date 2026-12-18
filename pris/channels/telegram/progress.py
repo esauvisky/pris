@@ -197,7 +197,7 @@ class Progress:
         *,
         model: str,
         effort: str,
-        session_number: int,
+        session_number: int | None,
         new_session: bool = False,
     ) -> None:
         self._bot = bot
@@ -370,7 +370,9 @@ class Progress:
             lines.append(f"<s>{line}</s>" if failed == len(group) else line)
         return f"<footer>{'<br>'.join(lines)}</footer>"
 
-    def _session_label(self) -> str:
+    def _session_label(self) -> str | None:
+        if self._session_number is None:
+            return None
         return f"Session {self._session_number} (New)" if self._new_session else f"Session {self._session_number}"
 
     def _live(self, now: float) -> str:
@@ -380,7 +382,9 @@ class Progress:
         # The thinking block exists only in drafts.
         view = f"<tg-thinking>{headline}</tg-thinking>" if self._draft else f"<p><i>{headline}</i></p>"
         rows = [e for e in self._entries if not isinstance(e, _Thought)]
-        parts = [self._session_label()]
+        label = self._session_label()
+        parts = [label] if label is not None else []
+        parts.append(f"{self._model} {self._effort}")
         if rows:
             steps = sum(isinstance(e, _Step) for e in rows)
             if steps:
@@ -403,7 +407,9 @@ class Progress:
         failed = sum(s.state == "failed" for s in steps)
         duration = _format_duration(now - self._started)
         pending = len(brain.pending(BRAIN_DIR))
-        line1 = html.escape(f"{self._session_label()} · {self._model} {self._effort}", quote=False)
+        label = self._session_label()
+        header = f"{self._model} {self._effort}" if label is None else f"{label} · {self._model} {self._effort}"
+        line1 = html.escape(header, quote=False)
         metrics: list[str] = []
         if interrupted:
             metrics.append("Stopped")

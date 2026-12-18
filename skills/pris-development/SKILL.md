@@ -20,12 +20,12 @@ Top-level under `$PRIS_ROOT/src`:
 - `skills/`: shipped read-only skills (`pris-development/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
 
 Python package `pris/`:
-- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|user> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
+- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|user> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation, Telegram stale-topic cleanup loop).
 - `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
 - `pris/passwd.py`: account CLI (`python -m pris useradd ...`).
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
-- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
+- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications.
 - `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [# [prompt]]`, `/stop`, `/retry`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
@@ -43,7 +43,8 @@ Python package `pris/`:
 - `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).
 - `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).
 - `pris/channels/web/static/admin/`: admin panel hash-routed SPA (tabs include `#usage`, `#memory`, `#inbox`; `index.html`, `admin.css`, `admin.js`).
-- `pris/channels/telegram/bot.py`: aiogram bot, user auth, commands, inline keyboards, turn delivery (`deliver_turn_to_chat`, `run_continuation`).
+- `pris/channels/telegram/bot.py`: aiogram bot, user auth, commands, inline keyboards, turn delivery (`deliver_turn_to_chat`, `run_continuation`), DM threaded-mode topics (`_open_topic`: a message in "All" opens a named topic).
+- `pris/channels/telegram/topics.py`: topic titles from the `chat` subagent model (`generate_topic_title`, `prompts/topic-title.md`) and `topic_cleanup_loop` (an hourly `DeleteForumTopic` of DM topics idle past `telegram.stale_topic_days`; transcripts stay in SQLite).
 - `pris/channels/telegram/format.py`: answers as Telegram Rich Markdown, chunking, admin notices.
 - `pris/channels/telegram/progress.py`: the live step view of a turn (a draft in a private chat, an edited message elsewhere) and the folded trail under its answer.
 - `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`), late-reply webhook announcer, `voice.follow_up` webhook for replies that end with a question, and request merging (`voice.merge_seconds`, `voice.confirm_seconds`); every voice turn runs as the system user `voice`.

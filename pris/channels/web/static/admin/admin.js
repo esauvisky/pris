@@ -3553,11 +3553,23 @@ async function renderConfig(seq) {
   const tgEnabled = el("input", { type: "checkbox", checked: tgOn });
   const tgToken = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.bot_token : "", placeholder: "Telegram bot token" });
   const tgHome = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.home_channel : "", placeholder: "<chat_id> or <chat_id>:<topic_id>" });
+  const tgTopics = el("input", { type: "checkbox", checked: tgOn ? cfg.telegram.topics : true });
+  const tgStaleDays = el("input", {
+    type: "number",
+    min: "1",
+    step: "1",
+    placeholder: "Off",
+    value: tgOn ? (cfg.telegram.stale_topic_days !== null ? String(cfg.telegram.stale_topic_days) : "") : "7",
+    disabled: !(tgOn ? cfg.telegram.topics : true),
+  });
+  tgTopics.addEventListener("change", () => { tgStaleDays.disabled = !tgTopics.checked; });
   const tgFields = el(
     "div",
     { className: "form-grid", style: "margin-top:10px", hidden: !tgOn },
     el("div", { className: "field" }, el("label", { textContent: "Bot token" }), tgToken),
     el("div", { className: "field" }, el("label", { textContent: "Home channel" }), tgHome),
+    el("div", { className: "field full" }, el("label", { className: "check-field" }, tgTopics, el("span", { textContent: "Private chat topics (threaded mode; restart to apply)" }))),
+    el("div", { className: "field" }, el("label", { textContent: "Delete idle topics after (days, blank = never)" }), tgStaleDays),
   );
   tgEnabled.addEventListener("change", () => { tgFields.hidden = !tgEnabled.checked; });
 
@@ -3731,7 +3743,13 @@ async function renderConfig(seq) {
             };
           }
           const telegramPatch = tgEnabled.checked
-            ? { enabled: true, bot_token: tgToken.value, home_channel: tgHome.value.trim() }
+            ? {
+                enabled: true,
+                bot_token: tgToken.value,
+                home_channel: tgHome.value.trim(),
+                topics: tgTopics.checked,
+                stale_topic_days: tgStaleDays.value.trim() === "" ? null : Number(tgStaleDays.value),
+              }
             : { enabled: false };
 
           cfg = await api("/api/admin/config", {

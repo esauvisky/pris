@@ -14,12 +14,14 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import (
+    CreateForumTopic,
     EditMessageText,
     SendAudio,
     SendDocument,
     SendMessage,
     SendPhoto,
     SendVoice,
+    SetMySettings,
     TelegramMethod,
 )
 from aiogram.types import (
@@ -29,7 +31,9 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    LinkPreviewOptions,
     Message,
+    ReplyParameters,
     User as TgUser,
 )
 
@@ -42,6 +46,7 @@ from pris.channels.telegram.format import (
     tg_len,
 )
 from pris.channels.telegram.progress import Progress
+from pris.channels.telegram.topics import generate_topic_title
 from pris.core import db, decision, users, websessions
 from pris.core.commands import (
     COMMAND_RE,
@@ -90,6 +95,76 @@ class _Delivery:
 
 # chat key -> the turns being delivered to that chat.
 _deliveries: dict[str, list[_Delivery]] = {}
+
+
+async def _turn_effort(cfg: Config, history_conv: str | None, message: str, *, effort: str | None) -> str | None:
+    """The effort of a message that starts a turn: a chat's /effort override wins, else the decision model picks
+    one when that use is on."""
+    dec = cfg.decision
+    if dec is None or dec.efforts is None or effort is not None:
+        return effort
+    return await decision.pick_effort(cfg, history_conv, message)
+
+
+def _overrides(chat_key: str) -> tuple[str | None, str | None]:
+    """A chat's /model and /effort overrides; None where it has none."""
+    st = db.get_chat_state(chat_key)
+    return (None, None) if st is None else (st["model"], st["effort"])
+
+
+def _all_override_note(topics_on: bool, msg: Message, cmd: str, args: str, reply: str) -> str:
+    """A /model or /effort set in All lasts one message: the reply says so."""
+    if cmd in ("model", "effort") and args.strip() not in ("", "default") and _opens_topic(topics_on, msg):
+        return f"{reply}\n(next message in All only; its topic keeps it)"
+    return reply
+
+
+def _clear_overrides(chat_key: str) -> None:
+    """Drops a chat's /model and /effort overrides: All's are spent by the topic they opened."""
+    db.clear_chat_override(chat_key, "model")
+    db.clear_chat_override(chat_key, "effort")
+
+
+def _all_refusal(topics_on: bool, msg: Message, cmd: str) -> str | None:
+    """The reply to a command that acts on a session, typed in "All": there every message opens a topic, so All has
+    no session of its own to resume, stop or retry. None for any other command or place."""
+    if not _opens_topic(topics_on, msg):
+        return None
+    if cmd == "resume":
+        return "sessions are topics here: open the topic to continue it."
+    if cmd in ("stop", "retry"):
+        return f"turns run in topics here: send /{cmd} in the topic."
+    return None
+
+
+def _opens_topic(topics_on: bool, msg: Message) -> bool:
+    """A message typed in the private chat's "All" view while topics are on: the bot opens a topic for it.
+    Users cannot create topics themselves (allows_users_to_create_topics is off): Telegram clients do not
+    show a bot's rename of a topic the user created, so every topic is created by the bot with its name."""
+    return msg.chat.type == "private" and topics_on and _topic_id(msg) is None
+
+
+async def _open_topic(bot: Bot, cfg: Config, msg: Message, title_source: str) -> tuple[int, str]:
+    """Creates a topic named after `title_source` in msg's private chat and posts a link to it as a reply to
+    msg. Returns (topic id, title)."""
+    title = await generate_topic_title(cfg, title_source)
+    topic = await send_api(bot, CreateForumTopic(chat_id=msg.chat.id, name=title))
+    tid = topic.message_thread_id
+    db.upsert_telegram_topic(msg.chat.id, tid, name=title)
+    me = await bot.me()
+    link = f"https://t.me/{me.username}/{tid}"
+    await send_api(
+        bot,
+        SendMessage(
+            chat_id=msg.chat.id,
+            message_thread_id=_topic_id(msg),
+            text=f'started in <a href="{link}">{html.escape(title)}</a>',
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+            reply_parameters=ReplyParameters(message_id=msg.message_id, allow_sending_without_reply=True),
+        ),
+    )
+    return tid, title
 
 
 async def _send_question_msg(
@@ -204,7 +279,7 @@ async def deliver_turn_to_chat(
     started: Started,
     *,
     reply_to: int | None,
-    session_number: int,
+    session_number: int | None,
     new_session: bool,
     switched_session: bool,
 ) -> None:
@@ -251,7 +326,8 @@ async def deliver_turn_to_chat(
         cfg,
         model=started.model,
         effort=started.effort,
-        session_number=session_number,
+        # Inside a topic the topic itself is the session, so omit the "Session N" label.
+        session_number=None if topic_id is not None else session_number,
         new_session=new_session,
     )
     question_tasks: list[asyncio.Task] = []
@@ -378,8 +454,10 @@ async def run_continuation(
 def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     if cfg.telegram is None:
         raise RuntimeError("telegram is not configured")
-    # Only the bot token comes from the startup config; every update reads config.json again.
+    # Only the bot token and the topics switch come from the startup config; every update reads config.json again.
+    # Threaded mode is set in Telegram at startup (setup_bot_commands), so the switch takes effect on a restart.
     bot = Bot(token=cfg.telegram.bot_token)
+    topics_on = cfg.telegram.topics
     dp = Dispatcher()
     # aiogram runs every update as its own task; this serializes resolving and starting a chat's conversation.
     chat_locks: dict[str, asyncio.Lock] = {}
@@ -426,7 +504,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         tid: int | None,
         started: Started,
         *,
-        session_number: int,
+        session_number: int | None,
         new_session: bool,
         switched_session: bool,
     ) -> None:
@@ -459,6 +537,24 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 return
             await cb.answer(clip(f"error: {type(event.exception).__name__}: {event.exception}", 200), show_alert=True)
 
+    @dp.message(F.forum_topic_edited)
+    async def handle_topic_edited(msg: Message) -> None:
+        if _allowed_user(msg.from_user) is None:
+            return
+        tid = msg.message_thread_id
+        if tid is None:
+            return
+        edited = msg.forum_topic_edited
+        ck = _key(msg.chat.id, tid)
+        async with chat_locks.setdefault(ck, asyncio.Lock()):
+            if edited.name is not None:
+                db.upsert_telegram_topic(msg.chat.id, tid, name=edited.name)
+                st = db.get_chat_state(ck)
+                if st is not None and st["active_conversation_id"] is not None:
+                    db.set_conversation_title(st["active_conversation_id"], edited.name[:120])
+            else:
+                db.upsert_telegram_topic(msg.chat.id, tid)
+
     @dp.message(F.text.regexp(COMMAND_RE))
     async def handle_command(msg: Message) -> None:
         cur_cfg = load_config()
@@ -468,6 +564,58 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         cmd, args = parse_command(msg.text)
         ck = _chat_key(msg)
         tid = _topic_id(msg)
+        if tid is not None:
+            db.upsert_telegram_topic(msg.chat.id, tid)
+        refusal = _all_refusal(topics_on, msg, cmd)
+        if refusal is not None:
+            await reply_plain(bot, msg, refusal)
+            return
+        if cmd == "new" and msg.chat.type == "private" and topics_on:
+            s = args.strip()
+            prompt = s[1:-1].strip() if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1] else s
+            if not prompt:
+                await reply_plain(bot, msg, "type a message in All, or /new <prompt>, to start a topic.")
+                return
+            # The new topic keeps, for good, the /model and /effort overrides of the chat /new was typed in.
+            # All's overrides are one-shot: the topic they opened takes them and All returns to the defaults.
+            model, effort_override = _overrides(ck)
+            new_tid, title = await _open_topic(bot, cur_cfg, msg, prompt)
+            new_ck = _key(msg.chat.id, new_tid)
+            async with chat_locks.setdefault(new_ck, asyncio.Lock()):
+                conversation_id = str(uuid.uuid4())
+                effort = await _turn_effort(cur_cfg, None, prompt, effort=effort_override)
+                started = await start_or_steer(
+                    cur_cfg,
+                    conversation_id,
+                    source="telegram",
+                    actor=users.actor_for_user(user),
+                    prompt=prompt,
+                    images=[],
+                    user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
+                    model=model,
+                    effort=effort,
+                    title=title,
+                )
+                db.ensure_chat_session(new_ck, conversation_id)
+                db.set_chat_state(new_ck, active_conversation_id=conversation_id, model=model, effort=effort_override)
+                if tid is None:
+                    _clear_overrides(ck)
+                _collecting[conversation_id] += 1
+            try:
+                await deliver_turn_to_chat(
+                    bot,
+                    cur_cfg,
+                    msg.chat.id,
+                    new_tid,
+                    started,
+                    reply_to=None,
+                    session_number=None,
+                    new_session=True,
+                    switched_session=False,
+                )
+            finally:
+                _collecting[started.conversation_id] -= 1
+            return
         if cmd in ("new", "resume", "retry"):
             started: Started | None = None
             session_number = 0
@@ -483,15 +631,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
                     model = None if st is None else st["model"]
                     effort = None if st is None else st["effort"]
-                    if (
-                        not turn.undone
-                        and cur_cfg.decision is not None
-                        and cur_cfg.decision.efforts is not None
-                        and effort is None
-                        and not is_running(turn.conversation_id)
-                    ):
-                        effort = await decision.pick_effort(
-                            cur_cfg, None if turn.new_session else turn.conversation_id, turn.prompt
+                    # A /retry keeps the chat's effort.
+                    if not is_running(turn.conversation_id) and not turn.undone:
+                        effort = await _turn_effort(
+                            cur_cfg, None if turn.new_session else turn.conversation_id, turn.prompt, effort=effort
                         )
                     prompt = turn.prompt
                     if not turn.undone and msg.chat.type != "private":
@@ -506,7 +649,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         user_event=turn.user_event,
                         model=model,
                         effort=effort,
-                    )
+                        )
                     session_number = db.ensure_chat_session(ck, turn.conversation_id)
                     db.set_chat_state(ck, active_conversation_id=turn.conversation_id)
                     db.add_telegram_message(ck, msg.message_id, turn.conversation_id)
@@ -528,7 +671,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 return
         else:
             res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
-        await reply_plain(bot, msg, res.reply, reply_markup=_choices_markup(res.choices))
+        reply = _all_override_note(topics_on, msg, cmd, args, res.reply)
+        await reply_plain(bot, msg, reply, reply_markup=_choices_markup(res.choices))
 
     @dp.callback_query(F.data.startswith("ans:"))
     async def handle_question_callback(callback: CallbackQuery) -> None:
@@ -617,6 +761,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             raise ValueError(f"Invalid callback command: {command_text!r}")
         cmd, args = parsed
         msg = callback.message
+        refusal = _all_refusal(topics_on, msg, cmd)
+        if refusal is not None:
+            await callback.answer(refusal, show_alert=True)
+            return
         ck = _chat_key(msg)
         if cmd in ("new", "resume", "retry"):
             async with chat_locks.setdefault(ck, asyncio.Lock()):
@@ -624,16 +772,17 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         else:
             res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         markup = _choices_markup(res.choices)
-        if tg_len(res.reply) <= MAX_TG_LEN:
-            if res.reply != msg.text or markup != msg.reply_markup:
+        reply = _all_override_note(topics_on, msg, cmd, args, res.reply)
+        if tg_len(reply) <= MAX_TG_LEN:
+            if reply != msg.text or markup != msg.reply_markup:
                 await send_api(bot, EditMessageText(
                     chat_id=msg.chat.id,
                     message_id=msg.message_id,
-                    text=res.reply,
+                    text=reply,
                     reply_markup=markup,
                 ))
         else:
-            chunks = list(pieces(res.reply, str))
+            chunks = list(pieces(reply, str))
             await send_api(bot, EditMessageText(
                 chat_id=msg.chat.id,
                 message_id=msg.message_id,
@@ -661,23 +810,29 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
 
         ck = _chat_key(msg)
         tid = _topic_id(msg)
+        opens_topic = _opens_topic(topics_on, msg)
         async with chat_locks.setdefault(ck, asyncio.Lock()):
+            topic_row = db.upsert_telegram_topic(msg.chat.id, tid) if tid is not None else None
             st = db.get_chat_state(ck)
-            conv_id = None if st is None else st["active_conversation_id"]
+            # A message that opens a topic starts a new conversation there; All holds no conversation of its own.
+            conv_id = None if st is None or opens_topic else st["active_conversation_id"]
             # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
-            model = None if st is None else st["model"]
-            effort = None if st is None else st["effort"]
+            # All's overrides are one-shot: the next message typed in All runs on them, the topic it opens keeps
+            # them for good, and All returns to the defaults (which only the admin panel changes).
+            model, effort_override = _overrides(ck)
+            effort = effort_override
 
             active_conv_id = conv_id
             # A reply to a message of a session goes to that session, whichever one the chat is in now.
             # reply_to_message is set only on a reply; a message no session was recorded for (a cron
             # delivery, a topic's service message) leaves the reply to the chat's session.
             replied_conv = None
-            if msg.reply_to_message is not None:
+            if msg.reply_to_message is not None and not opens_topic:
                 replied_conv = db.telegram_message_conversation(ck, msg.reply_to_message.message_id)
             if replied_conv is not None:
                 conv_id = replied_conv
-            elif conv_id is not None and not is_running(conv_id):
+            elif conv_id is not None and tid is None and not is_running(conv_id):
+                # Non-topic chats reset on idle/daily cutoff; topics keep one persistent session until deleted.
                 now = time.time()
                 last = db.get_conversation(conv_id)["last_activity_at"]
                 last_dt = datetime.fromtimestamp(last, tz=cur_cfg.timezone)
@@ -788,14 +943,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
 
             # A message that starts a turn may get its effort from the decision model; one steered into a
             # running turn keeps that turn's, and a chat's /effort override always wins.
-            if (
-                cur_cfg.decision is not None
-                and cur_cfg.decision.efforts is not None
-                and effort is None
-                and not is_running(conversation_id)
-            ):
-                effort = await decision.pick_effort(
-                    cur_cfg, None if new_session else conversation_id, said if said else text
+            if not is_running(conversation_id):
+                effort = await _turn_effort(
+                    cur_cfg, None if new_session else conversation_id, said if said else text, effort=effort
                 )
 
             prompt = text
@@ -821,6 +971,14 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             # the speaker named in that turn's system prompt.
             if msg.chat.type != "private":
                 prompt = load_prompt("telegram-sender", user_name=user.name, text=prompt)
+            explicit_title = topic_row["name"][:120] if topic_row is not None and topic_row["name"] else None
+            # A message typed in "All" opens a topic: the turn and its answer go there, and the message is recorded
+            # under the topic's key, so a restart or an edit of it finds the topic. Only All's overrides are cleared.
+            msg_ck = ck
+            if opens_topic:
+                tid, title = await _open_topic(bot, cur_cfg, msg, said if said else text)
+                ck = _key(msg.chat.id, tid)
+                explicit_title = title
 
             started = await start_or_steer(
                 cur_cfg,
@@ -829,12 +987,24 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 actor=users.actor_for_user(user),
                 prompt=prompt,
                 images=images,
-                user_event={"type": "user", "text": text, "images": image_names, "files": event_files, "at": time.time()},
+                user_event={
+                    "type": "user",
+                    "text": text,
+                    "images": image_names,
+                    "files": event_files,
+                    "at": time.time(),
+                    "tg_message_id": msg.message_id,
+                },
                 model=model,
                 effort=effort,
+                title=explicit_title,
             )
             session_number = db.ensure_chat_session(ck, conversation_id)
-            db.set_chat_state(ck, active_conversation_id=conversation_id)
+            if opens_topic:
+                db.set_chat_state(ck, active_conversation_id=conversation_id, model=model, effort=effort_override)
+                _clear_overrides(msg_ck)
+            else:
+                db.set_chat_state(ck, active_conversation_id=conversation_id)
             db.add_telegram_message(ck, msg.message_id, conversation_id)
             for transcript_msg_id in transcript_msg_ids:
                 db.add_telegram_message(ck, transcript_msg_id, conversation_id)
@@ -858,5 +1028,16 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     return bot, dp
 
 
-async def setup_bot_commands(bot: Bot) -> None:
+async def setup_bot_commands(bot: Bot, cfg: Config) -> None:
     await bot.set_my_commands([BotCommand(command=name, description=desc) for name, desc in KNOWN_COMMANDS])
+    if cfg.telegram is not None:
+        topics = cfg.telegram.topics
+        await send_api(
+            bot,
+            # Users never create topics: Telegram clients do not show a bot's rename of one they created, so
+            # the bot creates every topic with its name (_open_topic).
+            SetMySettings(
+                has_topics_enabled=topics,
+                allows_users_to_create_topics=False,
+            ),
+        )

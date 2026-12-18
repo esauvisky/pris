@@ -94,10 +94,17 @@ class WebConfig:
     url: str | None  # public URL of the web chat and admin panel, e.g. https://pris.example.com
 
 
+DEFAULT_STALE_TOPIC_DAYS = 7
+
+
 @dataclass(frozen=True)
 class TelegramConfig:
     bot_token: str
     home_channel: str
+    # Private chat threaded mode (Bot API has_topics_enabled / allows_users_to_create_topics).
+    topics: bool = False
+    # Idle days after which a Telegram topic is deleted via deleteForumTopic; None disables cleanup.
+    stale_topic_days: int | None = DEFAULT_STALE_TOPIC_DAYS
 
 
 @dataclass(frozen=True)
@@ -443,10 +450,29 @@ def _parse_web(raw_web: dict) -> WebConfig:
     )
 
 
+def _parse_stale_topic_days(value) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("telegram.stale_topic_days must be a whole number of days >= 1 or null")
+    return value
+
+
 def _parse_telegram(raw_tg: dict) -> TelegramConfig:
+    # topics and stale_topic_days are optional by design.
+    topics = raw_tg["topics"] if "topics" in raw_tg else False
+    if not isinstance(topics, bool):
+        raise ValueError("telegram.topics must be a bool")
+    stale_days = (
+        _parse_stale_topic_days(raw_tg["stale_topic_days"])
+        if "stale_topic_days" in raw_tg
+        else DEFAULT_STALE_TOPIC_DAYS
+    )
     return TelegramConfig(
         bot_token=raw_tg["bot_token"],
         home_channel=str(raw_tg["home_channel"]),
+        topics=topics,
+        stale_topic_days=stale_days,
     )
 
 
@@ -869,6 +895,8 @@ def masked_config_view(cfg: Config) -> dict:
             "enabled": True,
             "bot_token": SECRET_MASK,
             "home_channel": cfg.telegram.home_channel,
+            "topics": cfg.telegram.topics,
+            "stale_topic_days": cfg.telegram.stale_topic_days,
         }
     )
     def webhook_view(hook: VoiceAnnounceConfig | None) -> dict | None:
@@ -1161,8 +1189,9 @@ def _update_config_sections(patch: dict) -> Config:
         if _is_disabled_section(tg):
             raw.pop("telegram", None)
         else:
-            if not isinstance(tg, dict) or "bot_token" not in tg or "home_channel" not in tg:
-                raise ValueError("telegram must have bot_token and home_channel")
+            required = ("bot_token", "home_channel", "topics", "stale_topic_days")
+            if not isinstance(tg, dict) or any(key not in tg for key in required):
+                raise ValueError(f"telegram must have {', '.join(required)}")
             bot_token = tg["bot_token"]
             if bot_token == SECRET_MASK:
                 if cfg.telegram is None:
@@ -1175,7 +1204,16 @@ def _update_config_sections(patch: dict) -> Config:
             home_channel = str(tg["home_channel"]).strip()
             if not home_channel:
                 raise ValueError("telegram.home_channel must not be empty")
-            raw["telegram"] = {"bot_token": bot_token, "home_channel": home_channel}
+            topics = tg["topics"]
+            if not isinstance(topics, bool):
+                raise ValueError("telegram.topics must be a bool")
+            stale_days = _parse_stale_topic_days(tg["stale_topic_days"])
+            raw["telegram"] = {
+                "bot_token": bot_token,
+                "home_channel": home_channel,
+                "topics": topics,
+                "stale_topic_days": stale_days,
+            }
 
     if "voice" in patch:
         voice = patch["voice"]

@@ -166,6 +166,16 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations (id),
     PRIMARY KEY (chat_key, seq)
 );
+CREATE TABLE IF NOT EXISTS telegram_topics (
+    chat_id          INTEGER NOT NULL,
+    topic_id         INTEGER NOT NULL,
+    name             TEXT NOT NULL,
+    created_at       REAL NOT NULL,
+    last_activity_at REAL NOT NULL,
+    deleted_at       REAL,                         -- NULL while live on Telegram
+    PRIMARY KEY (chat_id, topic_id)
+);
+CREATE INDEX IF NOT EXISTS telegram_topics_active ON telegram_topics (deleted_at, last_activity_at);
 """
 
 class _ThreadLocalConn:
@@ -232,6 +242,12 @@ def set_conversation_session(conversation_id: str, session_id: str, resume_at: s
         "UPDATE conversations SET session_id = ?, resume_at = ? WHERE id = ?",
         (session_id, resume_at, conversation_id),
     )
+    if cur.rowcount == 0:
+        raise KeyError(conversation_id)
+
+
+def set_conversation_title(conversation_id: str, title: str) -> None:
+    cur = _conn.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
     if cur.rowcount == 0:
         raise KeyError(conversation_id)
 
@@ -1125,6 +1141,54 @@ def chat_key_for_conversation(conversation_id: str) -> str | None:
         (conversation_id,),
     ).fetchone()
     return None if row is None else row["chat_key"]
+
+
+def get_telegram_topic(chat_id: int, topic_id: int) -> dict | None:
+    row = _conn.execute(
+        "SELECT * FROM telegram_topics WHERE chat_id = ? AND topic_id = ?",
+        (chat_id, topic_id),
+    ).fetchone()
+    return None if row is None else dict(row)
+
+
+def upsert_telegram_topic(chat_id: int, topic_id: int, *, name: str | None = None) -> dict:
+    """Records a Telegram topic on first sight, or marks it active (and live) again. `name` replaces its
+    name; None keeps the stored one ("" for a topic first seen without a name)."""
+    now = time.time()
+    _conn.execute(
+        "INSERT INTO telegram_topics (chat_id, topic_id, name, created_at, last_activity_at, deleted_at) "
+        "VALUES (?, ?, ?, ?, ?, NULL) "
+        "ON CONFLICT (chat_id, topic_id) DO UPDATE SET last_activity_at = excluded.last_activity_at, deleted_at = NULL",
+        (chat_id, topic_id, "" if name is None else name, now, now),
+    )
+    if name is not None:
+        _conn.execute(
+            "UPDATE telegram_topics SET name = ? WHERE chat_id = ? AND topic_id = ?",
+            (name, chat_id, topic_id),
+        )
+    row = _conn.execute(
+        "SELECT * FROM telegram_topics WHERE chat_id = ? AND topic_id = ?",
+        (chat_id, topic_id),
+    ).fetchone()
+    return dict(row)
+
+
+def stale_telegram_topics(cutoff_ts: float) -> list[dict]:
+    """Live bot-DM topics whose last_activity_at is older than `cutoff_ts`, oldest first. A private chat's id is the
+    user's id, always positive; a group forum's id is negative, and its topics belong to the group."""
+    rows = _conn.execute(
+        "SELECT * FROM telegram_topics WHERE chat_id > 0 AND deleted_at IS NULL AND last_activity_at < ? "
+        "ORDER BY last_activity_at ASC",
+        (cutoff_ts,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def mark_telegram_topic_deleted(chat_id: int, topic_id: int) -> None:
+    _conn.execute(
+        "UPDATE telegram_topics SET deleted_at = ? WHERE chat_id = ? AND topic_id = ?",
+        (time.time(), chat_id, topic_id),
+    )
 
 
 def ensure_chat_session(chat_key: str, conversation_id: str) -> int:
