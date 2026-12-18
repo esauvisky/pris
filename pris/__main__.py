@@ -67,7 +67,6 @@ async def main() -> None:
         from aiogram.exceptions import TelegramNetworkError
 
         from pris.channels.telegram.bot import build_telegram_bot, setup_bot_commands
-        from pris.channels.telegram.topics import topic_cleanup_loop
 
         bot, dp = build_telegram_bot(cfg)
         status.set_channel_state("telegram", "starting")
@@ -120,7 +119,6 @@ async def main() -> None:
         telegram_setup = asyncio.create_task(_setup_telegram(), name="telegram-setup")
         telegram_task = asyncio.create_task(_telegram(), name="telegram")
         tasks.append(telegram_task)
-        tasks.append(asyncio.create_task(topic_cleanup_loop(bot, stop_event, telegram_setup), name="telegram-topics"))
 
         if cfg.cron_enabled:
             from pris.channels.cron import scheduler_loop

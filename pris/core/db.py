@@ -1144,10 +1144,11 @@ def telegram_message_owner(chat_id: int, message_id: int) -> tuple[str, str] | N
 
 
 def chat_key_for_conversation(conversation_id: str) -> str | None:
-    """The Telegram chat the conversation's newest recorded message is in, or None when it has none. A chat
-    runs several conversations at once, so chat_state's active one does not answer this."""
+    """The chat the conversation is a numbered session of (chat_sessions), or None when it is in none. Numbered
+    as its first turn starts, before any message of it is recorded. A chat runs several conversations at once,
+    so chat_state's active one does not answer this."""
     row = _conn.execute(
-        "SELECT chat_key FROM telegram_messages WHERE conversation_id = ? ORDER BY message_id DESC LIMIT 1",
+        "SELECT chat_key FROM chat_sessions WHERE conversation_id = ?",
         (conversation_id,),
     ).fetchone()
     return None if row is None else row["chat_key"]
@@ -1181,24 +1182,6 @@ def upsert_telegram_topic(chat_id: int, topic_id: int, *, name: str | None = Non
         (chat_id, topic_id),
     ).fetchone()
     return dict(row)
-
-
-def stale_telegram_topics(cutoff_ts: float) -> list[dict]:
-    """Live bot-DM topics whose last_activity_at is older than `cutoff_ts`, oldest first. A private chat's id is the
-    user's id, always positive; a group forum's id is negative, and its topics belong to the group."""
-    rows = _conn.execute(
-        "SELECT * FROM telegram_topics WHERE chat_id > 0 AND deleted_at IS NULL AND last_activity_at < ? "
-        "ORDER BY last_activity_at ASC",
-        (cutoff_ts,),
-    ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def mark_telegram_topic_deleted(chat_id: int, topic_id: int) -> None:
-    _conn.execute(
-        "UPDATE telegram_topics SET deleted_at = ? WHERE chat_id = ? AND topic_id = ?",
-        (time.time(), chat_id, topic_id),
-    )
 
 
 def ensure_chat_session(chat_key: str, conversation_id: str) -> int:
@@ -1257,34 +1240,19 @@ def chat_session_by_number(chat_key: str, seq: int) -> dict | None:
     return None if row is None else dict(row)
 
 
-def recent_chat_sessions(
-    chat_key: str,
-    *,
-    exclude: str | None = None,
-    since: float | None = None,
-    limit: int = 10,
-) -> list[dict]:
+def recent_chat_sessions(chat_key: str, *, limit: int) -> list[dict]:
     """Newest numbered sessions of `chat_key` as `{seq, conversation_id, title, last_activity_at}`,
     ordered by `last_activity_at DESC`."""
-    clauses = ["cs.chat_key = ?"]
-    params: list = [chat_key]
-    if exclude is not None:
-        clauses.append("cs.conversation_id != ?")
-        params.append(exclude)
-    if since is not None:
-        clauses.append("c.last_activity_at >= ?")
-        params.append(since)
-    params.append(limit)
     rows = _conn.execute(
-        f"""
+        """
         SELECT cs.seq, cs.conversation_id, c.title, c.last_activity_at
         FROM chat_sessions cs
         JOIN conversations c ON c.id = cs.conversation_id
-        WHERE {' AND '.join(clauses)}
+        WHERE cs.chat_key = ?
         ORDER BY c.last_activity_at DESC
         LIMIT ?
         """,
-        params,
+        (chat_key, limit),
     ).fetchall()
     return [dict(r) for r in rows]
 

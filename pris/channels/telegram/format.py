@@ -36,6 +36,12 @@ INLINE_CODE = re.compile(r"`([^`\n]+)`")
 # What prose can hold that changes how Telegram reads it: a Markdown link, an HTML tag (an autolink
 # is one), a bare URL, a dollar sign.
 _PROSE_TOKEN = re.compile(r"\[[^\]\n]*\]\([^)\n]*\)|<[^>\n]*>|https?://[^\s<>]+|\$")
+# The <...> spans of prose that reach Telegram as markup: its formatting tags and an autolink.
+_PROSE_TAG = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|blockquote|tg-spoiler|tg-emoji)(?:\s[^>]*)?>"
+    r'|<span class="tg-spoiler">|</span>|<https?://[^\s<>]+>',
+    re.IGNORECASE,
+)
 
 
 async def send_api[T](bot: Bot, method: TelegramMethod[T]) -> T:
@@ -87,7 +93,10 @@ def _prose_token(match: re.Match[str]) -> str:
         label, destination = token.split("](", 1)
         return label.replace("$", "\\$") + "](" + destination
     if token.startswith("<"):
-        return token
+        if _PROSE_TAG.fullmatch(token):
+            return token
+        # Any other span is text, shown as written: a placeholder such as <automation_id>.
+        return "\\<" + _PROSE_TOKEN.sub(_prose_token, token[1:])
     # A bare URL. Entity detection is off, so that an address or a number in a step is not a link;
     # the autolink form is what makes a URL one. Punctuation after it belongs to the sentence.
     url = token.rstrip(".,;:!?*_~'\"")
@@ -184,10 +193,13 @@ def copy_blocks(text: str) -> tuple[InlineKeyboardMarkup | None, list[str]]:
     return (InlineKeyboardMarkup(inline_keyboard=rows) if rows else None), long
 
 
-async def send_copy_messages(bot: Bot, chat_id: int, topic_id: int | None, blocks: list[str]) -> None:
-    """Sends each block too long for a copy button as a plain message, which copies whole on a long press."""
-    for block in blocks:
-        await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=block))
+async def send_copy_messages(bot: Bot, chat_id: int, topic_id: int | None, blocks: list[str]) -> list[int]:
+    """Sends each block too long for a copy button as a plain message, which copies whole on a long press.
+    Returns the ids of the messages sent."""
+    return [
+        (await send_api(bot, SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=block))).message_id
+        for block in blocks
+    ]
 
 
 async def send_answer(bot: Bot, chat_id: int, topic_id: int | None, text: str) -> None:

@@ -1,8 +1,11 @@
 import asyncio
 import types
 
-from aiogram.methods import SendRichMessageDraft
+import pytest
+from aiogram.exceptions import TelegramBadRequest, TelegramServerError
+from aiogram.methods import DeleteMessage, SendMessage, SendRichMessage, SendRichMessageDraft
 
+from pris.channels.telegram import format as tg_format
 from pris.channels.telegram import progress
 from pris.channels.telegram.progress import Progress
 from pris.core.config import load_config
@@ -119,3 +122,63 @@ def test_private_chat_draft_omits_stop_button():
     assert isinstance(calls[0], SendRichMessageDraft)
     assert calls[0].can_stop is None
     assert calls[0].keep_on_stop is None
+
+
+def test_answer_prose_keeps_telegram_tags_and_shows_any_other_angle_brackets_as_written():
+    md = tg_format.answer_markdown(
+        'set <id_da_automacao> to <b>on</b> for <cost $5>, see <https://t.me/x>, <a href="https://t.me">t</a>,\n'
+        '<tg-spoiler>s</tg-spoiler> <span class="tg-spoiler">t</span> <br> <script>x</script> <span> `<kept>`'
+    )
+    assert md == [
+        'set \\<id_da_automacao> to <b>on</b> for \\<cost \\$5>, see <https://t.me/x>, <a href="https://t.me">t</a>,  \n'
+        '<tg-spoiler>s</tg-spoiler> <span class="tg-spoiler">t</span> \\<br> \\<script>x\\</script> \\<span> `<kept>`'
+    ]
+
+
+def _finishing(delete_error: Exception | None) -> tuple[Progress, list]:
+    calls = []
+
+    async def fake_bot(method):
+        calls.append(method)
+        if isinstance(method, DeleteMessage) and delete_error is not None:
+            raise delete_error
+        return types.SimpleNamespace(message_id=len(calls))
+
+    p = Progress(fake_bot, -5, None, load_config(), model="m1", effort="low", session_number=4)
+    # The live message the turn showed while it ran.
+    p._message_id = 99
+    return p, calls
+
+
+def test_finish_returns_the_ids_of_long_copy_blocks_too():
+    async def play() -> tuple[list[int], list]:
+        p, calls = _finishing(None)
+        sent_ids = await p.finish("draft:\n```text\n" + "x" * 300 + "\n```", interrupted=False)
+        return sent_ids, calls
+
+    sent_ids, calls = asyncio.run(play())
+    copies = [i + 1 for i, m in enumerate(calls) if isinstance(m, SendMessage)]
+    answers = [i + 1 for i, m in enumerate(calls) if isinstance(m, SendRichMessage)]
+    assert len(copies) == 1 and calls[copies[0] - 1].text == "x" * 300 and sent_ids == answers + copies
+    assert isinstance(calls[-1], DeleteMessage)
+
+
+def test_finish_skips_a_live_message_the_user_already_deleted():
+    async def play() -> list[int]:
+        p, _ = _finishing(TelegramBadRequest(method=DeleteMessage(chat_id=-5, message_id=99), message="Bad Request: message to delete not found"))
+        return await p.finish("done", interrupted=False)
+
+    assert asyncio.run(play()) == [1]
+
+
+@pytest.mark.parametrize("error", [
+    TelegramBadRequest(method=DeleteMessage(chat_id=-5, message_id=99), message="Bad Request: message can't be deleted"),
+    TelegramServerError(method=DeleteMessage(chat_id=-5, message_id=99), message="Internal Server Error"),
+])
+def test_finish_raises_any_other_failure_to_delete_the_live_message(error):
+    async def play() -> None:
+        p, _ = _finishing(error)
+        await p.finish("done", interrupted=False)
+
+    with pytest.raises(type(error)):
+        asyncio.run(play())

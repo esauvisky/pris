@@ -161,6 +161,8 @@ def test_telegram_messages_name_their_session():
     assert db.telegram_message_conversation(chat_key, 99) is None
     assert db.telegram_message_conversation("1", 11) is None
     # Both sessions run in the chat; neither needs to be its active one.
+    db.ensure_chat_session(chat_key, first)
+    db.ensure_chat_session(chat_key, second)
     assert db.chat_key_for_conversation(first) == chat_key and db.chat_key_for_conversation(second) == chat_key
     assert db.chat_key_for_conversation(str(uuid.uuid4())) is None
 
@@ -828,10 +830,10 @@ def test_chat_sessions_numbering_and_recent_window():
     assert db.chat_session_number(cids[1]) == 2
     assert db.chat_session_by_number(chat_key, 2)["conversation_id"] == cids[1]
     assert db.chat_session_by_number(chat_key, 99) is None
-    # Make session 1 older than 24h.
+    # Newest activity first; session 1 is the oldest.
     db._conn.execute("UPDATE conversations SET last_activity_at = last_activity_at - 90000 WHERE id = ?", (cids[0],))
-    recent = db.recent_chat_sessions(chat_key, exclude=cids[2], since=datetime.now(timezone.utc).timestamp() - 86400, limit=5)
-    assert [r["seq"] for r in recent] == [2]
+    assert [r["seq"] for r in db.recent_chat_sessions(chat_key, limit=5)][-1] == 1
+    assert len(db.recent_chat_sessions(chat_key, limit=2)) == 2
 
 
 def test_new_and_resume_commands_keep_running_turns_and_launch_or_switch(admin, fake_run, monkeypatch):

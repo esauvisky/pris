@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.methods import DeleteMessage, EditMessageText, SendRichMessage, SendRichMessageDraft
 from aiogram.types import InputRichMessage, ReplyParameters
 
@@ -543,15 +543,15 @@ class Progress:
                 reply_markup=markup if i == len(messages) - 1 else None,
             ))
             sent_ids.append(sent.message_id)
-        await send_copy_messages(self._bot, self._chat_id, self._topic_id, long)
+        sent_ids += await send_copy_messages(self._bot, self._chat_id, self._topic_id, long)
 
         if self._message_id is not None:
             try:
                 await send_api(self._bot, DeleteMessage(chat_id=self._chat_id, message_id=self._message_id))
-            except TelegramAPIError:
-                # The edited message is replaced by the one just sent. One the user already deleted must
-                # not cost the files and notices that follow the answer.
-                log.exception("Live message of chat %s was not deleted", self._chat_id)
+            except TelegramBadRequest as e:
+                # The edited message is replaced by the one just sent; the user may have deleted it already.
+                if "message to delete not found" not in e.message:
+                    raise
         return sent_ids
 
     def stop(self) -> None:

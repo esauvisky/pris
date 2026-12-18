@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 import time
 import types
@@ -6,15 +7,14 @@ import uuid
 
 import httpx
 import pytest
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import CreateForumTopic, DeleteForumTopic, SendMessage, SendRichMessage, SetMySettings
+from aiogram.methods import CreateForumTopic, SendMessage, SendRichMessage, SetMySettings
 
 from pris.channels import cron
 from pris.channels.telegram import bot as tg_bot
 from pris.channels.telegram import format as tg_format
 from pris.channels.telegram import topics
 from pris.channels.telegram.progress import Progress
-from pris.core import db, runtime
+from pris.core import db, restart, runtime
 from pris.core.config import CONFIG_PATH, load_config
 
 
@@ -32,24 +32,17 @@ def _serve(monkeypatch, handler):
 
 def test_telegram_topics_config_roundtrip_and_validation(admin_client):
     view = admin_client.get("/api/admin/config").json()["telegram"]
-    assert view["enabled"] is True and view["topics"] is True and view["stale_topic_days"] == 7
+    assert view["enabled"] is True and view["topics"] is True
 
-    saved = admin_client.put("/api/admin/config", json={"telegram": view | {"topics": False, "stale_topic_days": None}})
+    saved = admin_client.put("/api/admin/config", json={"telegram": view | {"topics": False}})
     assert saved.status_code == 200
-    assert saved.json()["telegram"]["topics"] is False and saved.json()["telegram"]["stale_topic_days"] is None
-    assert load_config().telegram.topics is False and load_config().telegram.stale_topic_days is None
+    assert saved.json()["telegram"]["topics"] is False
+    assert load_config().telegram.topics is False
 
-    saved = admin_client.put("/api/admin/config", json={"telegram": view | {"topics": True, "stale_topic_days": 14}})
-    assert saved.status_code == 200 and load_config().telegram.stale_topic_days == 14
+    saved = admin_client.put("/api/admin/config", json={"telegram": view | {"topics": True}})
+    assert saved.status_code == 200 and load_config().telegram.topics is True
 
-    for bad in (
-        view | {"topics": "yes"},
-        view | {"stale_topic_days": 0},
-        view | {"stale_topic_days": -3},
-        view | {"stale_topic_days": True},
-        view | {"stale_topic_days": 2.5},
-    ):
-        assert admin_client.put("/api/admin/config", json={"telegram": bad}).status_code == 400, bad
+    assert admin_client.put("/api/admin/config", json={"telegram": view | {"topics": "yes"}}).status_code == 400
 
 
 def test_setup_bot_commands_syncs_topics_setting():
@@ -123,20 +116,22 @@ def _tg_cfg(cfg):
         bot_token="123456:TESTTOKEN",
         home_channel=cfg.telegram.home_channel,
         topics=cfg.telegram.topics,
-        stale_topic_days=cfg.telegram.stale_topic_days,
     )
     return types.SimpleNamespace(**{**cfg.__dict__, "telegram": tg, "decision": None})
+
+
+# Topic ids handed out by the fake CreateForumTopic: unique across tests, which share one database.
+_topic_ids = itertools.count(9100)
 
 
 def _fakes(monkeypatch, bot, *, titles):
     """Fakes Telegram, the title model and the turn runtime; returns the lists the fakes fill."""
     rec = types.SimpleNamespace(created=[], sent=[], started=[], delivered=[], titled=[])
-    next_tid = iter(range(9100, 9200))
     title_iter = iter(titles)
 
     async def fake_send_api(_bot, method):
         if isinstance(method, CreateForumTopic):
-            tid = next(next_tid)
+            tid = next(_topic_ids)
             rec.created.append((method.chat_id, method.name, tid))
             return types.SimpleNamespace(message_thread_id=tid, name=method.name)
         rec.sent.append(method)
@@ -204,39 +199,40 @@ def test_a_message_in_all_opens_a_named_topic_and_topics_keep_their_session(admi
         # 1. Typed in "All": the bot creates a topic named by the model, links it there, and runs the turn in it.
         await handlers["handle_message"](_tg_msg(uid, message_id=11, text="the pool pump is humming loudly"))
         assert rec.titled == ["the pool pump is humming loudly"]
-        assert rec.created == [(uid, "Pool Pump Noise", 9100)]
+        tid = rec.created[0][2]
+        assert rec.created == [(uid, "Pool Pump Noise", tid)]
         link = rec.sent[0]
         assert link.message_thread_id is None and link.reply_parameters.message_id == 11
-        assert "https://t.me/pris_test_bot/9100" in link.text and "Pool Pump Noise" in link.text
+        assert f"https://t.me/pris_test_bot/{tid}" in link.text and "Pool Pump Noise" in link.text
         cid1, title, model = rec.started[0]
         assert title == "Pool Pump Noise" and model == "override-x"
-        assert rec.delivered[0][:3] == (uid, 9100, cid1)
-        topic_state = db.get_chat_state(f"{uid}:9100")
+        assert rec.delivered[0][:3] == (uid, tid, cid1)
+        topic_state = db.get_chat_state(f"{uid}:{tid}")
         assert topic_state["active_conversation_id"] == cid1 and topic_state["model"] == "override-x"
         assert db.get_chat_state(str(uid))["model"] is None
-        assert db.get_telegram_topic(uid, 9100)["name"] == "Pool Pump Noise"
+        assert db.get_telegram_topic(uid, tid)["name"] == "Pool Pump Noise"
         # The opening message is recorded under the topic, so a restart or an edit of it goes there.
-        assert db.telegram_message_conversation(f"{uid}:9100", 11) == cid1
+        assert db.telegram_message_conversation(f"{uid}:{tid}", 11) == cid1
         assert db.telegram_message_conversation(str(uid), 11) is None
-        assert db.telegram_message_owner(uid, 11) == (f"{uid}:9100", cid1)
+        assert db.telegram_message_owner(uid, 11) == (f"{uid}:{tid}", cid1)
 
         # 2. Inside the topic, 48 h later: the same session, no new topic, no new title.
         db._conn.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (time.time() - 48 * 3600, cid1))
-        await handlers["handle_message"](_tg_msg(uid, message_id=12, text="still noisy", is_topic_message=True, message_thread_id=9100))
+        await handlers["handle_message"](_tg_msg(uid, message_id=12, text="still noisy", is_topic_message=True, message_thread_id=tid))
         assert rec.started[1][0] == cid1 and len(rec.created) == 1 and len(rec.titled) == 1
         assert rec.started[1][2] == "override-x"
 
         # 3. Another message in "All" opens a second topic, never the first one's session.
         await handlers["handle_message"](_tg_msg(uid, message_id=13, text="close the garage"))
-        assert rec.created[1] == (uid, "Garage Door", 9101)
+        assert rec.created[1] == (uid, "Garage Door", tid + 1)
         assert rec.started[2][0] != cid1 and rec.started[2][2] is None
 
         # 4. A group forum rename (service message) syncs to the topic and its conversation.
         await handlers["handle_topic_edited"](
-            _tg_msg(uid, message_id=14, is_topic_message=True, message_thread_id=9100,
+            _tg_msg(uid, message_id=14, is_topic_message=True, message_thread_id=tid,
                     forum_topic_edited=types.SimpleNamespace(name="Pool Pump Fix"))
         )
-        assert db.get_telegram_topic(uid, 9100)["name"] == "Pool Pump Fix"
+        assert db.get_telegram_topic(uid, tid)["name"] == "Pool Pump Fix"
         assert db.get_conversation(cid1)["title"] == "Pool Pump Fix"
 
     asyncio.run(play())
@@ -262,7 +258,35 @@ def test_non_topic_chats_keep_the_idle_reset(admin, monkeypatch):
     asyncio.run(play())
 
 
-def test_new_command_creates_a_named_topic_and_bare_new_explains(admin, monkeypatch):
+def test_editing_the_message_that_opened_a_topic_reruns_it_in_the_topic(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    rec = _fakes(monkeypatch, bot, titles=["Pool Pump Check"])
+    handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_message")
+    edited = dp.edited_message.handlers[0].callback
+    uid = int(admin.telegram_id)
+    db.set_chat_state(str(uid), model="override-y")
+
+    async def play():
+        await handler(_tg_msg(uid, message_id=41, text="check the pool pump"))
+        tid = rec.created[0][2]
+        cid = rec.started[0][0]
+        all_state = db.get_chat_state(str(uid))
+
+        await edited(_tg_msg(uid, message_id=41, text="check the garage"))
+        # Rerun in the topic, on the topic's override; All's state is left as it was.
+        assert rec.started[1] == (cid, None, "override-y")
+        assert rec.delivered[1][:3] == (uid, tid, cid)
+        assert db.get_chat_state(str(uid)) == all_state
+        assert db.get_chat_state(f"{uid}:{tid}")["active_conversation_id"] == cid
+        assert [ev["text"] for ev in db.conversation_events(cid) if ev["type"] == "user"] == ["check the garage"]
+        assert db.get_conversation(cid)["title"] == "Pool Pump Check"
+
+    asyncio.run(play())
+
+
+def test_new_command_creates_a_named_topic_and_bare_new_explains(admin, monkeypatch, tmp_path):
     cfg = _tg_cfg(load_config())
     monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
     bot, dp = tg_bot.build_telegram_bot(cfg)
@@ -277,67 +301,20 @@ def test_new_command_creates_a_named_topic_and_bare_new_explains(admin, monkeypa
 
         # 2. /new <prompt> generates a title, creates the topic, links it, and runs the turn inside it.
         await cmd_handler(_tg_msg(uid, message_id=301, text='/new "why is DNS slow on mikrotik"'))
-        assert rec.created == [(uid, "Router DNS Check", 9100)]
-        assert "https://t.me/pris_test_bot/9100" in rec.sent[1].text
+        tid = rec.created[0][2]
+        assert rec.created == [(uid, "Router DNS Check", tid)]
+        assert f"https://t.me/pris_test_bot/{tid}" in rec.sent[1].text
         chat_id, topic_id, cid, _ = rec.delivered[0]
-        assert (chat_id, topic_id) == (uid, 9100)
+        assert (chat_id, topic_id) == (uid, tid)
         assert db.get_conversation(cid)["title"] == "Router DNS Check"
+        # No message of the turn is recorded yet (the fake delivery sends none), as during its first turn: a
+        # restart it asks for still continues in its topic.
+        req = restart.request_restart(
+            requested_by="probe", conversation_id=cid, continue_prompt="go on", path=tmp_path / "restart.json"
+        )
+        assert req.telegram_chat_key == f"{uid}:{tid}"
 
     asyncio.run(play())
-
-
-def test_cleanup_stale_topics_deletes_only_old_idle_and_keeps_transcripts(admin, fake_run, monkeypatch):
-    cfg = load_config()
-    uid = int(admin.telegram_id)
-    old_ts = time.time() - 10 * 86400
-
-    # Stale idle topic -> should be deleted.
-    db.upsert_telegram_topic(uid, 601, name="Old Topic")
-    cid_old = str(uuid.uuid4())
-    db.create_conversation(cid_old, "telegram", admin.id, "Old Topic", "m")
-    db.append_event(cid_old, {"type": "user", "text": "remember this fact", "images": [], "files": [], "at": old_ts})
-    db.set_chat_state(f"{uid}:601", active_conversation_id=cid_old)
-    db._conn.execute("UPDATE telegram_topics SET last_activity_at = ? WHERE chat_id = ? AND topic_id = ?", (old_ts, uid, 601))
-
-    # Recent topic -> stays.
-    db.upsert_telegram_topic(uid, 602, name="Fresh Topic")
-
-    # Stale topic with running turn -> skipped.
-    db.upsert_telegram_topic(uid, 603, name="Running Topic")
-    cid_run, run_obj = fake_run("telegram")
-    run_obj.turn.failed = None
-    db.set_chat_state(f"{uid}:603", active_conversation_id=cid_run)
-    db._conn.execute("UPDATE telegram_topics SET last_activity_at = ? WHERE chat_id = ? AND topic_id = ?", (old_ts, uid, 603))
-
-    # Stale topic already manually deleted on Telegram -> marked deleted in DB.
-    db.upsert_telegram_topic(uid, 604, name="Gone Topic")
-    db._conn.execute("UPDATE telegram_topics SET last_activity_at = ? WHERE chat_id = ? AND topic_id = ?", (old_ts, uid, 604))
-
-    # Stale group forum topic -> left alone: the sweep is for the bot's DM topics.
-    db.upsert_telegram_topic(-1001234567890, 605, name="Group Topic")
-    db._conn.execute("UPDATE telegram_topics SET last_activity_at = ? WHERE chat_id = ? AND topic_id = ?", (old_ts, -1001234567890, 605))
-
-    deleted_calls = []
-
-    async def fake_send_api(_bot, method):
-        assert isinstance(method, DeleteForumTopic)
-        deleted_calls.append((method.chat_id, method.message_thread_id))
-        if method.message_thread_id == 604:
-            raise TelegramBadRequest(method=method, message="Bad Request: message thread not found")
-        return True
-
-    monkeypatch.setattr(topics, "send_api", fake_send_api)
-    count = asyncio.run(topics.cleanup_stale_topics(None, cfg))
-    assert count == 1
-    assert deleted_calls == [(uid, 601), (uid, 604)]
-    assert db.get_telegram_topic(uid, 601)["deleted_at"] is not None
-    assert db.get_telegram_topic(-1001234567890, 605)["deleted_at"] is None
-    assert db.get_chat_state(f"{uid}:601")["active_conversation_id"] is None
-    assert db.get_telegram_topic(uid, 602)["deleted_at"] is None
-    assert db.get_telegram_topic(uid, 603)["deleted_at"] is None
-    assert db.get_telegram_topic(uid, 604)["deleted_at"] is not None
-    # Transcripts stay in SQLite for history and search.
-    assert db.get_conversation(cid_old) is not None and len(db.conversation_events(cid_old)) == 1
 
 
 def test_long_lived_topic_conversation_still_feeds_nightly_reflection(admin):
