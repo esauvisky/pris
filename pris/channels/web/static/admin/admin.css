@@ -1157,6 +1157,9 @@ body.wide .save-bar { right: 24px; }
 /* ---------- status ---------- */
 .task-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-width: 360px; }
 .task-item { display: flex; align-items: center; gap: 6px; font-size: .8125rem; }
+/* A running workflow: its name, then its agents counted by state on a line of their own. */
+.task-workflow { flex-wrap: wrap; }
+.task-counts { flex: 0 0 100%; font-style: italic; color: var(--ink-soft); }
 .task-desc { flex: 1; min-width: 0; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .q-options { margin-top: 6px; }

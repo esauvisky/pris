@@ -1,7 +1,7 @@
 """Plays a sample turn through the real Progress class into one account's Telegram DM, to look at the
 live view and at the final message on a real client. Not a pytest test: it sends real messages.
 
-    $PRIS_ROOT/.venv/bin/python tests/replay_telegram.py <live root> <account> [--edited] [--stopped] [--split]
+    $PRIS_ROOT/.venv/bin/python tests/replay_telegram.py <live root> <account> [--edited] [--stopped] [--split] [--workflow]
 
 The bot token and the account's Telegram id are read from the live root; pris itself is imported against
 a throwaway root, so the live database is only read. The running service is not involved.
@@ -10,6 +10,8 @@ a throwaway root, so the live database is only read. The running service is not 
 --stopped  end the turn in the middle, the way /stop does
 --split    answer the way a message split off into a session of its own is answered: as a reply to a
            sample message, marked New session
+--workflow start a workflow and answer while it runs: the answer comes at once, the live view of the
+           workflow's agents follows under it, and a second answer ends the turn
 """
 import argparse
 import asyncio
@@ -28,6 +30,7 @@ parser.add_argument("account")
 parser.add_argument("--edited", action="store_true")
 parser.add_argument("--stopped", action="store_true")
 parser.add_argument("--split", action="store_true")
+parser.add_argument("--workflow", action="store_true")
 args = parser.parse_args()
 
 ROOT = Path(tempfile.mkdtemp(prefix="pris-replay-"))
@@ -70,6 +73,14 @@ The hallway sensor lost its route when the coordinator restarted at **03:12**. I
 permit_join: false
 ```
 Pairing guide: https://www.zigbee2mqtt.io/guide/usage/pairing_devices.html. The coordinator is at 192.168.88.41, see [the map](https://www.zigbee2mqtt.io/guide/usage/frontend.html)."""
+
+
+STARTED = "Layout test, sample data: the audit runs in the background, 6 reviewers and 2 verifiers. I will send the report when it ends."
+
+WORKFLOW_AGENTS = (
+    "review:harness", "review:voice", "review:reflect", "review:worker", "review:skills/spotify",
+    "review:skills/pool-and-spa-water-care", "verify:harness", "verify:voice",
+)
 
 
 class LoggingBot:
@@ -130,6 +141,18 @@ async def main() -> None:
         return {
             "type": "task", "phase": phase, "task_id": "k1", "task_type": "local_agent", "tool_use_id": "t5",
             "description": "inspect the mesh routes", "status": status, "last_tool": last_tool, "summary": None,
+            "workflow_name": None, "workflow": None,
+        }
+
+    def workflow(phase: str, status: str = "running", *, name: str | None = None, agents: dict[int, tuple] | None = None) -> dict:
+        """An event of the workflow's task. `agents`: number in the workflow -> (state, newest tool)."""
+        return {
+            "type": "task", "phase": phase, "task_id": "k2", "task_type": "local_workflow" if phase == "started" else None,
+            "tool_use_id": "w1", "description": "Review every prompt", "status": status, "last_tool": None, "summary": None,
+            "workflow_name": name,
+            "workflow": None if agents is None else [
+                {"index": i, "label": WORKFLOW_AGENTS[i - 1], "state": state, "tool": tool} for i, (state, tool) in agents.items()
+            ],
         }
 
     def use(tool_id: str, name: str, tool_input: dict) -> dict:
@@ -143,6 +166,28 @@ async def main() -> None:
         await ev(2.5, {"type": "thinking", "agent": A, "text": "Layout test with sample data. The sensor dropped at 03:12, right after the coordinator restart, so the route is probably stale."})
         await ev(1.5, use("t1", "Read", {"file_path": "/root/zigbee2mqtt/data/configuration.yaml"}))
         await ev(1.5, result("t1"))
+        if args.workflow:
+            await ev(0.5, use("w1", "Workflow", {"script": "export const meta = { name: 'prompt-doctor' }"}))
+            await ev(0.3, workflow("started", name="prompt-doctor"))
+            await ev(0.2, result("w1"))
+            await ev(0.5, workflow("progress", agents={
+                1: ("running", None), 2: ("running", None), 3: ("running", None),
+                4: ("queued", None), 5: ("queued", None), 6: ("queued", None),
+            }))
+            await ev(1.5, {"type": "text", "agent": A, "text": STARTED})
+            p.answer(STARTED, reply_to=reply_to, sent=lambda message_id: print(f"sent {message_id}", flush=True))
+            await ev(3.0, workflow("progress", agents={1: ("running", "Read"), 2: ("running", "Grep")}))
+            await ev(3.0, workflow("progress", agents={3: ("running", "Read"), 2: ("running", "Read")}))
+            await ev(4.0, workflow("progress", agents={1: ("done", "Read"), 3: ("failed", "Read"), 4: ("running", None), 5: ("running", None)}))
+            await ev(3.0, workflow("progress", agents={2: ("done", "Read"), 4: ("running", "Grep"), 6: ("running", None), 7: ("running", None)}))
+            await ev(4.0, workflow("progress", agents={4: ("done", "Grep"), 5: ("done", None), 7: ("running", "Read"), 8: ("running", None)}))
+            await ev(4.0, workflow("progress", agents={6: ("done", None), 7: ("done", "Read"), 8: ("running", "Bash")}))
+            await ev(3.0, workflow("progress", agents={8: ("done", "Bash")}))
+            await ev(0.5, workflow("done", "completed"))
+            await ev(1.5, {"type": "thinking", "agent": A, "text": "The audit ended: seven agents returned findings and one reviewer failed. Writing the report."})
+            await ev(2.5, {"type": "text", "agent": A, "text": ANSWER})
+            await p.finish(ANSWER, interrupted=False, reply_to=reply_to)
+            return
         await ev(0.5, {"type": "text", "agent": A, "text": "Config looks fine.\nChecking the container log next."})
         await ev(0.5, use("t2", "Bash", {"command": "docker logs zigbee2mqtt --tail 50 | grep -i interview"}))
         await ev(2.0, result("t2"))

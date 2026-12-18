@@ -5,7 +5,8 @@ import logging
 import math
 import time
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
@@ -38,6 +39,8 @@ MESSAGE_TICK = 4.0
 
 # Rows the live view shows; the whole trail comes with the answer.
 LIVE_STEPS = 20
+# Agents of a running workflow the live view lists under its counts.
+WORKFLOW_ROWS = 8
 HEADLINE_CHARS = 300
 THOUGHT_CHARS = 1500
 NARRATION_CHARS = 1200
@@ -69,6 +72,8 @@ _TARGET_FIELD = {
     "Skill": "skill",
     "WebFetch": "url",
     "WebSearch": "query",
+    # Set when a saved workflow is called.
+    "Workflow": "name",
     "Write": "file_path",
 }
 
@@ -98,6 +103,19 @@ class _Note:
 
 
 @dataclass
+class _Agent:
+    """An agent a workflow runs."""
+
+    label: str
+    # queued, running, done or failed
+    state: str = "queued"
+    # When it was last seen to start running.
+    started: float = 0.0
+    # The newest tool it used.
+    tool: str | None = None
+
+
+@dataclass
 class _Step:
     """A tool call of the main agent, or a task that has no such call behind it."""
 
@@ -110,6 +128,24 @@ class _Step:
     task_id: str | None = None
     # The newest tool a subagent step used.
     inner: str | None = None
+    # The agents of a workflow step, by their number in it.
+    agents: dict[int, _Agent] = field(default_factory=dict)
+
+
+@dataclass
+class _Outgoing:
+    """An answer on its way out. What has been sent of it is taken out."""
+
+    # The answer as rich Markdown, the last message with the folded trail.
+    messages: list[str]
+    # Buttons of the last message.
+    markup: InlineKeyboardMarkup | None
+    # Code blocks too long for a copy button, each sent as a plain message after the answer.
+    long: list[str]
+    # The message the first one replies to.
+    reply_to: int | None
+    # Called with the id of each message sent.
+    sent: Callable[[int], None]
 
 
 def _tool_label(name: str) -> str:
@@ -129,6 +165,8 @@ def _task_tool(task_type: str | None) -> str:
         return "Bash"
     if "monitor" in low:
         return "Monitor"
+    if "workflow" in low:
+        return "Workflow"
     return "Task"
 
 
@@ -142,6 +180,9 @@ def _target(name: str, tool_input: dict, secrets: tuple[str, ...]) -> str:
         if field == "file_path":
             # A file is known by its name.
             text = text.rsplit("/", 1)[-1]
+    elif name == "Workflow":
+        # A script is known by the name in its meta block, which its task reports once it runs.
+        text = ""
     else:
         text = " ".join(str(value) for value in tool_input.values() if isinstance(value, (str, int, float)))
     return one_line(scrub_secrets(text, secrets), RAW_TARGET_CHARS)
@@ -187,7 +228,9 @@ class Progress:
     struck through when it failed, the running one with its elapsed time. In a private chat it is a native draft.
     Drafts exist only there, so any other chat gets a silent message that is edited.
 
-    finish() sends the answer as a new message, with the whole trail folded under it."""
+    finish() sends the answer as a new message, with the whole trail folded under it. An answer the turn
+    gives while a background task (a workflow) keeps it open is sent the same way when it comes
+    (answer()); the view then starts over under it and shows what is still running."""
 
     def __init__(
         self,
@@ -227,6 +270,8 @@ class Progress:
         self._seen_user = False
         self._message_id: int | None = None
         self._shown = ""
+        # Answers composed and not sent yet, oldest first.
+        self._due: list[_Outgoing] = []
         self._dirty = asyncio.Event()
         self._ended = asyncio.Event()
         if self._draft or self._new_session:
@@ -317,6 +362,22 @@ class Progress:
         step.state = "running"
         if ev["last_tool"] is not None:
             step.inner = _tool_label(ev["last_tool"])
+        if ev["workflow_name"] is not None:
+            step.target = one_line(scrub_secrets(ev["workflow_name"], self._secrets), RAW_TARGET_CHARS)
+        if ev["workflow"] is not None:
+            now = time.monotonic()
+            # Only the agents whose state or tool changed.
+            for row in ev["workflow"]:
+                agent = step.agents.get(row["index"])
+                if agent is None:
+                    label = one_line(scrub_secrets(row["label"], self._secrets), RAW_TARGET_CHARS)
+                    agent = step.agents[row["index"]] = _Agent(label)
+                # A failed agent that the workflow tries again starts over.
+                if row["state"] == "running" and agent.state != "running":
+                    agent.started = now
+                agent.state = row["state"]
+                if row["tool"] is not None:
+                    agent.tool = _tool_label(row["tool"])
         self._dirty.set()
 
     def _commit_narration(self) -> None:
@@ -356,6 +417,8 @@ class Progress:
             target = shown.target.removeprefix(prefixes[shown.tool]) if shown.target else ""
             if target:
                 line += f" {one_line(target, TARGET_CHARS)}"
+            if shown.agents:
+                line += f" · {_plural(len(shown.agents), 'agent', 'agents')}"
             failed = sum(step.state == "failed" for step in group)
             if running is not None:
                 if running.inner is not None:
@@ -371,6 +434,30 @@ class Progress:
             lines.append(f"<s>{line}</s>" if failed == len(group) else line)
         return f"<footer>{'<br>'.join(lines)}</footer>"
 
+    def _workflow(self, step: _Step, now: float, *, named: bool) -> str:
+        """A running workflow in the small type of a footer: its agents counted by state, over a row for
+        each one that is running or failed. `named` puts the workflow's name before the counts, for a view
+        whose headline is not that name."""
+        agents = list(step.agents.values())
+        count = Counter(agent.state for agent in agents)
+        parts = [f"Workflow {step.target}"] if named else []
+        parts.append(_plural(len(agents), "agent", "agents"))
+        parts += [f"{count[state]} {state}" for state in ("running", "queued", "done", "failed") if count[state]]
+        lines = [html.escape(" · ".join(parts), quote=False)]
+        listed = [a for a in agents if a.state == "running"] + [a for a in agents if a.state == "failed"]
+        for agent in listed[:WORKFLOW_ROWS]:
+            line = f"{_BULLET} {one_line(agent.label, TARGET_CHARS)}"
+            if agent.state == "running":
+                if agent.tool is not None:
+                    line += f" · {agent.tool}"
+                if now - agent.started >= ELAPSED_AFTER:
+                    line += f" · {_format_duration(now - agent.started)}"
+            line = html.escape(line, quote=False)
+            lines.append(f"<s>{line}</s>" if agent.state == "failed" else line)
+        if len(listed) > WORKFLOW_ROWS:
+            lines.append(f"+{len(listed) - WORKFLOW_ROWS} more")
+        return f"<footer>{'<br>'.join(lines)}</footer>"
+
     def _session_label(self) -> str | None:
         if self._session_number is None:
             return None
@@ -379,10 +466,20 @@ class Progress:
     def _live(self, now: float) -> str:
         """The live view as rich message HTML."""
         thoughts = [e for e in self._entries if isinstance(e, _Thought)]
-        headline = html.escape(one_line(thoughts[-1].text, HEADLINE_CHARS) if thoughts else "Thinking…", quote=False)
+        # A running workflow shows as a block of its agents instead of a row, once it has reported any.
+        workflows = [e for e in self._entries if isinstance(e, _Step) and e.agents and e.state == "running"]
+        if thoughts:
+            headline = one_line(thoughts[-1].text, HEADLINE_CHARS)
+        elif workflows:
+            # Nothing was thought since the turn's last answer: it only waits for them.
+            headline = "Workflow " + ", ".join(step.target for step in workflows)
+        else:
+            headline = "Thinking…"
+        headline = html.escape(headline, quote=False)
         # The thinking block exists only in drafts.
         view = f"<tg-thinking>{headline}</tg-thinking>" if self._draft else f"<p><i>{headline}</i></p>"
-        rows = [e for e in self._entries if not isinstance(e, _Thought)]
+        blocks = {id(step) for step in workflows}
+        rows = [e for e in self._entries if not isinstance(e, _Thought) and id(e) not in blocks]
         label = self._session_label()
         parts = [label] if label is not None else []
         parts.append(f"{self._model} {self._effort}")
@@ -396,6 +493,8 @@ class Progress:
                 parts.append(f"latest {LIVE_STEPS} rows shown")
             shown = [entry for run in runs[-LIVE_STEPS:] for entry in run]
             view += self._rows(shown, now)
+        named = bool(thoughts) or len(workflows) > 1
+        view += "".join(self._workflow(step, now, named=named) for step in workflows)
         parts.append(_format_duration(now - self._started))
         view += f"<footer>{' · '.join(parts)}</footer>"
         return view
@@ -456,6 +555,8 @@ class Progress:
             if self._ended.is_set():
                 return
             self._dirty.clear()
+            if self._due:
+                await self._send_due()
             # A message appears once there is something to show; a draft (or a split-off turn) shows from the start.
             if not self._draft and not self._entries and not self._new_session:
                 continue
@@ -497,6 +598,88 @@ class Progress:
             ))
         self._shown = view
 
+    def answer(self, answer: str, *, reply_to: int | None, sent: Callable[[int], None]) -> None:
+        """Takes an answer the turn gives while a background task keeps it open. The writer sends it as a
+        message of its own, with the trail up to it folded under it, and the view starts over with the
+        steps still running. `reply_to` is the message it replies to, None to send it plain; `sent` is
+        called with the id of each message sent."""
+        now = time.monotonic()
+        self._due.append(self._compose(
+            answer, now, interrupted=False, error=None, error_buttons=(), reply_to=reply_to, sent=sent,
+        ))
+        self._entries = [e for e in self._entries if isinstance(e, _Step) and e.state == "running"]
+        self._started = now
+        self._dirty.set()
+
+    def _compose(
+        self,
+        answer: str,
+        now: float,
+        *,
+        interrupted: bool,
+        error: str | None,
+        error_buttons: tuple[InlineKeyboardButton, ...],
+        reply_to: int | None,
+        sent: Callable[[int], None],
+    ) -> _Outgoing:
+        """What the view's entries end as: the answer, in as many messages as it needs, the error of a
+        failed turn under it, and under them the folded trail. The last message carries the answer's copy
+        buttons and, in a row of their own, `error_buttons`. No messages when there is none of them."""
+        if self._held is not None and self._held.strip() != answer.strip():
+            self._commit_narration()
+        self._held = None
+        messages = answer_markdown(answer)
+        markup, long = copy_blocks(answer)
+        if error is not None:
+            messages.append(error_markdown(error))
+        if error_buttons:
+            rows = [] if markup is None else list(markup.inline_keyboard)
+            markup = InlineKeyboardMarkup(inline_keyboard=rows + [list(error_buttons)])
+        if messages or self._entries:
+            room = RICH_BYTES - len(messages[-1].encode("utf-8")) if messages else 0
+            # Rich Markdown takes HTML: the trail is an HTML block of its own, after a blank line.
+            if room >= TRAIL_MIN_BYTES:
+                messages[-1] += "\n\n" + self._trail(room, now, interrupted=interrupted)
+            else:
+                messages.append(self._trail(RICH_BYTES, now, interrupted=interrupted))
+        return _Outgoing(messages, markup, long, reply_to, sent)
+
+    async def _send_due(self) -> None:
+        """Sends the answers that wait, oldest first, and ends the view that showed above them: the next
+        one is a new draft or a new message, under the answer. A call after one that failed goes on where
+        that one stopped."""
+        while self._due:
+            out = self._due[0]
+            while out.messages:
+                # The person may delete their message while the turn runs; the answer is then sent plain.
+                reply = (
+                    None if out.reply_to is None
+                    else ReplyParameters(message_id=out.reply_to, allow_sending_without_reply=True)
+                )
+                sent = await send_api(self._bot, SendRichMessage(
+                    chat_id=self._chat_id,
+                    message_thread_id=self._topic_id,
+                    rich_message=InputRichMessage(markdown=out.messages[0], skip_entity_detection=True),
+                    reply_parameters=reply,
+                    reply_markup=out.markup if len(out.messages) == 1 else None,
+                ))
+                del out.messages[0]
+                out.reply_to = None
+                out.sent(sent.message_id)
+            for message_id in await send_copy_messages(self._bot, self._chat_id, self._topic_id, out.long):
+                out.sent(message_id)
+            del self._due[0]
+        self._draft_id = next(_draft_ids)
+        if self._message_id is not None:
+            try:
+                await send_api(self._bot, DeleteMessage(chat_id=self._chat_id, message_id=self._message_id))
+            except TelegramBadRequest as e:
+                # The edited message is replaced by the one just sent; the user may have deleted it already.
+                if "message to delete not found" not in e.message:
+                    raise
+            self._message_id = None
+            self._shown = ""
+
     async def finish(
         self,
         answer: str,
@@ -517,51 +700,24 @@ class Progress:
             await self._writer
         except TelegramAPIError:
             # The live view only mirrors the turn. When Telegram refuses a write to it (the user deleted
-            # the message, for one), the answer is still delivered in full.
+            # the message, for one), the answer is still delivered in full. An answer of answer() that the
+            # writer could not send is still due, and is sent below.
             log.exception("Live view of chat %s failed", self._chat_id)
-        if self._held is not None and self._held.strip() != answer.strip():
-            self._commit_narration()
         if interrupted:
             for entry in self._entries:
                 if isinstance(entry, _Step) and entry.state == "running":
                     entry.state = "stopped"
-
-        messages = answer_markdown(answer)
-        markup, long = copy_blocks(answer)
-        if error is not None:
-            messages.append(error_markdown(error))
-        if error_buttons:
-            rows = [] if markup is None else list(markup.inline_keyboard)
-            markup = InlineKeyboardMarkup(inline_keyboard=rows + [list(error_buttons)])
-        if messages or self._entries:
-            now = time.monotonic()
-            room = RICH_BYTES - len(messages[-1].encode("utf-8")) if messages else 0
-            # Rich Markdown takes HTML: the trail is an HTML block of its own, after a blank line.
-            if room >= TRAIL_MIN_BYTES:
-                messages[-1] += "\n\n" + self._trail(room, now, interrupted=interrupted)
-            else:
-                messages.append(self._trail(RICH_BYTES, now, interrupted=interrupted))
-        # The person may delete their message while the turn runs; the answer is then sent plain.
-        reply = None if reply_to is None else ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
         sent_ids: list[int] = []
-        for i, markdown in enumerate(messages):
-            sent = await send_api(self._bot, SendRichMessage(
-                chat_id=self._chat_id,
-                message_thread_id=self._topic_id,
-                rich_message=InputRichMessage(markdown=markdown, skip_entity_detection=True),
-                reply_parameters=reply if i == 0 else None,
-                reply_markup=markup if i == len(messages) - 1 else None,
-            ))
-            sent_ids.append(sent.message_id)
-        sent_ids += await send_copy_messages(self._bot, self._chat_id, self._topic_id, long)
-
-        if self._message_id is not None:
-            try:
-                await send_api(self._bot, DeleteMessage(chat_id=self._chat_id, message_id=self._message_id))
-            except TelegramBadRequest as e:
-                # The edited message is replaced by the one just sent; the user may have deleted it already.
-                if "message to delete not found" not in e.message:
-                    raise
+        self._due.append(self._compose(
+            answer,
+            time.monotonic(),
+            interrupted=interrupted,
+            error=error,
+            error_buttons=error_buttons,
+            reply_to=reply_to,
+            sent=sent_ids.append,
+        ))
+        await self._send_due()
         return sent_ids
 
     def stop(self) -> None:

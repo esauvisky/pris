@@ -225,3 +225,117 @@ def test_a_failed_turn_ends_with_its_error_the_trail_and_the_buttons_on_the_last
     markdown = sent[0].rich_message.markdown
     assert markdown.startswith("**⚠️ Request refused** · 400\n\n> nope") and "<details>" in markdown
     assert sent[0].reply_markup.inline_keyboard == [[button]]
+
+
+def _task(phase: str, *, name: str | None = None, agents: list[dict] | None = None, status: str = "running") -> dict:
+    """An event of the task behind the Workflow call w1."""
+    return {
+        "type": "task", "phase": phase, "task_id": "k1", "task_type": "local_workflow" if phase == "started" else None,
+        "tool_use_id": "w1", "description": "Review every prompt", "status": status, "last_tool": None, "summary": None,
+        "workflow_name": name, "workflow": agents,
+    }
+
+
+def _agent(index: int, state: str, tool: str | None = None) -> dict:
+    return {"index": index, "label": f"review:{index}", "state": state, "tool": tool}
+
+
+def _workflow(p: Progress, agents: list[dict]) -> None:
+    """A Workflow call given a script, whose task then names it and reports `agents`."""
+    p.add({"type": "tool_use", "agent": None, "id": "w1", "name": "Workflow", "input": {"script": "export const meta = {}"}})
+    p.add(_task("started", name="prompt-doctor"))
+    p.add({"type": "tool_result", "tool_use_id": "w1", "is_error": False})
+    p.add(_task("progress", agents=agents))
+
+
+def test_a_workflow_is_known_by_the_name_its_task_reports_not_by_its_script():
+    async def play() -> tuple[str, str]:
+        p, _ = _progress()
+        p.add({"type": "tool_use", "agent": None, "id": "w1", "name": "Workflow", "input": {"script": "export const meta = {}"}})
+        before = p._rows(list(p._entries), 0.0)
+        p.add(_task("started", name="prompt-doctor"))
+        after = p._rows(list(p._entries), 0.0)
+        p.stop()
+        return before, after
+
+    assert asyncio.run(play()) == ("<footer>• Workflow</footer>", "<footer>• Workflow prompt-doctor</footer>")
+
+
+def test_a_running_workflow_is_a_block_of_its_agents_under_its_name():
+    async def play() -> str:
+        p, _ = _progress()
+        _workflow(p, [_agent(1, "done", "Read"), _agent(2, "running", "Grep"), _agent(3, "failed"), _agent(4, "queued")])
+        p.add(_task("progress", agents=[_agent(4, "running")]))
+        view = p._live(progress.time.monotonic() + 42)
+        p.stop()
+        return view
+
+    assert asyncio.run(play()) == (
+        "<p><i>Workflow prompt-doctor</i></p>"
+        "<footer>4 agents · 2 running · 1 done · 1 failed<br>"
+        "• review:2 · Grep · 42s<br>• review:4 · 42s<br><s>• review:3</s></footer>"
+        "<footer>Session 4 · m1 low · 42s</footer>"
+    )
+
+
+def test_a_workflow_block_names_itself_under_a_thought_and_lists_eight_agents():
+    async def play() -> str:
+        p, _ = _progress()
+        _workflow(p, [_agent(i, "running") for i in range(1, 12)])
+        p.add({"type": "thinking", "agent": None, "text": "Waiting for the reviewers."})
+        view = p._live(0.0)
+        p.stop()
+        return view
+
+    view = asyncio.run(play())
+    assert "<p><i>Waiting for the reviewers.</i></p><footer>Workflow prompt-doctor · 11 agents · 11 running<br>" in view
+    assert view.count("• review:") == 8 and "• review:8<br>+3 more</footer>" in view
+
+
+def test_an_answer_given_while_a_workflow_runs_is_sent_at_once_and_the_view_starts_over(monkeypatch):
+    monkeypatch.setattr(progress, "MESSAGE_INTERVAL", 0.01)
+    early: list[int] = []
+
+    async def play() -> tuple[list, list[int]]:
+        p, calls = _progress()
+        _use(p, "r1", "Read", {"file_path": "/x/notes.md"})
+        _workflow(p, [_agent(1, "running", "Read")])
+        p.add({"type": "text", "agent": None, "text": "Started."})
+        await asyncio.sleep(0.05)
+        p.answer("Started.", reply_to=7, sent=early.append)
+        await asyncio.sleep(0.05)
+        p.add(_task("done", status="completed"))
+        p.add({"type": "text", "agent": None, "text": "All good."})
+        return calls, await p.finish("All good.", interrupted=False)
+
+    calls, final = asyncio.run(play())
+    kinds = [type(m) for m in calls]
+    assert kinds == [SendRichMessage, SendRichMessage, DeleteMessage, SendRichMessage, SendRichMessage, DeleteMessage]
+    first_view, answer, _, second_view, last, _ = calls
+    assert "• Read notes.md" in first_view.rich_message.html
+    # The answer replies as asked and carries the trail up to it: the file read and the workflow still running.
+    assert answer.rich_message.markdown.startswith("Started.\n\n<details>") and answer.reply_parameters.message_id == 7
+    assert "• Read notes.md" in answer.rich_message.markdown and "• Workflow prompt-doctor · 1 agent" in answer.rich_message.markdown
+    assert early == [2] and calls[2].message_id == 1
+    # The view under the answer is a new message, and shows only what still runs.
+    assert second_view.rich_message.html.startswith("<p><i>Workflow prompt-doctor</i></p><footer>1 agent · 1 running<br>• review:1 · Read")
+    assert "notes.md" not in second_view.rich_message.html
+    # The last answer has the trail of what came after the first.
+    assert last.rich_message.markdown.startswith("All good.\n\n<details>") and last.reply_parameters is None
+    assert "notes.md" not in last.rich_message.markdown and "• Workflow prompt-doctor · 1 agent" in last.rich_message.markdown
+    assert final == [5] and calls[5].message_id == 4
+
+
+def test_an_answer_the_writer_did_not_send_goes_out_before_the_last_one():
+    async def play() -> tuple[list, list[int], list[int]]:
+        p, calls = _progress()
+        early: list[int] = []
+        _workflow(p, [_agent(1, "running")])
+        # The turn ends before the writer has run once.
+        p.answer("Started.", reply_to=None, sent=early.append)
+        p.add(_task("done", status="completed"))
+        return calls, early, await p.finish("All good.", interrupted=False)
+
+    calls, early, final = asyncio.run(play())
+    assert [m.rich_message.markdown.split("\n")[0] for m in calls] == ["Started.", "All good."]
+    assert (early, final) == ([1], [2])

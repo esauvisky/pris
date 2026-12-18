@@ -119,6 +119,7 @@ function taskKind(raw) {
   if (s === "agent" || s.includes("agent") || s.includes("teammate")) return "subagent";
   if (s === "bash" || s.includes("bash") || s.includes("shell")) return "shell";
   if (s === "monitor" || s.includes("monitor")) return "monitor";
+  if (s.includes("workflow")) return "workflow";
   return "task";
 }
 
@@ -127,6 +128,7 @@ function taskKindLabel(kind) {
     case "subagent": return "Subagent";
     case "shell": return "Shell";
     case "monitor": return "Monitor";
+    case "workflow": return "Workflow";
     default: return "Task";
   }
 }
@@ -136,8 +138,19 @@ function taskKindVariant(kind) {
     case "subagent": return "accent";
     case "shell": return "warn";
     case "monitor": return "ok";
+    case "workflow": return "accent";
     default: return "muted";
   }
+}
+
+// A workflow's agents counted by state, as "43 agents · 9 running · 33 done · 1 failed". count: {state: number}.
+function workflowCounts(count) {
+  const total = count.running + count.queued + count.done + count.failed;
+  const parts = [`${total} ${total === 1 ? "agent" : "agents"}`];
+  for (const state of ["running", "queued", "done", "failed"]) {
+    if (count[state] > 0) parts.push(`${count[state]} ${state}`);
+  }
+  return parts.join(" · ");
 }
 
 function taskStepLine(ev) {
@@ -1237,13 +1250,18 @@ async function renderStatus(seq) {
           turn.active_tasks.map((t) => {
             const tElapsed = el("span", { className: "mono muted", textContent: fmtElapsed(Date.now() - t.started_at * 1000) });
             elapsedCells.push({ cell: tElapsed, startedAt: t.started_at });
+            // A workflow is known by its name, with its agents counted on a line of their own: its
+            // description and newest "tool" are the agent it started last.
+            const workflow = t.workflow_name !== null;
+            const desc = workflow ? t.workflow_name : t.description;
             return el(
               "div",
-              { className: "task-item" },
+              { className: workflow ? "task-item task-workflow" : "task-item" },
               badge(taskKindLabel(t.kind), taskKindVariant(t.kind)),
-              el("span", { className: "task-desc", title: t.description, textContent: t.description }),
-              t.last_tool !== null ? badge(t.last_tool, "muted") : null,
+              el("span", { className: "task-desc", title: desc, textContent: desc }),
+              t.last_tool !== null && !workflow ? badge(t.last_tool, "muted") : null,
               tElapsed,
+              workflow ? el("span", { className: "task-counts", textContent: workflowCounts(t.agents) }) : null,
             );
           }),
         );
@@ -4554,6 +4572,10 @@ function buildTranscript(convId, events) {
               status: ev.status,
               lastTool: ev.last_tool,
               lines: [],
+              // Of a workflow: its name and the state of each agent by its number. Task events stored
+              // before workflows were shown have neither field.
+              workflowName: null,
+              agents: new Map(),
             };
             taskStepsMap.set(ev.task_id, rec);
             turnBody.append(d);
@@ -4566,11 +4588,21 @@ function buildTranscript(convId, events) {
             if (ev.last_tool !== null) rec.lastTool = ev.last_tool;
             if (ev.status !== null) rec.status = ev.status;
           }
-          if (ev.phase === "done") {
-            rec.whatEl.textContent = rec.status !== null ? `${rec.description} · ${rec.status}` : rec.description;
-          } else {
-            rec.whatEl.textContent = rec.lastTool !== null ? `${rec.description} (${rec.lastTool})` : rec.description;
+          if (ev.workflow_name) rec.workflowName = ev.workflow_name;
+          if (ev.workflow) for (const a of ev.workflow) rec.agents.set(a.index, a.state);
+          // A workflow is listed by its name and its agents; any other task by its description and newest tool.
+          let what = rec.description;
+          if (rec.workflowName !== null) {
+            what = rec.workflowName;
+            if (rec.agents.size > 0) {
+              const count = { running: 0, queued: 0, done: 0, failed: 0 };
+              for (const state of rec.agents.values()) count[state] += 1;
+              what += ` · ${workflowCounts(count)}`;
+            }
+          } else if (ev.phase !== "done" && rec.lastTool !== null) {
+            what += ` (${rec.lastTool})`;
           }
+          rec.whatEl.textContent = ev.phase === "done" && rec.status !== null ? `${what} · ${rec.status}` : what;
           if (rec.status === "failed" || rec.status === "killed") rec.details.classList.add("failed");
           const line = taskStepLine(ev);
           if (rec.lines.length === 0 || rec.lines[rec.lines.length - 1] !== line) {

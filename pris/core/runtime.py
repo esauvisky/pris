@@ -126,6 +126,8 @@ def _task_kind(value: str | None) -> str:
         return "shell"
     if value == "Monitor" or "monitor" in low:
         return "monitor"
+    if "workflow" in low:
+        return "workflow"
     return "task"
 
 
@@ -156,6 +158,8 @@ def _update_active_tasks(active: dict[str, dict], ev: dict) -> None:
                     "last_tool": None,
                     "status": "running",
                     "started_at": time.time(),
+                    "workflow_name": None,
+                    "agents": {},
                 }
         else:
             for item in active.values():
@@ -197,8 +201,10 @@ def _update_active_tasks(active: dict[str, dict], ev: dict) -> None:
             "last_tool": ev["last_tool"],
             "status": status if status is not None and status != "" else "running",
             "started_at": time.time(),
+            # Of a workflow: the name in its script, and the state of each of its agents by its number.
+            "workflow_name": ev["workflow_name"],
+            "agents": {},
         }
-        return
 
     item = active[task_id]
     if tool_use_id is not None:
@@ -211,6 +217,10 @@ def _update_active_tasks(active: dict[str, dict], ev: dict) -> None:
         item["last_tool"] = ev["last_tool"]
     if ev["status"] is not None and ev["status"] != "":
         item["status"] = ev["status"]
+    if ev["workflow_name"] is not None:
+        item["workflow_name"] = ev["workflow_name"]
+    if ev["workflow"] is not None:
+        item["agents"].update((agent["index"], agent["state"]) for agent in ev["workflow"])
 
 
 def list_running_turns() -> list[dict]:
@@ -237,6 +247,12 @@ def list_running_turns() -> list[dict]:
                     "last_tool": item["last_tool"],
                     "status": item["status"],
                     "started_at": item["started_at"],
+                    "workflow_name": item["workflow_name"],
+                    # How many agents of a workflow are in each state; all 0 for any other task.
+                    "agents": {
+                        state: sum(s == state for s in item["agents"].values())
+                        for state in ("running", "queued", "done", "failed")
+                    },
                 }
                 for item in run.active_tasks.values()
             ],
@@ -517,6 +533,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
                     "usage": None,
                     "total_cost_usd": None,
                     "interrupted": True,
+                    "waiting": False,
                 },
             )
             run.turn.finished = True
