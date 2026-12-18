@@ -3198,8 +3198,10 @@ async function renderUserDetail(seq, userId) {
 
 async function renderUserProfile(seq, userId) {
   const accounts = (await api("/api/admin/users")).users;
+  let pending = await loadPending();
   if (seq !== renderSeq) return;
   let selected = userId;
+  const pendingOf = (user) => pending.filter((f) => f.path === user.profile_path);
 
   const listScroll = el("div", { className: "list-scroll" });
   const wb = createWorkbench("profiles", el("section", { className: "card list-panel" }, listScroll));
@@ -3218,7 +3220,7 @@ async function renderUserProfile(seq, userId) {
               if (wb.confirmDiscard()) openProfile(u.id).catch(showError);
             },
           },
-          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title", textContent: u.name })),
+          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title", textContent: u.name }), pendingBadge(pendingOf(u))),
           el("div", { className: "list-btn-meta" }, el("span", { className: "mono", textContent: u.profile_path })),
         ),
       );
@@ -3241,13 +3243,17 @@ async function renderUserProfile(seq, userId) {
       saveLabel: "Save profile",
       actions: [el("a", { className: "btn btn-ghost", href: `#users/${encodeURIComponent(id)}`, textContent: "Back to user" })],
       history: { kind: "profile", name: id },
+      pending: pendingOf(accounts.find((u) => u.id === id)),
       historyEmptyText: "No changes recorded yet.",
       base: null,
       save: async (content) => {
         const res = await api(url, { method: "PUT", body: { content } });
         return res.commit !== null ? `Saved ${profile.path} (${res.commit.slice(0, 7)}).` : `No changes in ${profile.path}.`;
       },
-      reload: () => openProfile(id),
+      reload: async () => {
+        pending = await loadPending();
+        await openProfile(id);
+      },
     });
   }
 
@@ -3272,6 +3278,7 @@ async function renderUserProfile(seq, userId) {
 
 const WB_COL_MIN = 180;
 const WB_COL_MAX = 640;
+const WB_HISTORY_KEY = "pris.admin.workbench.history";
 // Above this many table cells the changed middle of a diff is shown as one block instead of being aligned.
 const DIFF_MAX_CELLS = 6000000;
 
@@ -3511,19 +3518,34 @@ function createWorkbench(pageKey, listPanel) {
   // Nothing is stored until a divider is first moved.
   const cols = stored === null ? { list: 300, hist: 250 } : JSON.parse(stored);
 
-  const histPanel = el("section", { className: "card wb-hist", "aria-label": "File history" });
+  const histPanel = el("section", { className: "card wb-hist", id: "wb-hist", "aria-label": "File history" });
   const mainPanel = el("section", { className: "card wb-main" });
+  // The history sits right of the editor, so its divider grows it leftwards.
+  const histDivider = divider("hist", "Resize history", -1);
   const root = el(
     "div",
     { className: "wb" },
     listPanel,
-    divider("list", "Resize file list"),
-    histPanel,
-    divider("hist", "Resize history"),
+    divider("list", "Resize file list", 1),
     mainPanel,
+    histDivider,
+    histPanel,
   );
   setCol("list", cols.list);
   setCol("hist", cols.hist);
+
+  // The history panel is open until it is first closed. The choice holds for every workbench page.
+  const histToggle = el("button", {
+    type: "button",
+    className: "btn btn-ghost wb-hist-toggle",
+    "aria-controls": "wb-hist",
+    textContent: "History",
+    onClick: () => {
+      setHistOpen(histPanel.hidden);
+      localStorage.setItem(WB_HISTORY_KEY, histPanel.hidden ? "closed" : "open");
+    },
+  });
+  setHistOpen(localStorage.getItem(WB_HISTORY_KEY) !== "closed");
 
   let doc = null;
   let entries = [];
@@ -3545,7 +3567,15 @@ function createWorkbench(pageKey, listPanel) {
     root.style.setProperty(`--wb-${key}`, `${cols[key]}px`);
   }
 
-  function divider(key, label) {
+  function setHistOpen(open) {
+    histPanel.hidden = !open;
+    histDivider.hidden = !open;
+    root.classList.toggle("wb-hist-closed", !open);
+    histToggle.setAttribute("aria-expanded", String(open));
+  }
+
+  // sign: 1 when dragging right widens the column, -1 when it narrows it.
+  function divider(key, label, sign) {
     const node = el("div", { className: "wb-divider", role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": label });
     node.addEventListener("pointerdown", (e) => {
       e.preventDefault();
@@ -3553,7 +3583,7 @@ function createWorkbench(pageKey, listPanel) {
       node.classList.add("dragging");
       const startX = e.clientX;
       const startWidth = cols[key];
-      const move = (ev) => setCol(key, startWidth + ev.clientX - startX);
+      const move = (ev) => setCol(key, startWidth + sign * (ev.clientX - startX));
       const end = () => {
         node.classList.remove("dragging");
         node.removeEventListener("pointermove", move);
@@ -3568,7 +3598,7 @@ function createWorkbench(pageKey, listPanel) {
     node.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault();
-      setCol(key, cols[key] + (e.key === "ArrowLeft" ? -16 : 16));
+      setCol(key, cols[key] + sign * (e.key === "ArrowLeft" ? -16 : 16));
       localStorage.setItem(storageKey, JSON.stringify(cols));
     });
     return node;
@@ -3628,6 +3658,7 @@ function createWorkbench(pageKey, listPanel) {
     if (loading) rows.append(el("div", { className: "hist-empty", textContent: "Loading..." }));
     else if (entries.length === 0) rows.append(el("div", { className: "hist-empty", textContent: doc.historyEmptyText }));
     histPanel.replaceChildren(el("div", { className: "wb-panel-title", textContent: "History" }), rows);
+    histToggle.textContent = entries.length > 0 ? `History · ${entries.length}` : "History";
   }
 
   function setMain(actions, sub, body) {
@@ -3640,10 +3671,10 @@ function createWorkbench(pageKey, listPanel) {
         el(
           "div",
           { className: "wb-title" },
-          el("div", { className: "badge-row" }, el("h2", { className: "mono", textContent: doc.title }), doc.badges),
+          el("div", { className: "badge-row" }, el("h2", { className: "mono", textContent: doc.title }), pendingBadge(doc.pending), doc.badges),
           sub,
         ),
-        el("div", { className: "head-actions" }, actions),
+        el("div", { className: "head-actions" }, histToggle, actions),
       ),
       el("div", { className: "wb-body" }, body),
     );
@@ -3668,7 +3699,7 @@ function createWorkbench(pageKey, listPanel) {
   function showCurrent() {
     const editor = el("textarea", { className: "wb-editor", spellcheck: "false", "aria-label": doc.title, value: doc.content, readOnly: doc.readOnly });
     isDirty = () => editor.value !== doc.content;
-    setMain([...doc.actions, saveButton(doc.saveLabel, () => editor.value)], null, [doc.note, editor]);
+    setMain([...doc.actions, saveButton(doc.saveLabel, () => editor.value)], null, [pendingNotice(doc.pending), doc.note, editor]);
   }
 
   // d: { before, after, beforeLabel, afterLabel, info, newer (changes made after this one) }
@@ -3767,9 +3798,10 @@ const PERSONA_HELP = {
 };
 
 async function renderPersona(seq, param) {
-  let listing = await api("/api/admin/prompts");
+  let [listing, pending] = await Promise.all([api("/api/admin/prompts"), loadPending()]);
   if (seq !== renderSeq) return;
   let selected = param !== null ? param : listing.persona[0].name;
+  const pendingOf = (name) => pending.filter((f) => f.path === name);
 
   const listScroll = el("div", { className: "list-scroll" });
   const wb = createWorkbench("persona", el("section", { className: "card list-panel" }, listScroll));
@@ -3789,7 +3821,7 @@ async function renderPersona(seq, param) {
         "div",
         { className: "list-btn-top" },
         el("span", { className: "list-btn-title mono", textContent: p.name }),
-        p.exists ? null : badge("missing", "warn"),
+        el("span", { className: "badge-row" }, pendingBadge(pendingOf(p.name)), p.exists ? null : badge("missing", "warn")),
       ),
       el("div", { className: "list-btn-snippet", textContent: PERSONA_HELP[p.name] }),
     )));
@@ -3811,6 +3843,7 @@ async function renderPersona(seq, param) {
       saveLabel: "Save",
       actions: [],
       history: { kind: "persona", name },
+      pending: pendingOf(name),
       historyEmptyText: "No changes recorded yet.",
       base: null,
       save: async (content) => {
@@ -3818,7 +3851,7 @@ async function renderPersona(seq, param) {
         return res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
       },
       reload: async () => {
-        listing = await api("/api/admin/prompts");
+        [listing, pending] = await Promise.all([api("/api/admin/prompts"), loadPending()]);
         await open(name);
       },
     });
@@ -3862,8 +3895,10 @@ const PROMPT_PARTS = [
 ];
 
 async function renderPrompts(seq, param) {
-  let listing = await api("/api/admin/prompts");
+  let [listing, pending] = await Promise.all([api("/api/admin/prompts"), loadPending()]);
   if (seq !== renderSeq) return;
+  // A prompt's files in the brain: its override and its two extras.
+  const pendingOf = (name) => pending.filter((f) => [`prompts/${name}.md`, `prompts/${name}.extra.md`, `prompts/${name}.extra.sh`].includes(f.path));
 
   // part: which file of a prompt is open: its text ("override"), its "extra" text or its "command" script.
   let selected = { name: param !== null ? param : "harness", part: "override" };
@@ -3908,6 +3943,7 @@ async function renderPrompts(seq, param) {
         el(
           "span",
           { className: "badge-row" },
+          pendingBadge(pendingOf(p.name)),
           p.has_override ? badge(p.has_shipped ? "override" : "custom", "accent") : null,
           p.has_extra || p.has_command ? badge("+extra", "accent") : null,
         ),
@@ -3932,6 +3968,10 @@ async function renderPrompts(seq, param) {
         const members = items.filter((p) => p.family === family);
         if (members.length === 0) continue;
         const customised = members.filter(isCustomised).length;
+        const uncommitted = members.filter((p) => pendingOf(p.name).length > 0).length;
+        const counts = [String(members.length)];
+        if (customised > 0) counts.push(`${customised} customised`);
+        if (uncommitted > 0) counts.push(`${uncommitted} uncommitted`);
         // A family opens for the prompt that is open, for a filter, and when the reader opened it.
         const open = narrowed || openFamilies.has(family) || members.some((p) => p.name === selected.name);
         const details = el(
@@ -3941,7 +3981,7 @@ async function renderPrompts(seq, param) {
             "summary",
             null,
             el("span", { className: "list-family-title", textContent: meta.title }),
-            el("span", { className: "list-family-count", textContent: customised > 0 ? `${members.length} · ${customised} customised` : String(members.length) }),
+            el("span", { className: "list-family-count", textContent: counts.join(" · ") }),
           ),
           el("div", { className: "list-family-text", textContent: meta.text }),
           members.map(promptRow),
@@ -3979,7 +4019,7 @@ async function renderPrompts(seq, param) {
   }
 
   async function reload(name, part) {
-    listing = await api("/api/admin/prompts");
+    [listing, pending] = await Promise.all([api("/api/admin/prompts"), loadPending()]);
     await openPrompt(name, part);
   }
 
@@ -4050,6 +4090,7 @@ async function renderPrompts(seq, param) {
       saveLabel: pr.shipped === null ? "Save" : "Save override",
       actions: [resetBtn],
       history: { kind: "prompt", name },
+      pending: pendingOf(name),
       historyEmptyText: pr.override !== null ? "No changes recorded yet." : "No override yet: this prompt uses the shipped default.",
       base: pr.shipped !== null ? { label: "Shipped default", content: pr.shipped } : null,
       save: async (content) => {
@@ -4106,6 +4147,7 @@ async function renderPrompts(seq, param) {
       saveLabel: `Save ${what}`,
       actions: [runBtn, deleteBtn].filter((b) => b !== null),
       history: { kind: "prompt", name },
+      pending: pendingOf(name),
       historyEmptyText: "No changes recorded yet.",
       base: { label: "The prompt", content: pr.override !== null ? pr.override : pr.shipped },
       save: async (content) => {
@@ -5019,20 +5061,40 @@ async function renderSchedule(seq) {
 // Section 9: #inbox
 // ============================================================
 
-// How many uncommitted brain changes wait for a decision, shown on the nav link.
-async function syncInboxCount() {
-  const n = (await api("/api/admin/inbox")).files.length;
+// The uncommitted brain changes that wait for a decision: [{path, status}]. Their number shows on the nav link.
+// Every page that lists brain files loads them, to mark the files they belong to.
+async function loadPending() {
+  const { files } = await api("/api/admin/inbox");
   const count = document.getElementById("inbox-count");
-  count.textContent = String(n);
-  count.hidden = n === 0;
+  count.textContent = String(files.length);
+  count.hidden = files.length === 0;
+  return files;
+}
+
+// The mark of an item with uncommitted changes, for its list row and its open file. files: the item's pending files.
+function pendingBadge(files) {
+  if (files.length === 0) return null;
+  return badge(files.length === 1 ? files[0].status : `${files.length} changes`, "pending");
+}
+
+function pendingNotice(files) {
+  if (files.length === 0) return null;
+  return el(
+    "div",
+    { className: "inline-notice notice-warn" },
+    files.length === 1 ? "An uncommitted change is live here and waits for approval. " : `${files.length} uncommitted changes are live here and wait for approval. `,
+    el("a", { href: `#inbox/${encodeURIComponent(files[0].path)}`, textContent: "Review in Inbox" }),
+    ".",
+  );
 }
 
 // The uncommitted changes of the brain: what turns and reflection changed since the last commit. Each one is
 // already in effect; committing keeps it, discarding puts the committed version back.
-async function renderInbox(seq) {
+async function renderInbox(seq, param) {
   const STATUS_VARIANT = { new: "ok", modified: "accent", deleted: "err" };
   let files = [];
-  let selectedPath = null;
+  // #inbox/<path> opens that file; a path that is no longer pending opens the first one.
+  let selectedPath = param;
   const checked = new Set();
   let closeDetail = () => {};
 
@@ -5075,11 +5137,10 @@ async function renderInbox(seq) {
   }
 
   async function reload() {
-    files = (await api("/api/admin/inbox")).files;
+    files = await loadPending();
     if (seq !== renderSeq) return;
     const paths = new Set(files.map((f) => f.path));
     for (const p of [...checked]) if (!paths.has(p)) checked.delete(p);
-    await syncInboxCount();
     if (!paths.has(selectedPath)) selectedPath = files.length > 0 ? files[0].path : null;
     if (selectedPath !== null) {
       await openFile(selectedPath);
@@ -5228,8 +5289,10 @@ const SKILL_CATEGORIES = {
 async function renderSkills(seq, category, param) {
   const meta = SKILL_CATEGORIES[category];
   const loadSkills = async () => (await api("/api/admin/skills")).skills.filter((s) => s.category === category);
-  let skills = await loadSkills();
+  let [skills, pending] = await Promise.all([loadSkills(), loadPending()]);
   if (seq !== renderSeq) return;
+  // Every file of a skill's folder counts: its SKILL.md, its scripts, its references.
+  const pendingOf = (name) => pending.filter((f) => f.path.startsWith(`skills/${category}/${name}/`));
 
   let filterText = "";
   let unusedOnly = false;
@@ -5290,7 +5353,8 @@ async function renderSkills(seq, category, param) {
             s.enabled ? badge("on", "ok") : badge("off", "muted"),
           ),
           s.description !== null ? el("div", { className: "list-btn-snippet", textContent: s.description }) : null,
-          el("div", { className: "list-btn-meta" }, el("span", { textContent: usageText }), badges),
+          // Under the name, which is long here: the row's first line is left to it.
+          el("div", { className: "list-btn-meta" }, pendingBadge(pendingOf(s.name)), el("span", { textContent: usageText }), badges),
         ),
       );
     }
@@ -5306,7 +5370,7 @@ async function renderSkills(seq, category, param) {
   }
 
   async function reload(name) {
-    skills = await loadSkills();
+    [skills, pending] = await Promise.all([loadSkills(), loadPending()]);
     await openSkill(name);
   }
 
@@ -5385,6 +5449,7 @@ async function renderSkills(seq, category, param) {
       actions: s.shipped_content !== null ? [toggleBtn, resetBtn] : [toggleBtn],
       // Without an override a built-in skill is a link into the source tree: the brain holds no versions of it.
       history: s.shipped ? null : { kind: "skill", name: s.name },
+      pending: pendingOf(s.name),
       historyEmptyText: s.shipped ? "Built-in skill: no override yet, so no history here." : "No changes recorded yet.",
       base: s.shipped_content !== null ? { label: "Built-in", content: s.shipped_content } : null,
       save: async (content) => {
@@ -5768,7 +5833,7 @@ async function syncMe() {
     if (browserInfo.password !== null) target += `&password=${encodeURIComponent(browserInfo.password)}`;
     browserLink.href = target;
   }
-  await syncInboxCount();
+  await loadPending();
   await syncChannelDots();
 }
 
