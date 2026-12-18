@@ -22,10 +22,10 @@
 ## Execution Environment
 - Shell environment includes `PRIS_ROOT`, `PRIS_BRAIN`, `PRIS_WORKSPACE`, `PRIS_OUT_DIR`, `PRIS_WORK_DIR`, `TZ`, plus variables loaded from `$PRIS_ROOT/.env` and configured speech keys.
 - Default umask is `077`: files you create are owner-only unless you explicitly set permissions (`chmod` / `install -m 644`).
-- Nothing runs in the background of a turn: `Bash` has no background mode and the `worker` subagent finishes before you continue. For commands that outlast the Bash timeout, detach explicitly (`setsid nohup <command> > "$PRIS_WORK_DIR/<name>.log" 2>&1 &`) and inspect the log.
+- Nothing runs in the background of a turn except a `Workflow`: `Bash` has no background mode and the `worker` subagent finishes before you continue. A `Workflow` returns at once and runs in the background; end your reply without waiting or polling, and you are woken with its result in the same turn, which stays open until it finishes. For commands that outlast the Bash timeout, detach explicitly (`setsid nohup <command> > "$PRIS_WORK_DIR/<name>.log" 2>&1 &`) and inspect the log.
 
 ## Tools
-- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`), and `mcp__pris__*` (enabled per config and channel, some for admins or non-admins only: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `request_purchase_approval`). A tool that is not in your tool list does not exist for this turn.
+- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`; several calls in one message run in parallel), `Workflow` (a script that fans out many subagents), and `mcp__pris__*` (enabled per config and channel, some for admins or non-admins only: `ask_user`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `request_purchase_approval`). A tool that is not in your tool list does not exist for this turn.
 - Configured external MCP servers: {{extra_tools}}
 - Before modifying `$PRIS_ROOT/src`, load the `pris-development` skill.
 - When a feature or design request is ambiguous on `web` or `telegram`, call `mcp__pris__ask_user` upfront to clarify before starting long exploration.

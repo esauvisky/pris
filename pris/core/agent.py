@@ -48,7 +48,7 @@ from pris.core.config import (
 from pris.core.users import Actor
 
 SRC_DIR = Path(__file__).resolve().parents[2]
-TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "Agent", "WebSearch", "WebFetch", "Skill"]
+TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "Agent", "Workflow", "WebSearch", "WebFetch", "Skill"]
 
 log = logging.getLogger("pris.agent")
 
@@ -263,7 +263,7 @@ def _options(
         "worker": AgentDefinition(
             description=load_prompt("worker-description"),
             prompt=sys_prompt + "\n\n" + load_prompt("worker"),
-            tools=[t for t in TOOLS if t != "Agent"] + subagent_mcp_tools,
+            tools=[t for t in TOOLS if t not in ("Agent", "Workflow")] + subagent_mcp_tools,
             model=profile.subagent.model,
             effort=profile.subagent.effort,
         )
@@ -551,6 +551,11 @@ class Turn:
         self.interrupting = False
         self.stopping = False
         self.switched = False  # a skill's model: replaced the profile's model in the running CLI
+        # Ids of the CLI's background tasks (a Workflow) that are still running. The CLI wakes the model when one
+        # finishes and answers again, so the turn ends only at a result that leaves none running.
+        self.background: set[str] = set()
+        # User events of messages steered in while the turn waited for background tasks; stored at the next message.
+        self.taken: list[dict] = []
         self.finished = False
         self.failed: BaseException | None = None
 
@@ -623,6 +628,11 @@ class Turn:
                     await client.interrupt()
                 try:
                     async for message in client.receive_messages():
+                        taken, self.taken = self.taken, []
+                        for user_event in taken:
+                            yield user_event
+                        if isinstance(message, SystemMessage) and message.subtype == "background_tasks_changed":
+                            self.background = {task["task_id"] for task in message.data["tasks"]}
                         if isinstance(message, SystemMessage) and message.subtype == "init":
                             new_session_id = message.data["session_id"]
                             if new_session_id != self.session_id or self.resume_at is not None:
@@ -659,6 +669,8 @@ class Turn:
                             # drops the message and a steer during it joins the batch.
                             await client.set_model(self.profile.model)
                             self.switched = False
+                        if not self.pending and self.background:
+                            continue
                         if self.stopping or not self.pending:
                             self.pending = []
                             self.finished = True
@@ -741,4 +753,18 @@ class Turn:
             # The turn died while starting: the message is not queued, so it is neither delivered nor stored.
             raise RuntimeError("the turn died before the message could be steered into it") from self.failed
         self.pending.append((prompt, images, user_event))
-        await self._interrupt()
+        if self.in_flight or not self.background:
+            await self._interrupt()
+            return
+        # Between answers while a background task runs: the CLI is idle, so the message is sent now instead of
+        # waiting at a result that comes only when the task ends.
+        steered, self.pending = self.pending, []
+        self.taken.extend(event for _, _, event in steered)
+        self.in_flight = True
+        if self.switched:
+            await self.client.set_model(self.profile.model)
+            self.switched = False
+        await self.client.query(_user_message(
+            "\n\n".join(text for text, _, _ in steered),
+            [image for _, batch, _ in steered for image in batch],
+        ))
