@@ -10,7 +10,7 @@ from pathlib import Path
 
 from pris.core import brain, db, restart, skills
 from pris.core.agent import Turn, close_warm_clients
-from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
+from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config, accepted_efforts, model_efforts, snap_effort
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.users import Actor
 
@@ -567,7 +567,8 @@ async def start_or_steer(
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. model and effort override the channel's agent
     profile; None means this chat or job has no override. abliterated runs the main agent and its subagent on
-    the profile's abliterated_model. A steered message does not change the running turn's."""
+    the profile's abliterated_model. Each runs its effort snapped to the efforts its model accepts. A steered
+    message does not change the running turn's."""
     profile = cfg.agents[CHANNEL_AGENT[source]]
     if abliterated:
         if model is not None:
@@ -584,6 +585,17 @@ async def start_or_steer(
         profile = replace(profile, model=model, sampling=None)
     if effort is not None:
         profile = replace(profile, effort=effort)
+    # An effort the model does not accept fails every request of the turn: it runs on the nearest one above.
+    efforts = await model_efforts(cfg)
+    main_effort = snap_effort(profile.effort, accepted_efforts(efforts, profile.model))
+    sub_effort = snap_effort(profile.subagent.effort, accepted_efforts(efforts, profile.subagent.model))
+    if main_effort != profile.effort or sub_effort != profile.subagent.effort:
+        log.info(
+            "Conversation %s: %s runs %s as %s, subagent %s runs %s as %s",
+            conversation_id, profile.model, profile.effort, main_effort,
+            profile.subagent.model, profile.subagent.effort, sub_effort,
+        )
+        profile = replace(profile, effort=main_effort, subagent=replace(profile.subagent, effort=sub_effort))
 
     if db.get_conversation(conversation_id) is None:
         db.create_conversation(

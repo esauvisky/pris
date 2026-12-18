@@ -102,10 +102,6 @@ class _Delivery:
 _deliveries: dict[str, list[_Delivery]] = {}
 
 
-async def _none() -> None:
-    return None
-
-
 async def _abliterated(cfg: Config, history_conv: str | None, message: str, model: str | None) -> bool:
     """Whether the turn runs on the chat profile's abliterated_model. A chat's /model override wins; the use
     and the profile field are optional by design."""
@@ -118,15 +114,15 @@ async def _abliterated(cfg: Config, history_conv: str | None, message: str, mode
 async def _turn_verdicts(
     cfg: Config, history_conv: str | None, message: str, *, model: str | None, effort: str | None
 ) -> tuple[str | None, bool]:
-    """The decision model's verdicts for a message that starts a turn, asked at once: the effort (a chat's
-    /effort override wins) and whether it runs on the abliterated model."""
+    """The decision model's verdicts for a message that starts a turn: whether it runs on the abliterated
+    model, then the effort (a chat's /effort override wins) of those the model it runs on accepts."""
     dec = cfg.decision
-    pick = dec is not None and dec.efforts is not None and effort is None
-    picked, abliterated = await asyncio.gather(
-        decision.pick_effort(cfg, history_conv, message) if pick else _none(),
-        _abliterated(cfg, history_conv, message, model),
-    )
-    return (picked if pick else effort), abliterated
+    abliterated = await _abliterated(cfg, history_conv, message, model)
+    if dec is None or dec.efforts is None or effort is not None:
+        return effort, abliterated
+    profile = cfg.agents["chat"]
+    runs_on = model if model is not None else profile.abliterated_model if abliterated else profile.model
+    return await decision.pick_effort(cfg, history_conv, message, runs_on), abliterated
 
 
 def _overrides(chat_key: str) -> tuple[str | None, str | None]:

@@ -2,7 +2,8 @@
   "timezone": "UTC",
   "llm": {
     "base_url": "https://api.anthropic.com",
-    "api_key": "YOUR_API_KEY"
+    "api_key": "YOUR_API_KEY",
+    "efforts": {}
   },
   "agents": {
     "chat": {

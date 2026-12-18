@@ -5,7 +5,16 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pris.core import db, restart, users
-from pris.core.config import CONVERSATIONS_DIR, EFFORTS, Config, fetch_models, load_prompt
+from pris.core.config import (
+    CONVERSATIONS_DIR,
+    EFFORTS,
+    Config,
+    accepted_efforts,
+    fetch_models,
+    load_prompt,
+    model_efforts,
+    snap_effort,
+)
 from pris.core.runtime import RUNS, is_running, load_event_images, rewind_conversation, stop_turn
 from pris.core.users import Actor
 
@@ -248,27 +257,34 @@ async def execute_command(
         )
 
     if cmd == "effort":
+        st = db.get_chat_state(chat_key)
+        # An effort the chat's model does not accept runs as the nearest one above: the pills and replies say so.
+        model = profile.model if st is None or st["model"] is None else st["model"]
+        accepted = accepted_efforts(await model_efforts(cfg), model)
+
+        def runs_as(e: str) -> str:
+            return e if e in accepted else f"{e} → {snap_effort(e, accepted)}"
+
         if not args:
-            st = db.get_chat_state(chat_key)
             # chat_state.effort is NULL until /effort sets it; such a chat follows the chat profile.
             no_override = st is None or st["effort"] is None
             cur = profile.effort if no_override else st["effort"]
             choices = tuple(
-                Choice(("✓ " if not no_override and e == cur else "") + e, f"/effort {e}")
+                Choice(("✓ " if not no_override and e == cur else "") + runs_as(e), f"/effort {e}")
                 for e in EFFORTS
             ) + (Choice(("✓ " if no_override else "") + "default", "/effort default"),)
-            return CommandResult(reply=f"effort: {cur}", choices=choices)
+            return CommandResult(reply=f"effort: {runs_as(cur)} on {model}", choices=choices)
         value = args.lower()
         if value == "default":
             db.clear_chat_override(chat_key, "effort")
-            return CommandResult(reply=f"effort: {profile.effort} (default)")
+            return CommandResult(reply=f"effort: {runs_as(profile.effort)} on {model} (default)")
         if value not in EFFORTS:
             return CommandResult(
                 reply=f"unknown effort: {args}\navailable: {', '.join(EFFORTS)}",
                 ok=False,
             )
         db.set_chat_state(chat_key, effort=value)
-        return CommandResult(reply=f"effort: {value}")
+        return CommandResult(reply=f"effort: {runs_as(value)} on {model}")
 
     if cmd == "cron":
         # An admin sees every job, anybody else their own.

@@ -11,8 +11,10 @@ from pris.core.config import (
     DATA_DIR,
     Config,
     DecisionConfig,
+    accepted_efforts,
     load_config,
     load_prompt,
+    model_efforts,
     scrub_secrets,
     store_decision_tokens,
 )
@@ -242,17 +244,23 @@ async def needs_abliterated(cfg: Config, conversation_id: str | None, message: s
     return probabilities["ABLITERATED"] >= threshold
 
 
-async def pick_effort(cfg: Config, conversation_id: str | None, message: str) -> str:
-    """The effort, of cfg.decision.efforts, that the model finds most fitting for answering `message`."""
+async def pick_effort(cfg: Config, conversation_id: str | None, message: str, model: str) -> str | None:
+    """The effort, of the cfg.decision.efforts that `model` accepts, that the model finds most fitting for
+    answering `message`. One such effort is returned without asking; None when `model` accepts none of them,
+    and the turn keeps its profile's effort."""
+    options = [e for e in cfg.decision.efforts if e in accepted_efforts(await model_efforts(cfg), model)]
+    if len(options) < 2:
+        log.info("Effort for conversation %s on %s: %s without asking", conversation_id, model, options)
+        return options[0] if options else None
     probabilities = await ask(
         cfg,
         "effort-route",
-        {effort: f"effort-{effort}" for effort in cfg.decision.efforts},
+        {effort: f"effort-{effort}" for effort in options},
         history=_history(conversation_id),
         message=_line(message, MESSAGE_CHARS),
     )
     effort = max(probabilities, key=probabilities.__getitem__)
-    log.info("Effort for conversation %s: %s %s", conversation_id, effort, probabilities)
+    log.info("Effort for conversation %s on %s: %s %s", conversation_id, model, effort, probabilities)
     return effort
 
 

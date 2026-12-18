@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -57,6 +58,9 @@ DEFAULT_VOICE_OPENERS: tuple[str, ...] = (
 class LLMConfig:
     base_url: str
     api_key: str
+    # The efforts each listed model accepts, in EFFORTS order, for models whose gateway publishes none in
+    # /v1/models capabilities. An entry here wins over the published list.
+    efforts: dict[str, tuple[str, ...]]
 
 
 @dataclass(frozen=True)
@@ -362,10 +366,25 @@ class Config:
 
 
 def _parse_llm(raw_llm: dict) -> LLMConfig:
+    # Optional by design: without the key no model has hand-kept efforts.
     return LLMConfig(
         base_url=raw_llm["base_url"].rstrip("/"),
         api_key=raw_llm["api_key"],
+        efforts=_parse_model_efforts(raw_llm["efforts"] if "efforts" in raw_llm else {}),
     )
+
+
+def _parse_model_efforts(raw) -> dict[str, tuple[str, ...]]:
+    if not isinstance(raw, dict):
+        raise ValueError("llm.efforts must be an object of model id -> list of efforts")
+    out: dict[str, tuple[str, ...]] = {}
+    for model, levels in raw.items():
+        if not model:
+            raise ValueError("llm.efforts has an empty model id")
+        if not isinstance(levels, list) or not levels or any(e not in EFFORTS for e in levels) or len(set(levels)) != len(levels):
+            raise ValueError(f"llm.efforts.{model} must list distinct efforts of {', '.join(EFFORTS)}, found {levels!r}")
+        out[model] = tuple(e for e in EFFORTS if e in levels)
+    return out
 
 
 def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
@@ -839,6 +858,59 @@ async def fetch_models(cfg: Config) -> list[str]:
     return [m["id"] for m in r.json()["data"]]
 
 
+# How long the efforts read from /v1/models are reused before they are read again.
+MODEL_EFFORTS_TTL = 600.0
+# base_url -> (monotonic time read, model id -> accepted efforts).
+_published_efforts: dict[str, tuple[float, dict[str, tuple[str, ...]]]] = {}
+
+
+async def _fetch_published_efforts(cfg: Config) -> dict[str, tuple[str, ...]]:
+    """The efforts each model accepts by the Anthropic Models API: `capabilities.effort.<level>.supported`
+    of every model in GET {base_url}/v1/models, all pages. A model without `capabilities` is left out."""
+    out: dict[str, tuple[str, ...]] = {}
+    params: dict[str, str | int] = {"limit": 1000}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        while True:
+            r = await client.get(
+                f"{cfg.llm.base_url}/v1/models",
+                params=params,
+                headers={"x-api-key": cfg.llm.api_key, "anthropic-version": "2023-06-01"},
+            )
+            r.raise_for_status()
+            page = r.json()
+            for m in page["data"]:
+                # capabilities is optional by design: gateways in front of other providers may not publish it.
+                if "capabilities" in m:
+                    effort = m["capabilities"]["effort"]
+                    out[m["id"]] = tuple(e for e in EFFORTS if effort[e]["supported"])
+            if not page["has_more"]:
+                return out
+            params["after_id"] = page["last_id"]
+
+
+async def model_efforts(cfg: Config) -> dict[str, tuple[str, ...]]:
+    """model id -> the efforts it accepts: the gateway's published ones (read at most every MODEL_EFFORTS_TTL
+    seconds) under cfg.llm.efforts. A model in neither has no known limit."""
+    now = time.monotonic()
+    cached = _published_efforts[cfg.llm.base_url] if cfg.llm.base_url in _published_efforts else None
+    if cached is None or now - cached[0] > MODEL_EFFORTS_TTL:
+        cached = (now, await _fetch_published_efforts(cfg))
+        _published_efforts[cfg.llm.base_url] = cached
+    return cached[1] | cfg.llm.efforts
+
+
+def accepted_efforts(efforts: dict[str, tuple[str, ...]], model: str) -> tuple[str, ...]:
+    """The efforts `model` accepts, of a model_efforts() map. A model nobody describes takes every effort."""
+    return efforts[model] if model in efforts else EFFORTS
+
+
+def snap_effort(effort: str, accepted: tuple[str, ...]) -> str:
+    """`effort` when accepted, else the nearest accepted effort above it, else the highest accepted one."""
+    rank = EFFORTS.index(effort)
+    above = [e for e in accepted if EFFORTS.index(e) >= rank]
+    return above[0] if above else accepted[-1]
+
+
 def store_decision_tokens(access_token: str, refresh_token: str, expires_at: datetime) -> Config:
     """Stores a refreshed token pair in config.json['decision'] and returns the new Config."""
     with _config_lock:
@@ -996,6 +1068,7 @@ def masked_config_view(cfg: Config) -> dict:
         "llm": {
             "base_url": cfg.llm.base_url,
             "api_key": SECRET_MASK,
+            "efforts": {m: list(e) for m, e in cfg.llm.efforts.items()},
         },
         "web": web_view,
         "telegram": telegram_view,
@@ -1132,7 +1205,10 @@ def _update_config_sections(patch: dict) -> Config:
             api_key = cfg.llm.api_key
         elif not isinstance(api_key, str) or not api_key:
             raise ValueError("llm.api_key must not be empty")
-        raw["llm"] = {"base_url": base_url, "api_key": api_key}
+        if "efforts" not in llm:
+            raise ValueError("llm.efforts is required (an empty object for none)")
+        efforts = _parse_model_efforts(llm["efforts"])
+        raw["llm"] = {"base_url": base_url, "api_key": api_key, "efforts": {m: list(e) for m, e in efforts.items()}}
 
     if "web" in patch:
         web = patch["web"]

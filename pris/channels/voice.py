@@ -334,11 +334,10 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
         check_abliterated = (
             dec is not None and dec.abliterate_probability is not None and cfg.agents["voice"].abliterated_model is not None
         )
-        new_session, effort, estimate, abliterated = await asyncio.gather(
+        new_session, (effort, abliterated), estimate = await asyncio.gather(
             decision.starts_new_session(cfg, conv_id, prompt, dec.voice_new_probability) if judge_session else _none(),
-            decision.pick_effort(cfg, effort_conv_id, prompt) if dec is not None and dec.efforts is not None else _none(),
+            _model_verdicts(cfg, effort_conv_id, prompt, check_abliterated),
             _estimate_seconds(cfg, prompt) if dec is not None and dec.voice_opener is not None else _none(),
-            decision.needs_abliterated(cfg, effort_conv_id, prompt) if check_abliterated else _none(),
         )
         if not mergeable:
             if conv_id is None or busy or expired or (judge_session and new_session):
@@ -370,7 +369,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             model=None,
             effort=effort,
             title=" ".join(prompt.split())[:120],
-            abliterated=abliterated is True,
+            abliterated=abliterated,
         )
         # Subscribed before anything awaits, so no text delta of the new turn is missed.
         deltas = subscribe_deltas(conv_id) if stream_mode else None
@@ -384,6 +383,17 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
 
 async def _none() -> None:
     return None
+
+
+async def _model_verdicts(cfg: Config, conv_id: str | None, prompt: str, check_abliterated: bool) -> tuple[str | None, bool]:
+    """Whether the request runs on the abliterated model, then its effort, of those the model it runs on
+    accepts. Each use is optional by design."""
+    dec = cfg.decision
+    abliterated = check_abliterated and await decision.needs_abliterated(cfg, conv_id, prompt)
+    if dec is None or dec.efforts is None:
+        return None, abliterated
+    profile = cfg.agents["voice"]
+    return await decision.pick_effort(cfg, conv_id, prompt, profile.abliterated_model if abliterated else profile.model), abliterated
 
 
 async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collecting: asyncio.Task):

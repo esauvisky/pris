@@ -205,8 +205,9 @@ def test_session_route_splits_at_the_given_probability(monkeypatch, new, splits)
 
 def test_effort_is_the_likeliest_of_the_configured_ones(monkeypatch):
     cfg = load_config()
+    monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result={}))
     asked = _answering(monkeypatch, {"low": 0.2, "medium": 0.3, "high": 0.5})
-    assert asyncio.run(decision.pick_effort(cfg, None, "compare three flights to Lisbon")) == "high"
+    assert asyncio.run(decision.pick_effort(cfg, None, "compare three flights to Lisbon", "m")) == "high"
     state, criteria = asked[0]
     assert set(criteria) == {"low", "medium", "high"} and "compare three flights" in state
 
@@ -749,7 +750,7 @@ def test_a_failing_decision_call_during_a_merge_still_stops_the_superseded_turn(
     monkeypatch.setattr(voice, "_last_conv_id", old_id)
     stopped = []
 
-    async def failing_pick_effort(c, cid, prompt):
+    async def failing_pick_effort(c, cid, prompt, model):
         raise RuntimeError("decision model down")
 
     monkeypatch.setattr(decision, "pick_effort", failing_pick_effort)
@@ -781,7 +782,7 @@ def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_his
 
     seen_during_decision = {}
 
-    async def fake_pick_effort(c, cid, prompt):
+    async def fake_pick_effort(c, cid, prompt, model):
         seen_during_decision["superseded"] = old_slot.superseded
         seen_during_decision["mark_bumped"] = speculation._marks[old_id][1] > count_before
         seen_during_decision["effort_conv_id"] = cid
@@ -1000,6 +1001,7 @@ def test_abliterated_turn_switches_main_and_subagent_model(admin, monkeypatch):
     monkeypatch.setattr(runtime, "Turn", FakeTurn)
     monkeypatch.setattr(runtime, "_drive", fake_drive)
     monkeypatch.setattr(runtime.db, "mark_turn_running", lambda cid: None)
+    monkeypatch.setattr(runtime, "model_efforts", lambda c: asyncio.sleep(0, result={}))
 
     async def play():
         cid = str(uuid.uuid4())
@@ -1063,3 +1065,120 @@ def test_voice_runs_abliterated_when_the_model_says_so(monkeypatch):
 
     asyncio.run(play())
     assert flags == [True, False]
+
+
+def _models_api(monkeypatch, pages: list[list[dict]]) -> list[httpx.Request]:
+    """Serves `pages` as the paginated Anthropic /v1/models and returns the requests it got."""
+    from pris.core import config
+
+    monkeypatch.setattr(config, "_published_efforts", {})
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        i = 0 if "after_id" not in request.url.params else int(request.url.params["after_id"])
+        return httpx.Response(200, json={
+            "data": pages[i], "has_more": i + 1 < len(pages), "first_id": str(i), "last_id": str(i + 1),
+        })
+
+    _serve(monkeypatch, handler)
+    return requests
+
+
+def _caps(*levels: str) -> dict:
+    return {"effort": {"supported": True} | {e: {"supported": e in levels} for e in ("low", "medium", "high", "xhigh", "max")}}
+
+
+def test_model_efforts_read_every_page_and_the_config_map_wins(monkeypatch):
+    from pris.core.config import model_efforts
+
+    requests = _models_api(monkeypatch, [
+        [{"id": "a", "capabilities": _caps("low", "high", "max")}, {"id": "b"}],
+        [{"id": "c", "capabilities": _caps("low", "medium")}],
+    ])
+    raw = copy.deepcopy(load_config().raw)
+    raw["llm"]["efforts"] = {"c": ["high", "low"], "d": ["max"]}
+    cfg = save_config(raw)
+    efforts = asyncio.run(model_efforts(cfg))
+    assert efforts == {"a": ("low", "high", "max"), "c": ("low", "high"), "d": ("max",)}
+    assert requests[0].headers["anthropic-version"] and requests[0].headers["x-api-key"] == cfg.llm.api_key
+    # Read again only after MODEL_EFFORTS_TTL.
+    asyncio.run(model_efforts(cfg))
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("effort,accepted,runs", [
+    ("medium", ("low", "high", "max"), "high"),
+    ("high", ("low", "high", "max"), "high"),
+    ("max", ("low", "medium", "high", "xhigh"), "xhigh"),
+    ("low", ("high",), "high"),
+])
+def test_an_effort_snaps_to_the_nearest_accepted_one_above(effort, accepted, runs):
+    from pris.core.config import snap_effort
+
+    assert snap_effort(effort, accepted) == runs
+
+
+@pytest.mark.parametrize("bad", [{"m": []}, {"m": ["medium", "medium"]}, {"m": ["huge"]}, {"m": "high"}, []])
+def test_hand_kept_model_efforts_are_validated(bad):
+    raw = copy.deepcopy(load_config().raw)
+    raw["llm"]["efforts"] = bad
+    with pytest.raises(ValueError, match="llm.efforts"):
+        save_config(raw)
+
+
+def test_admin_saves_the_model_efforts_with_the_llm_section(admin_client):
+    view = admin_client.get("/api/admin/config").json()
+    assert view["llm"]["efforts"] == {}
+    saved = admin_client.put("/api/admin/config", json={"llm": view["llm"] | {"efforts": {"glm": ["max", "low"]}}})
+    assert saved.status_code == 200 and saved.json()["llm"]["efforts"] == {"glm": ["low", "max"]}
+    assert load_config().llm.efforts == {"glm": ("low", "max")}
+    refused = admin_client.put("/api/admin/config", json={"llm": view["llm"] | {"efforts": {"glm": ["huge"]}}})
+    assert refused.status_code == 400
+
+
+def test_the_decision_model_picks_only_among_the_efforts_the_model_accepts(monkeypatch):
+    cfg = load_config()
+    accepted = {"glm": ("low", "high", "max"), "one": ("high", "max"), "none": ("max",)}
+    monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result=accepted))
+    asked = _answering(monkeypatch, {"low": 0.4, "high": 0.6})
+    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "glm")) == "high"
+    assert set(asked[0][1]) == {"low", "high"}
+    # One accepted option is taken without asking; none leaves the profile's effort.
+    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "one")) == "high"
+    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "none")) is None
+    assert len(asked) == 1
+
+
+def test_a_turn_runs_each_effort_as_its_model_accepts(admin, monkeypatch):
+    from pris.core import runtime, users
+
+    raw = copy.deepcopy(load_config().raw)
+    raw["agents"]["chat"] |= {"model": "glm", "effort": "medium", "subagent": {"model": "sub", "effort": "max"}}
+    cfg = save_config(raw)
+    seen = []
+
+    class FakeTurn:
+        def __init__(self, **kw):
+            seen.append(kw["profile"])
+            self.profile = kw["profile"]
+
+    monkeypatch.setattr(runtime, "Turn", FakeTurn)
+    monkeypatch.setattr(runtime, "_drive", lambda cid, run: asyncio.sleep(0))
+    monkeypatch.setattr(runtime.db, "mark_turn_running", lambda cid: None)
+    efforts = {"glm": ("low", "high", "max"), "sub": ("low", "medium", "high", "xhigh")}
+    monkeypatch.setattr(runtime, "model_efforts", lambda c: asyncio.sleep(0, result=efforts))
+
+    async def play():
+        cid = str(uuid.uuid4())
+        started = await runtime.start_or_steer(
+            cfg, cid, source="telegram", actor=users.actor_for_user(admin), prompt="x", images=[],
+            user_event={"type": "user", "text": "x", "images": [], "files": [], "at": 0.0},
+            model=None, effort=None,
+        )
+        runtime.RUNS.pop(cid)
+        return started
+
+    started = asyncio.run(play())
+    assert started.effort == "high"
+    assert seen[0].effort == "high" and seen[0].subagent.effort == "xhigh"

@@ -3507,6 +3507,11 @@ async function renderConfig(seq) {
   const resetIdle = el("input", { type: "number", min: "1", required: true, value: String(cfg.session_reset.idle_minutes) });
   const llmUrl = el("input", { type: "url", required: true, value: cfg.llm.base_url });
   const llmKey = el("input", { type: "text", className: "mono", required: true, value: cfg.llm.api_key });
+  const llmEfforts = el("textarea", {
+    className: "mono",
+    placeholder: '{"glm-5.4": ["low", "high", "max"]}',
+    value: Object.keys(cfg.llm.efforts).length === 0 ? "" : JSON.stringify(cfg.llm.efforts, null, 2),
+  });
   const genSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save general" });
 
   const generalCard = el(
@@ -3527,6 +3532,7 @@ async function renderConfig(seq) {
               llm: {
                 base_url: llmUrl.value.trim(),
                 api_key: llmKey.value,
+                efforts: llmEfforts.value.trim() === "" ? {} : JSON.parse(llmEfforts.value),
               },
             },
           });
@@ -3549,6 +3555,16 @@ async function renderConfig(seq) {
         el("label", { textContent: "LLM API key" }),
         llmKey,
         el("span", { className: "hint", textContent: `Leave ${SECRET_MASK} to keep current key.` }),
+      ),
+      el(
+        "div",
+        { className: "field full" },
+        el("label", { textContent: "Efforts per model (JSON: model id -> accepted efforts)" }),
+        llmEfforts,
+        el("span", {
+          className: "hint",
+          textContent: "For models the gateway's /v1/models does not describe (capabilities.effort); an entry here wins. A turn runs an effort its model does not accept as the nearest one above, and the decision model only picks among accepted ones.",
+        }),
       ),
     ),
     el("div", { className: "card-foot" }, genSaveBtn),
