@@ -6,6 +6,8 @@ description: Safely modify, verify, commit, and restart the Pris harness source 
 # Pris Harness Development
 
 Use this skill whenever changing the Pris harness source under `$PRIS_ROOT/src`.
+
+**Always commit.** Every change you make to `$PRIS_ROOT/src` is committed in the same turn, once its checks pass (Change Procedure step 5): one commit per feature or fix, a short single-line subject. `$PRIS_ROOT/src` is the live checkout, so uncommitted work runs at once; left uncommitted, changes from several turns and sessions pile up in the same files and can only be split into commits by hand afterwards. A dirty tree at the start is someone else's unfinished work: stop and report it (step 1), never commit it as yours or build on it.
 Use `python` from the harness venv (`PATH` inside the service, or `$PRIS_ROOT/.venv/bin/python`).
 
 ## Repository Map
@@ -204,5 +206,6 @@ systemctl restart pris.service
 - Never run `systemctl restart pris.service` during an active turn (it kills the turn mid-flight; always use `restart_when_idle`).
 - Never put secrets, tokens, keys, or personal data in `$PRIS_ROOT/src`.
 - Never edit `$PRIS_ROOT/.env` or secret fields in `$PRIS_ROOT/config.json`, and never print secret values.
-- Never commit test files, scratch artifacts, or `__pycache__` directories.
+- Never end a turn with your own changes to `$PRIS_ROOT/src` uncommitted.
+- Never commit scratch artifacts or `__pycache__` directories. Tests under `tests/` are part of the source and are committed with the change they cover.
 - Never skip the syntax, import-boundary, prompt, or scratch-root checks before applying to `$PRIS_ROOT/src`.
