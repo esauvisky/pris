@@ -1,0 +1,752 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-18T00:00:00Z",
+  "title": "Design System: Pris Admin",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "primary",
+        "displayName": "Chart Ink",
+        "canonical": "#14213d",
+        "tonalRamp": [
+          "oklch(15% 0.028 264)",
+          "oklch(27% 0.036 264)",
+          "oklch(38% 0.044 264)",
+          "oklch(50% 0.053 264)",
+          "oklch(62% 0.051 264)",
+          "oklch(73% 0.043 264)",
+          "oklch(85% 0.035 264)",
+          "oklch(95% 0.028 264)"
+        ]
+      },
+      "ink-soft": {
+        "role": "neutral",
+        "displayName": "Soft Ink",
+        "canonical": "#33405a",
+        "tonalRamp": [
+          "oklch(15% 0.024 264)",
+          "oklch(27% 0.031 264)",
+          "oklch(38% 0.038 264)",
+          "oklch(50% 0.045 264)",
+          "oklch(62% 0.044 264)",
+          "oklch(73% 0.037 264)",
+          "oklch(85% 0.030 264)",
+          "oklch(95% 0.024 264)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "#5a6478",
+        "tonalRamp": [
+          "oklch(15% 0.017 264)",
+          "oklch(27% 0.022 264)",
+          "oklch(38% 0.027 264)",
+          "oklch(50% 0.032 264)",
+          "oklch(62% 0.031 264)",
+          "oklch(73% 0.026 264)",
+          "oklch(85% 0.021 264)",
+          "oklch(95% 0.017 264)"
+        ]
+      },
+      "water": {
+        "role": "primary",
+        "displayName": "Paper-White Water",
+        "canonical": "#fdfcf7",
+        "tonalRamp": [
+          "oklch(15% 0.010 97)",
+          "oklch(27% 0.013 97)",
+          "oklch(38% 0.016 97)",
+          "oklch(50% 0.019 97)",
+          "oklch(62% 0.018 97)",
+          "oklch(73% 0.015 97)",
+          "oklch(85% 0.012 97)",
+          "oklch(95% 0.010 97)"
+        ]
+      },
+      "white": {
+        "role": "primary",
+        "displayName": "Sheet White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.010 90)",
+          "oklch(27% 0.013 90)",
+          "oklch(38% 0.016 90)",
+          "oklch(50% 0.019 90)",
+          "oklch(62% 0.018 90)",
+          "oklch(73% 0.015 90)",
+          "oklch(85% 0.012 90)",
+          "oklch(95% 0.010 90)"
+        ]
+      },
+      "coast": {
+        "role": "secondary",
+        "displayName": "Buff Coast",
+        "canonical": "#f1dfa2",
+        "tonalRamp": [
+          "oklch(15% 0.040 94)",
+          "oklch(27% 0.052 94)",
+          "oklch(38% 0.063 94)",
+          "oklch(50% 0.075 94)",
+          "oklch(62% 0.073 94)",
+          "oklch(73% 0.062 94)",
+          "oklch(85% 0.050 94)",
+          "oklch(95% 0.040 94)"
+        ]
+      },
+      "coast-line": {
+        "role": "secondary",
+        "displayName": "Coast Line",
+        "canonical": "#c9b565",
+        "tonalRamp": [
+          "oklch(15% 0.051 96)",
+          "oklch(27% 0.066 96)",
+          "oklch(38% 0.081 96)",
+          "oklch(50% 0.097 96)",
+          "oklch(62% 0.094 96)",
+          "oklch(73% 0.080 96)",
+          "oklch(85% 0.064 96)",
+          "oklch(95% 0.051 96)"
+        ]
+      },
+      "coast-ink": {
+        "role": "secondary",
+        "displayName": "Coast Ink",
+        "canonical": "#5e5320",
+        "tonalRamp": [
+          "oklch(15% 0.035 97)",
+          "oklch(27% 0.046 97)",
+          "oklch(38% 0.056 97)",
+          "oklch(50% 0.067 97)",
+          "oklch(62% 0.065 97)",
+          "oklch(73% 0.055 97)",
+          "oklch(85% 0.044 97)",
+          "oklch(95% 0.035 97)"
+        ]
+      },
+      "d1": {
+        "role": "secondary",
+        "displayName": "Shallow",
+        "canonical": "#e6f3fa",
+        "tonalRamp": [
+          "oklch(15% 0.010 231)",
+          "oklch(27% 0.013 231)",
+          "oklch(38% 0.016 231)",
+          "oklch(50% 0.019 231)",
+          "oklch(62% 0.018 231)",
+          "oklch(73% 0.015 231)",
+          "oklch(85% 0.012 231)",
+          "oklch(95% 0.010 231)"
+        ]
+      },
+      "d1-line": {
+        "role": "secondary",
+        "displayName": "Shallow Line",
+        "canonical": "#9cc9e4",
+        "tonalRamp": [
+          "oklch(15% 0.030 235)",
+          "oklch(27% 0.039 235)",
+          "oklch(38% 0.048 235)",
+          "oklch(50% 0.057 235)",
+          "oklch(62% 0.055 235)",
+          "oklch(73% 0.047 235)",
+          "oklch(85% 0.038 235)",
+          "oklch(95% 0.030 235)"
+        ]
+      },
+      "d2": {
+        "role": "secondary",
+        "displayName": "Deeper",
+        "canonical": "#cfe8f6",
+        "tonalRamp": [
+          "oklch(15% 0.016 232)",
+          "oklch(27% 0.021 232)",
+          "oklch(38% 0.026 232)",
+          "oklch(50% 0.031 232)",
+          "oklch(62% 0.030 232)",
+          "oklch(73% 0.025 232)",
+          "oklch(85% 0.020 232)",
+          "oklch(95% 0.016 232)"
+        ]
+      },
+      "d2-line": {
+        "role": "secondary",
+        "displayName": "Deeper Line",
+        "canonical": "#86bbdb",
+        "tonalRamp": [
+          "oklch(15% 0.035 235)",
+          "oklch(27% 0.046 235)",
+          "oklch(38% 0.056 235)",
+          "oklch(50% 0.067 235)",
+          "oklch(62% 0.066 235)",
+          "oklch(73% 0.056 235)",
+          "oklch(85% 0.045 235)",
+          "oklch(95% 0.035 235)"
+        ]
+      },
+      "d3": {
+        "role": "secondary",
+        "displayName": "Deepest",
+        "canonical": "#b4dbf1",
+        "tonalRamp": [
+          "oklch(15% 0.025 233)",
+          "oklch(27% 0.033 233)",
+          "oklch(38% 0.040 233)",
+          "oklch(50% 0.048 233)",
+          "oklch(62% 0.047 233)",
+          "oklch(73% 0.039 233)",
+          "oklch(85% 0.032 233)",
+          "oklch(95% 0.025 233)"
+        ]
+      },
+      "d3-line": {
+        "role": "secondary",
+        "displayName": "Deepest Line",
+        "canonical": "#6faad0",
+        "tonalRamp": [
+          "oklch(15% 0.041 238)",
+          "oklch(27% 0.053 238)",
+          "oklch(38% 0.065 238)",
+          "oklch(50% 0.078 238)",
+          "oklch(62% 0.075 238)",
+          "oklch(73% 0.064 238)",
+          "oklch(85% 0.051 238)",
+          "oklch(95% 0.041 238)"
+        ]
+      },
+      "magenta": {
+        "role": "tertiary",
+        "displayName": "Overprint Magenta",
+        "canonical": "#b0127b",
+        "tonalRamp": [
+          "oklch(15% 0.101 347)",
+          "oklch(27% 0.132 347)",
+          "oklch(38% 0.161 347)",
+          "oklch(50% 0.192 347)",
+          "oklch(62% 0.187 347)",
+          "oklch(73% 0.158 347)",
+          "oklch(85% 0.127 347)",
+          "oklch(95% 0.101 347)"
+        ]
+      },
+      "magenta-ink": {
+        "role": "tertiary",
+        "displayName": "Magenta Ink",
+        "canonical": "#7a0c55",
+        "tonalRamp": [
+          "oklch(15% 0.076 347)",
+          "oklch(27% 0.100 347)",
+          "oklch(38% 0.122 347)",
+          "oklch(50% 0.145 347)",
+          "oklch(62% 0.142 347)",
+          "oklch(73% 0.120 347)",
+          "oklch(85% 0.096 347)",
+          "oklch(95% 0.076 347)"
+        ]
+      },
+      "live": {
+        "role": "tertiary",
+        "displayName": "Running Green",
+        "canonical": "#2e7d4f",
+        "tonalRamp": [
+          "oklch(15% 0.052 155)",
+          "oklch(27% 0.068 155)",
+          "oklch(38% 0.083 155)",
+          "oklch(50% 0.099 155)",
+          "oklch(62% 0.097 155)",
+          "oklch(73% 0.082 155)",
+          "oklch(85% 0.066 155)",
+          "oklch(95% 0.052 155)"
+        ]
+      },
+      "ok-ink": {
+        "role": "tertiary",
+        "displayName": "Green Ink",
+        "canonical": "#1f5e39",
+        "tonalRamp": [
+          "oklch(15% 0.044 154)",
+          "oklch(27% 0.057 154)",
+          "oklch(38% 0.070 154)",
+          "oklch(50% 0.083 154)",
+          "oklch(62% 0.081 154)",
+          "oklch(73% 0.069 154)",
+          "oklch(85% 0.055 154)",
+          "oklch(95% 0.044 154)"
+        ]
+      },
+      "ok-bg": {
+        "role": "tertiary",
+        "displayName": "Green Tint",
+        "canonical": "#dcebd8",
+        "tonalRamp": [
+          "oklch(15% 0.015 139)",
+          "oklch(27% 0.019 139)",
+          "oklch(38% 0.023 139)",
+          "oklch(50% 0.028 139)",
+          "oklch(62% 0.027 139)",
+          "oklch(73% 0.023 139)",
+          "oklch(85% 0.019 139)",
+          "oklch(95% 0.015 139)"
+        ]
+      },
+      "ok-line": {
+        "role": "tertiary",
+        "displayName": "Green Line",
+        "canonical": "#9cc3a3",
+        "tonalRamp": [
+          "oklch(15% 0.030 150)",
+          "oklch(27% 0.040 150)",
+          "oklch(38% 0.048 150)",
+          "oklch(50% 0.058 150)",
+          "oklch(62% 0.056 150)",
+          "oklch(73% 0.047 150)",
+          "oklch(85% 0.038 150)",
+          "oklch(95% 0.030 150)"
+        ]
+      },
+      "amber-dot": {
+        "role": "tertiary",
+        "displayName": "Amber Dot",
+        "canonical": "#9a6700",
+        "tonalRamp": [
+          "oklch(15% 0.057 75)",
+          "oklch(27% 0.075 75)",
+          "oklch(38% 0.092 75)",
+          "oklch(50% 0.109 75)",
+          "oklch(62% 0.106 75)",
+          "oklch(73% 0.090 75)",
+          "oklch(85% 0.072 75)",
+          "oklch(95% 0.057 75)"
+        ]
+      },
+      "warn-ink": {
+        "role": "tertiary",
+        "displayName": "Amber Ink",
+        "canonical": "#7a5200",
+        "tonalRamp": [
+          "oklch(15% 0.048 76)",
+          "oklch(27% 0.064 76)",
+          "oklch(38% 0.077 76)",
+          "oklch(50% 0.092 76)",
+          "oklch(62% 0.090 76)",
+          "oklch(73% 0.076 76)",
+          "oklch(85% 0.061 76)",
+          "oklch(95% 0.048 76)"
+        ]
+      },
+      "warn-bg": {
+        "role": "tertiary",
+        "displayName": "Amber Tint",
+        "canonical": "#fbebc2",
+        "tonalRamp": [
+          "oklch(15% 0.027 89)",
+          "oklch(27% 0.036 89)",
+          "oklch(38% 0.044 89)",
+          "oklch(50% 0.052 89)",
+          "oklch(62% 0.051 89)",
+          "oklch(73% 0.043 89)",
+          "oklch(85% 0.035 89)",
+          "oklch(95% 0.027 89)"
+        ]
+      },
+      "warn-line": {
+        "role": "tertiary",
+        "displayName": "Amber Line",
+        "canonical": "#d9b45a",
+        "tonalRamp": [
+          "oklch(15% 0.057 87)",
+          "oklch(27% 0.075 87)",
+          "oklch(38% 0.092 87)",
+          "oklch(50% 0.109 87)",
+          "oklch(62% 0.106 87)",
+          "oklch(73% 0.090 87)",
+          "oklch(85% 0.072 87)",
+          "oklch(95% 0.057 87)"
+        ]
+      },
+      "err-ink": {
+        "role": "tertiary",
+        "displayName": "Fault Red",
+        "canonical": "#a3241a",
+        "tonalRamp": [
+          "oklch(15% 0.081 29)",
+          "oklch(27% 0.106 29)",
+          "oklch(38% 0.129 29)",
+          "oklch(50% 0.154 29)",
+          "oklch(62% 0.150 29)",
+          "oklch(73% 0.127 29)",
+          "oklch(85% 0.102 29)",
+          "oklch(95% 0.081 29)"
+        ]
+      },
+      "err-bg": {
+        "role": "tertiary",
+        "displayName": "Red Tint",
+        "canonical": "#fbe1dd",
+        "tonalRamp": [
+          "oklch(15% 0.014 28)",
+          "oklch(27% 0.019 28)",
+          "oklch(38% 0.023 28)",
+          "oklch(50% 0.027 28)",
+          "oklch(62% 0.027 28)",
+          "oklch(73% 0.023 28)",
+          "oklch(85% 0.018 28)",
+          "oklch(95% 0.014 28)"
+        ]
+      },
+      "err-line": {
+        "role": "tertiary",
+        "displayName": "Red Line",
+        "canonical": "#e5a29a",
+        "tonalRamp": [
+          "oklch(15% 0.040 27)",
+          "oklch(27% 0.052 27)",
+          "oklch(38% 0.064 27)",
+          "oklch(50% 0.076 27)",
+          "oklch(62% 0.074 27)",
+          "oklch(73% 0.063 27)",
+          "oklch(85% 0.050 27)",
+          "oklch(95% 0.040 27)"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "#d5d8df",
+        "tonalRamp": [
+          "oklch(15% 0.010 267)",
+          "oklch(27% 0.013 267)",
+          "oklch(38% 0.016 267)",
+          "oklch(50% 0.019 267)",
+          "oklch(62% 0.018 267)",
+          "oklch(73% 0.015 267)",
+          "oklch(85% 0.012 267)",
+          "oklch(95% 0.010 267)"
+        ]
+      },
+      "ctl-line": {
+        "role": "neutral",
+        "displayName": "Control Line",
+        "canonical": "#7c879b",
+        "tonalRamp": [
+          "oklch(15% 0.016 262)",
+          "oklch(27% 0.021 262)",
+          "oklch(38% 0.026 262)",
+          "oklch(50% 0.031 262)",
+          "oklch(62% 0.030 262)",
+          "oklch(73% 0.025 262)",
+          "oklch(85% 0.020 262)",
+          "oklch(95% 0.016 262)"
+        ]
+      },
+      "code-bg": {
+        "role": "neutral",
+        "displayName": "Code Ground",
+        "canonical": "#f1f3f6",
+        "tonalRamp": [
+          "oklch(15% 0.010 258)",
+          "oklch(27% 0.013 258)",
+          "oklch(38% 0.016 258)",
+          "oklch(50% 0.019 258)",
+          "oklch(62% 0.018 258)",
+          "oklch(73% 0.015 258)",
+          "oklch(85% 0.012 258)",
+          "oklch(95% 0.010 258)"
+        ]
+      },
+      "accent": {
+        "role": "neutral",
+        "displayName": "Focus Blue",
+        "canonical": "#1668a8",
+        "tonalRamp": [
+          "oklch(15% 0.062 248)",
+          "oklch(27% 0.081 248)",
+          "oklch(38% 0.099 248)",
+          "oklch(50% 0.118 248)",
+          "oklch(62% 0.115 248)",
+          "oklch(73% 0.097 248)",
+          "oklch(85% 0.078 248)",
+          "oklch(95% 0.062 248)"
+        ]
+      },
+      "row-rule": {
+        "role": "neutral",
+        "displayName": "Row Rule",
+        "canonical": "rgba(20, 33, 61, .14)",
+        "tonalRamp": [
+          "oklch(15% 0.028 264)",
+          "oklch(27% 0.036 264)",
+          "oklch(38% 0.044 264)",
+          "oklch(50% 0.053 264)",
+          "oklch(62% 0.051 264)",
+          "oklch(73% 0.043 264)",
+          "oklch(85% 0.035 264)",
+          "oklch(95% 0.028 264)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "page-title": {
+        "displayName": "Page title",
+        "purpose": "The name of the page, once per page; 2.125rem below 860px."
+      },
+      "section": {
+        "displayName": "Section",
+        "purpose": "The head of a band; 1.0625rem inside a boxed panel."
+      },
+      "lede": {
+        "displayName": "Lede",
+        "purpose": "The one slanted paragraph under a page title. Italic, ink-soft, at most 62ch."
+      },
+      "text": {
+        "displayName": "Text",
+        "purpose": "Values, table cells and running text, with tabular figures."
+      },
+      "name": {
+        "displayName": "Name",
+        "purpose": "A setting's label, a link, a list item's title: text size at 600."
+      },
+      "note": {
+        "displayName": "Note",
+        "purpose": "The slanted explanation under a name. Italic, ink-soft."
+      },
+      "control": {
+        "displayName": "Control",
+        "purpose": "Button and segmented-toggle labels."
+      },
+      "group-label": {
+        "displayName": "Group label",
+        "purpose": "Names a group in the rail, the side column or a list panel. The build sets it in capitals; never used over a page title or a band head."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "File names, model ids, tokens, editors, diffs and logs. The stack is inherited from the chat stylesheet."
+      }
+    },
+    "shadows": [
+      {
+        "name": "float",
+        "value": "0 8px 24px rgba(20, 33, 61, .28)",
+        "purpose": "The save bar, the only persistent floating object."
+      },
+      {
+        "name": "popover",
+        "value": "0 8px 24px rgba(20, 33, 61, .22)",
+        "purpose": "The explanation behind an (i) and the model picker's list."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(.16, 1, .3, 1)",
+        "purpose": "Every transition. Inherited from the chat stylesheet, not defined in admin.css."
+      },
+      {
+        "name": "state",
+        "value": "150ms",
+        "purpose": "Colour changes on hover, focus and press."
+      },
+      {
+        "name": "save-bar-enter",
+        "value": "200ms, opacity 0 to 1 and translateY 8px to 0",
+        "purpose": "The save bar appearing once something changed."
+      },
+      {
+        "name": "drawer",
+        "value": "280ms transform",
+        "purpose": "The rail sliding in on narrow screens."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "transition-duration: 0s",
+        "purpose": "All transitions are removed under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "side-column-above",
+        "value": "1240px"
+      },
+      {
+        "name": "stacked-panels",
+        "value": "960px"
+      },
+      {
+        "name": "drawer-rail",
+        "value": "860px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Depth Bands",
+      "kind": "custom",
+      "refersTo": "band",
+      "description": "Sections of a settings page: paper white under a 2px ink rule for what the thing needs, then three blues that deepen with optionality, each tinted band naming its depth.",
+      "html": "<div class=\"ds-bands\"><section class=\"ds-band\"><div class=\"ds-band-head\"><h2>Connection</h2></div><p class=\"ds-band-intro\">What the channel needs to run.</p></section><section class=\"ds-band ds-band-1\"><div class=\"ds-band-head\"><h2>Model and effort</h2><span class=\"ds-depth\">shallow · per channel</span></div><p class=\"ds-band-intro\">Everyday choices.</p></section><section class=\"ds-band ds-band-2\"><div class=\"ds-band-head\"><h2>Smart options</h2><span class=\"ds-depth\">deeper · optional</span></div><p class=\"ds-band-intro\">Optional features.</p></section><details class=\"ds-band ds-band-3\"><summary class=\"ds-band-head\"><h2>Advanced</h2><span class=\"ds-depth\">deepest · rarely touched</span></summary><p class=\"ds-band-intro\">Settings most people never touch.</p></details></div>",
+      "css": ".ds-bands { font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); color: var(--ink); } .ds-band { display: block; background: var(--water); border-top: 2px solid var(--ink); padding: 18px 44px; } .ds-band-1 { background: var(--d1); border-top: 1px solid var(--d1-line); } .ds-band-2 { background: var(--d2); border-top: 1px solid var(--d2-line); } .ds-band-3 { background: var(--d3); border-top: 1px solid var(--d3-line); } .ds-band-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; list-style: none; } .ds-band-head::-webkit-details-marker { display: none; } .ds-band-head h2 { margin: 0; font-size: 1.5rem; font-weight: 700; line-height: 1.2; } .ds-depth { font-size: .8125rem; font-style: italic; font-weight: 600; color: var(--ink-soft); } .ds-band-intro { margin: 6px 0 0; max-width: 68ch; font-size: .9375rem; font-style: italic; color: var(--ink-soft); } .ds-band-3 > summary { cursor: pointer; align-items: center; justify-content: flex-start; } .ds-band-3 > summary .ds-depth { margin-left: auto; } .ds-band-3 > summary::before { content: \"\"; flex: none; width: 14px; height: 14px; background: var(--ink); -webkit-mask: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 4 4 4-4 4'/%3E%3C/svg%3E\") center / contain no-repeat; mask: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 4 4 4-4 4'/%3E%3C/svg%3E\") center / contain no-repeat; transition: transform .15s cubic-bezier(.16, 1, .3, 1); } .ds-band-3[open] > summary::before { transform: rotate(90deg); }"
+    },
+    {
+      "name": "Settings Row",
+      "kind": "custom",
+      "refersTo": "input",
+      "description": "One setting as a ruled row: upright name and slanted note on the left, a plain control on the right.",
+      "html": "<div class=\"ds-row\"><div><label class=\"ds-row-name\" for=\"ds-port\">Port</label><span class=\"ds-row-note\">Applies on restart.</span></div><input class=\"ds-input\" id=\"ds-port\" type=\"text\" value=\"8645\"></div><div class=\"ds-row\"><div><label class=\"ds-row-name\" for=\"ds-host\">Host</label><span class=\"ds-row-note\">Where the endpoint listens.</span></div><input class=\"ds-input\" id=\"ds-host\" type=\"text\" placeholder=\"127.0.0.1\"></div>",
+      "css": ".ds-row { display: grid; grid-template-columns: minmax(200px, 330px) minmax(0, 1fr); gap: 6px 28px; align-items: center; padding: 10px 0; border-top: 1px solid var(--row-rule); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .9375rem; color: var(--ink); } .ds-row:first-child { border-top: 0; } .ds-row-name { font-weight: 600; } .ds-row-note { display: block; font-size: .84375rem; font-style: italic; color: var(--ink-soft); } .ds-input { width: min(100%, 26rem); min-height: 2.125rem; padding: 5px 10px; border-radius: 5px; border: 1px solid var(--ctl-line); background: var(--white); color: var(--ink); font: inherit; outline: 2px solid transparent; transition: border-color .15s cubic-bezier(.16, 1, .3, 1), outline-color .15s cubic-bezier(.16, 1, .3, 1); } .ds-input::placeholder { color: var(--muted); opacity: 1; font-style: italic; } .ds-input:focus { border-color: var(--ink); outline: 2px solid var(--focus-ring); }"
+    },
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "The default action: white with a control-line border.",
+      "html": "<button class=\"ds-btn\" type=\"button\">Restart when idle</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.125rem; padding: 0 13px; border-radius: 5px; border: 1px solid var(--ctl-line); background: var(--white); color: var(--ink); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .875rem; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; transition: background-color .15s cubic-bezier(.16, 1, .3, 1), border-color .15s cubic-bezier(.16, 1, .3, 1); } .ds-btn:hover { background: var(--d1); border-color: var(--ink); } .ds-btn:active { transform: translateY(1px); } .ds-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one committing action of a form or panel head.",
+      "html": "<button class=\"ds-btn ds-btn-primary\" type=\"button\">Save changes</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.125rem; padding: 0 13px; border-radius: 5px; border: 1px solid var(--ctl-line); background: var(--white); color: var(--ink); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .875rem; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; transition: background-color .15s cubic-bezier(.16, 1, .3, 1), border-color .15s cubic-bezier(.16, 1, .3, 1); } .ds-btn:hover { background: var(--d1); border-color: var(--ink); } .ds-btn:active { transform: translateY(1px); } .ds-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; } .ds-btn-primary { background: var(--ink); border-color: var(--ink); color: var(--white); } .ds-btn-primary:hover { background: #24365f; border-color: #24365f; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "A secondary action with no box, underlined in the control line.",
+      "html": "<button class=\"ds-btn ds-btn-ghost\" type=\"button\">Discard</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.125rem; padding: 0 13px; border-radius: 5px; border: 1px solid var(--ctl-line); background: var(--white); color: var(--ink); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .875rem; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; transition: background-color .15s cubic-bezier(.16, 1, .3, 1), border-color .15s cubic-bezier(.16, 1, .3, 1); } .ds-btn:hover { background: var(--d1); border-color: var(--ink); } .ds-btn:active { transform: translateY(1px); } .ds-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; } .ds-btn-ghost { background: transparent; border-color: transparent; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; } .ds-btn-ghost:hover { background: rgba(20, 33, 61, .08); border-color: transparent; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "A destructive action: red outline and text on white.",
+      "html": "<button class=\"ds-btn ds-btn-danger\" type=\"button\">Discard</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.125rem; padding: 0 13px; border-radius: 5px; border: 1px solid var(--ctl-line); background: var(--white); color: var(--ink); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .875rem; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; transition: background-color .15s cubic-bezier(.16, 1, .3, 1), border-color .15s cubic-bezier(.16, 1, .3, 1); } .ds-btn:hover { background: var(--d1); border-color: var(--ink); } .ds-btn:active { transform: translateY(1px); } .ds-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; } .ds-btn-danger { border-color: var(--err-line); color: var(--err-ink); } .ds-btn-danger:hover { background: var(--err-bg); border-color: var(--err-ink); }"
+    },
+    {
+      "name": "Badges",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Filled names a state, buff names a property, outlined magenta waits for the admin, unboxed slanted text is off.",
+      "html": "<span class=\"ds-badges\"><span class=\"ds-badge ds-badge-ok\">running</span><span class=\"ds-badge ds-badge-warn\">on, not started</span><span class=\"ds-badge ds-badge-err\">failed</span><span class=\"ds-badge ds-badge-property\">override</span><span class=\"ds-badge ds-badge-pending\">2 changes</span><span class=\"ds-badge ds-badge-muted\">off</span></span>",
+      "css": ".ds-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; } .ds-badge { display: inline-flex; align-items: center; padding: 0 8px; border: 1px solid var(--rule); border-radius: 5px; background: var(--white); color: var(--ink-soft); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .75rem; font-weight: 700; line-height: 1.25rem; white-space: nowrap; } .ds-badge-ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); } .ds-badge-warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); } .ds-badge-err { background: var(--err-bg); border-color: var(--err-line); color: var(--err-ink); } .ds-badge-property { background: var(--coast); border-color: var(--coast-line); color: var(--coast-ink); } .ds-badge-pending { border-color: var(--magenta); color: var(--magenta); } .ds-badge-muted { background: transparent; border-color: transparent; padding: 0; font-weight: 400; font-style: italic; color: var(--muted); }"
+    },
+    {
+      "name": "Choice Chips",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "A set of options; a picked chip is inked in.",
+      "html": "<div class=\"ds-chips\"><label class=\"ds-chip\"><input type=\"checkbox\" checked><span>low</span></label><label class=\"ds-chip\"><input type=\"checkbox\" checked><span>medium</span></label><label class=\"ds-chip\"><input type=\"checkbox\"><span>xhigh</span></label></div>",
+      "css": ".ds-chips { display: flex; flex-wrap: wrap; gap: 6px; } .ds-chip { position: relative; display: inline-flex; align-items: center; padding: 3px 11px; border: 1px solid var(--ctl-line); border-radius: 5px; background: var(--white); color: var(--muted); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .9375rem; cursor: pointer; user-select: none; } .ds-chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; } .ds-chip:has(input:checked) { border-color: var(--ink); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--ink); } .ds-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "The buff coast: links with a state dot (green running, amber on but not running, hollow ring off) and the magenta inbox count.",
+      "html": "<nav class=\"ds-nav\"><a href=\"#\"><span>Inbox</span><span class=\"ds-nav-count\">76</span></a><a href=\"#\"><span>Web</span><span class=\"ds-nav-dot ds-on\"></span></a><a href=\"#\" aria-current=\"page\"><span>Telegram</span><span class=\"ds-nav-dot ds-warn\"></span></a><a href=\"#\"><span>Webhooks</span><span class=\"ds-nav-dot\"></span></a></nav>",
+      "css": ".ds-nav { display: grid; gap: 1px; width: 216px; padding: 12px 16px; background: var(--coast); border-right: 1px solid var(--coast-line); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .9375rem; } .ds-nav a { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 1.75rem; padding: 0 8px; border-radius: 5px; text-decoration: none; color: var(--ink); transition: background-color .15s cubic-bezier(.16, 1, .3, 1); } .ds-nav a:hover:not([aria-current]) { background: rgba(20, 33, 61, .1); } .ds-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; } .ds-nav a[aria-current=\"page\"] { background: var(--ink); color: var(--white); font-weight: 600; } .ds-nav-count { min-width: 1.375rem; padding: 0 7px; border-radius: 10px; background: var(--magenta); color: var(--white); font-size: .75rem; font-weight: 700; line-height: 1.25rem; text-align: center; } .ds-nav-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--coast-ink); } .ds-nav-dot.ds-on { background: var(--live); box-shadow: none; } .ds-nav-dot.ds-warn { background: #9a6700; box-shadow: none; } .ds-nav a[aria-current=\"page\"] .ds-nav-dot.ds-on { background: #8fd3a6; } .ds-nav a[aria-current=\"page\"] .ds-nav-dot.ds-warn { background: #f0c26a; }"
+    },
+    {
+      "name": "Needs You Note",
+      "kind": "card",
+      "refersTo": "need-note",
+      "description": "What waits for the admin, at the top of the side column. The only magenta on the screen.",
+      "html": "<div class=\"ds-need\"><strong>76 changes</strong>wait in <a href=\"#\">Inbox</a> for approval.</div>",
+      "css": ".ds-need { max-width: 264px; border: 1.5px solid var(--magenta); border-radius: 6px; padding: 11px 14px 12px; color: var(--magenta-ink); font-family: var(--sans, 'Source Sans 3', 'Segoe UI', system-ui, sans-serif); font-size: .9375rem; } .ds-need strong { display: block; font-size: 1.0625rem; font-weight: 700; color: var(--magenta); } .ds-need a { color: inherit; font-weight: 600; text-underline-offset: 3px; } .ds-need a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Chart of Pris",
+    "overview": "The admin panel reads like a nautical chart of the assistant. Navigation is a buff coast down the left edge. The page is paper-white open water. Sections lie across the water as full-width bands, and a band's tint is a sounding: the deeper the blue, the more optional what it holds. One overprint colour, magenta, is printed only on what waits for the admin. Nothing else on the chart competes with it.\n\nThe panel is a tool for an owner who has forgotten what each option does. It is dense, flat and ruled like a printed table: a name on the left with a slanted note under it, a plain control on the right, a hairline between rows. It is light only; there is no dark scheme. It rejects the dark dashboard of equal cards with one accent: there are no cards across a settings page, no decorative colour, and no hierarchy other than what the chart's own inks and sizes carry.",
+    "keyCharacteristics": [
+      "A buff rail of navigation against paper-white water, navy ink for everything that is read.",
+      "Full-width bands, white for what the thing needs and three blues that deepen with optionality.",
+      "Magenta appears only where the admin has something to do.",
+      "State is drawn as a dot or a mark: green running, amber on but not running, hollow ring off.",
+      "One family, Source Sans 3: upright names, slanted explanations, tabular figures.",
+      "Flat surfaces separated by rules; shadows only under the two things that float."
+    ],
+    "rules": [
+      {
+        "name": "The Overprint Rule",
+        "body": "Magenta is reserved for what waits for the admin: the inbox count, \"Needs you\" notes, uncommitted marks, a required step left to do. It is never decoration, never a brand accent, never a hover or a link colour. If nothing waits, no magenta is on the screen.",
+        "section": "colors"
+      },
+      {
+        "name": "The Running Green Rule",
+        "body": "Green means running, not merely switched on. Amber means switched on but not running. A hollow ring means off. A state mark takes its colour from what the service is doing, never from where its switch stands.",
+        "section": "colors"
+      },
+      {
+        "name": "The Sounding Rule",
+        "body": "Blue is depth and nothing else. The three tints are never used to decorate, group or highlight a band whose content is not at that depth of optionality.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Voices Rule",
+        "body": "Upright type names things; slanted type explains them. A label, a title, a value, a button and a link are upright. A lede, a note, a hint, an empty state and a placeholder are slanted. A link or a fact inside a slanted note returns to upright at 600.",
+        "section": "typography"
+      },
+      {
+        "name": "The Size Alone Rule",
+        "body": "Hierarchy is carried by size: page title, section, text, note. A new level of importance is not made with a colour, a box, a rule of a different weight or a new typeface. Weight separates a name (600 or 700) from what is said about it (400); it does not rank sections.",
+        "section": "typography"
+      },
+      {
+        "name": "The No Eyebrow Rule",
+        "body": "Nothing labels a page title from above. A page opens with its title. The only thing that may stand above a title is the link back from a page that sits under another one.",
+        "section": "typography"
+      },
+      {
+        "name": "The Side Column Rule",
+        "body": "Settings pages have the right-hand \"Needs you / State\" column. List, table and editor pages are full width without it. \"Needs you\" is always above \"State\".",
+        "section": "layout"
+      },
+      {
+        "name": "The Band Rule",
+        "body": "On a settings page a section is a band across the whole page column, never a card. Boxes with a border and a radius belong only to list-and-editor pages, where a panel is an object on the water.",
+        "section": "layout"
+      },
+      {
+        "name": "The Monotonic Depth Rule",
+        "body": "Bands deepen monotonically down a page. A band is never shallower than the one above it; steps may be skipped, never reversed. Required bands come first, advanced comes last.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Legend Rule",
+        "body": "Every tinted band names its depth in its head, at the right, in small slanted type: \"shallow\", \"deeper\", \"deepest\". A qualifier may follow after a middle dot (\"shallow · per channel\", \"deeper · optional\", \"deepest · rarely touched\"). White bands carry no depth word.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Flat Water Rule",
+        "body": "Nothing on the page casts a shadow. Only what floats over the page (the save bar, a popover) does.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do tint a band by how optional its content is, in order: paper white under a 2px ink rule, then `d1`, `d2`, `d3`, never reversed down a page.",
+      "Do name the depth of every tinted band in its head: \"shallow\", \"deeper\", \"deepest\".",
+      "Do keep magenta for what waits for the admin, and let the screen have none when nothing waits.",
+      "Do draw state from what the service is doing: green running, amber switched on but not running, hollow ring off.",
+      "Do set names upright and explanations slanted, and rank by size: page title, section, text, note.",
+      "Do keep a switched-off option in its place, dimmed to 50% and inert, with its note saying what applies while it is off.",
+      "Do give settings pages the \"Needs you / State\" column, and make list, table and editor pages full width without it.",
+      "Do draw every icon as an SVG mask or inline SVG that takes the text colour.",
+      "Do use the tokens in `:root` of `admin.css`; add a token before adding a literal colour."
+    ],
+    "donts": [
+      "Don't use magenta as decoration, brand accent, hover or link colour.",
+      "Don't show green for a thing that is only switched on.",
+      "Don't place a label above a page title (no eyebrow).",
+      "Don't use a text glyph or an emoji as an icon.",
+      "Don't hide or collapse an option because it is off.",
+      "Don't put a card, a shadow or a radius on a band of a settings page.",
+      "Don't use a blue tint for anything but depth of optionality, and don't put a shallower band under a deeper one.",
+      "Don't add a second typeface, a dark scheme or a decorative colour."
+    ]
+  }
+}
