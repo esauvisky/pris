@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     model           TEXT,                   -- NULL = agents.cron.model
     owner_user_id   TEXT                    -- users.id; NULL = no owner, runs as the system user 'cron'
 );
+-- The skills the harness loads into a cron job's prompt, in order. A job without a row loads none.
+CREATE TABLE IF NOT EXISTS cron_job_skills (
+    job_id TEXT PRIMARY KEY REFERENCES cron_jobs (id),
+    skills TEXT NOT NULL                    -- JSON list of skill names
+);
 
 CREATE TABLE IF NOT EXISTS active_turns (
     conversation_id TEXT PRIMARY KEY,
@@ -631,23 +636,39 @@ def compute_next_run(kind: str, schedule_expr: str | None, run_at: str | None) -
     raise ValueError(f"Unknown cron kind: {kind}")
 
 
+# A cron_jobs row with its `skills` list ([] for a job without a cron_job_skills row).
+_CRON_JOB = "SELECT c.*, s.skills FROM cron_jobs c LEFT JOIN cron_job_skills s ON s.job_id = c.id"
+
+
+def _cron_job(row: sqlite3.Row) -> dict:
+    job = dict(row)
+    job["skills"] = [] if job["skills"] is None else json.loads(job["skills"])
+    return job
+
+
+def _set_cron_job_skills(job_id: str, skills: Sequence[str]) -> None:
+    _conn.execute("DELETE FROM cron_job_skills WHERE job_id = ?", (job_id,))
+    if skills:
+        _conn.execute("INSERT INTO cron_job_skills (job_id, skills) VALUES (?, ?)", (job_id, json.dumps(list(skills))))
+
+
 def list_cron_jobs(owner_user_id: str | None = None) -> list[dict]:
     """Every job, or the jobs of one owner."""
     # None is the caller that sees every job: the admin panel, the scheduler, a person with reminders_all.
     if owner_user_id is None:
-        rows = _conn.execute("SELECT * FROM cron_jobs ORDER BY enabled DESC, next_run_at ASC").fetchall()
+        rows = _conn.execute(_CRON_JOB + " ORDER BY c.enabled DESC, c.next_run_at ASC").fetchall()
     else:
         rows = _conn.execute(
-            "SELECT * FROM cron_jobs WHERE owner_user_id = ? ORDER BY enabled DESC, next_run_at ASC",
+            _CRON_JOB + " WHERE c.owner_user_id = ? ORDER BY c.enabled DESC, c.next_run_at ASC",
             (owner_user_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [_cron_job(r) for r in rows]
 
 
 def get_cron_job(job_id: str) -> dict | None:
-    """Returns the cron_jobs row as dict, or None if not found."""
-    row = _conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone()
-    return None if row is None else dict(row)
+    """Returns the job (its cron_jobs row plus `skills`), or None if not found."""
+    row = _conn.execute(_CRON_JOB + " WHERE c.id = ?", (job_id,)).fetchone()
+    return None if row is None else _cron_job(row)
 
 
 def add_cron_job(
@@ -659,8 +680,10 @@ def add_cron_job(
     run_at: str | None,
     model: str | None,
     owner_user_id: str | None,
+    skills: Sequence[str] = (),
 ) -> dict:
-    """owner_user_id is a users.id, or None for a job that runs as the system user."""
+    """owner_user_id is a users.id, or None for a job that runs as the system user. `skills` are the skill names
+    the harness loads into the prompt, in order; the caller checks they exist (skills.require_loadable)."""
     if DELIVER_TARGET.fullmatch(deliver_chat_id) is None:
         raise ValueError(f"deliver_chat_id must be <chat_id> or <chat_id>:<topic_id>, got {deliver_chat_id!r}")
     model = None if model == "" else model
@@ -671,7 +694,8 @@ def add_cron_job(
         (jid, name, kind, schedule_expr, run_at, prompt, deliver_chat_id,
          compute_next_run(kind, schedule_expr, run_at), model, owner_user_id),
     )
-    return dict(_conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (jid,)).fetchone())
+    _set_cron_job_skills(jid, skills)
+    return get_cron_job(jid)
 
 
 def update_cron_job(
@@ -686,12 +710,13 @@ def update_cron_job(
     deliver_chat_id: str | None = None,
     model: str | None = None,
     owner_user_id: str | None = None,
+    skills: list[str] | None = None,
 ) -> dict | None:
-    """A None argument leaves that column unchanged; "" clears model or owner_user_id. Returns None when there is no such job."""
-    row = _conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone()
-    if row is None:
+    """A None argument leaves that column unchanged; "" clears model or owner_user_id, [] clears skills. Returns
+    None when there is no such job."""
+    cur = get_cron_job(job_id)
+    if cur is None:
         return None
-    cur = dict(row)
     before = (cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"])
     given = {
         "name": name,
@@ -729,10 +754,13 @@ def update_cron_job(
         (cur["name"], cur["enabled"], cur["kind"], cur["schedule_expr"], cur["run_at"], cur["prompt"],
          cur["deliver_chat_id"], cur["next_run_at"], cur["model"], cur["owner_user_id"], job_id),
     )
-    return dict(_conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+    if skills is not None:
+        _set_cron_job_skills(job_id, skills)
+    return get_cron_job(job_id)
 
 
 def delete_cron_job(job_id: str) -> bool:
+    _conn.execute("DELETE FROM cron_job_skills WHERE job_id = ?", (job_id,))
     cur = _conn.execute("DELETE FROM cron_jobs WHERE id = ?", (job_id,))
     return cur.rowcount > 0
 
@@ -748,10 +776,10 @@ def orphan_cron_jobs(owner_user_id: str) -> int:
 
 def due_cron_jobs() -> list[dict]:
     rows = _conn.execute(
-        "SELECT * FROM cron_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC",
+        _CRON_JOB + " WHERE c.enabled = 1 AND c.next_run_at IS NOT NULL AND c.next_run_at <= ? ORDER BY c.next_run_at ASC",
         (time.time(),),
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [_cron_job(r) for r in rows]
 
 
 def mark_cron_ran(job: dict, status: str) -> None:
@@ -777,7 +805,7 @@ def mark_cron_ran(job: dict, status: str) -> None:
         )
         return
     if status == "ok":
-        _conn.execute("DELETE FROM cron_jobs WHERE id = ?", (job["id"],))
+        delete_cron_job(job["id"])
         return
     # A one-shot that failed stays listed, disabled, with its status.
     _conn.execute(

@@ -108,6 +108,7 @@ class CronCreateIn(BaseModel):
     deliver_chat_id: str | None = None
     model: str | None = None
     owner_user_id: str | None = None
+    skills: list[str] = []
 
 
 class CronUpdateIn(BaseModel):
@@ -120,6 +121,7 @@ class CronUpdateIn(BaseModel):
     deliver_chat_id: str | None = None
     model: str | None = None
     owner_user_id: str | None = None
+    skills: list[str] | None = None
 
 
 class SkillEnabledIn(BaseModel):
@@ -665,6 +667,7 @@ def install_admin_routes(app: FastAPI) -> None:
             # Blank form fields mean unset (use default target / unused schedule field).
             raw_target = body.deliver_chat_id if body.deliver_chat_id else None
             target = users.resolve_cron_deliver_target(load_config(), raw_target)
+            skills.require_job_skills(body.skills)
             job = db.add_cron_job(
                 name=body.name.strip(),
                 kind=body.kind,
@@ -674,6 +677,7 @@ def install_admin_routes(app: FastAPI) -> None:
                 run_at=body.run_at if body.run_at else None,
                 model=body.model,
                 owner_user_id=owner_id,
+                skills=body.skills,
             )
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
@@ -695,6 +699,8 @@ def install_admin_routes(app: FastAPI) -> None:
             except KeyError as e:
                 raise HTTPException(400, f"unknown owner: {body.owner_user_id}") from e
         try:
+            if body.skills is not None:
+                skills.require_job_skills(body.skills)
             target = None
             if body.deliver_chat_id is not None:
                 # Empty string resets to default target (home_channel); None leaves existing target unchanged.
@@ -711,6 +717,7 @@ def install_admin_routes(app: FastAPI) -> None:
                 deliver_chat_id=target,
                 model=body.model,
                 owner_user_id=body.owner_user_id,
+                skills=body.skills,
             )
         except ValueError as e:
             raise HTTPException(400, str(e)) from e

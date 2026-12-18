@@ -74,6 +74,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Per-chat `/model` and `/effort` live in `chat_state` and override the profile.
 - Defaults (agent profiles, `config.json`) change only from the admin panel. No chat command, tool or turn ever writes a default: `/model` and `/effort` only set per-chat overrides, and `default` only clears the override.
 - A cron job's `model` overrides the cron profile.
+- A cron job's `skills` (table `cron_job_skills`, a JSON list per job; no row: none) are loaded by the harness, not by the model: on every run `cron._run_job` puts each one's `SKILL.md` body and directory (`skills.read_job_skill`, `prompts/cron-skill.md`) into `prompts/cron.md` before the job prompt, applies their frontmatter `effort:` and `model:` (the last one that sets it wins; the job's `model` wins over a skill's), and counts each as a `Skill` use in `audit`. Only active skills are accepted (`skills.require_job_skills`, by the cron tools and the admin API); a skill switched off or deleted later fails the run. The job's procedure lives in its skills and the prompt carries only the job's parameters, so nothing drifts between a skill and a copy of it. Set in `cron_add`/`cron_update` (`skills`), in Admin `#cron` (a list with pills of the active skills) and shown by `/cron`.
 - Skill frontmatter: `effort:` is applied by the CLI, `model:` by the harness (PostToolUse hook of `Skill`, main agent only).
 
 ## Brain Versioning

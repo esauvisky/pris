@@ -303,9 +303,10 @@ async def execute_command(
             last = "-" if j["last_status"] is None else j["last_status"]
             model = "default" if j["model"] is None else j["model"]
             owner = "none" if j["owner_user_id"] is None else users.display_name(j["owner_user_id"])
+            job_skills = ", ".join(j["skills"]) if j["skills"] else "none"
             lines.append(
                 f"[{flag}] {j['id']} | {j['name']} ({j['kind']}: {sched}) next: {nxt} | last: {last}"
-                f" | target: {j['deliver_chat_id']} | model: {model} | owner: {owner}"
+                f" | target: {j['deliver_chat_id']} | model: {model} | owner: {owner} | skills: {job_skills}"
             )
         return CommandResult(reply="\n".join(lines))
 

@@ -3,6 +3,7 @@ brain/skills/actions/<name>/ and brain/skills/knowledge/<name>/ (created and edi
 
 workspace/.claude/skills/ holds flat symlinks to every skill so the CLI discovers them one level deep."""
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from pris.core import brain
@@ -54,3 +55,38 @@ def origins() -> dict[str, dict]:
             elif len(parts) >= 3:
                 found[parts[1]] = entry
     return found
+
+
+@dataclass(frozen=True)
+class JobSkill:
+    name: str
+    dir: Path
+    body: str  # SKILL.md without its frontmatter
+    model: str | None  # frontmatter model:, None when it sets none
+    effort: str | None  # frontmatter effort:, None when it sets none
+
+
+def read_job_skill(name: str) -> JobSkill:
+    """The active skill `name` (switched on in the admin panel), as a cron job loads it. ValueError when there is
+    no such skill or it is switched off."""
+    found = [d for n, d, _ in brain.skill_dirs() if n == name]
+    if not found or not (found[0] / "SKILL.md").is_file():
+        raise ValueError(f"no active skill named {name!r}")
+    text = (found[0] / "SKILL.md").read_text(encoding="utf-8")
+    meta = brain._parse_skill_frontmatter(text)
+    lines = text.replace("\r\n", "\n").split("\n")
+    body = text
+    if lines[0].strip() == "---":
+        ends = [i for i in range(1, len(lines)) if lines[i].strip() == "---"]
+        if not ends:
+            raise ValueError(f"skill {name!r}: its frontmatter is not closed")
+        body = "\n".join(lines[ends[0] + 1:])
+    return JobSkill(name=name, dir=found[0], body=body.strip(), model=meta["model"], effort=meta["effort"])
+
+
+def require_job_skills(names: list[str]) -> None:
+    """ValueError unless every name is an active skill, each listed once."""
+    if len(set(names)) != len(names):
+        raise ValueError("a skill is listed twice")
+    for name in names:
+        read_job_skill(name)

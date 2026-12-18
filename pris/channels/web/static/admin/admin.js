@@ -2651,10 +2651,11 @@ async function renderHistory(seq, selectedId) {
 // ============================================================
 
 async function renderCron(seq) {
-  const [data, modelRes, namesData] = await Promise.all([
+  const [data, modelRes, namesData, skillsData] = await Promise.all([
     api("/api/admin/cron"),
     fetchModelsOptional(),
     api("/api/admin/user-names"),
+    api("/api/admin/skills"),
   ]);
   if (seq !== renderSeq) return;
 
@@ -2731,6 +2732,29 @@ async function renderCron(seq) {
     );
     ownerSelect.value = isEdit ? (existing.owner_user_id !== null ? existing.owner_user_id : "") : me.id;
     const promptInput = el("textarea", { id: "c-prompt", required: true, value: isEdit ? existing.prompt : "" });
+    // The skills the harness loads into the prompt, in this order; a pill appends one.
+    const skillsInput = el("input", {
+      type: "text",
+      id: "c-skills",
+      className: "mono",
+      value: isEdit ? existing.skills.join(", ") : "",
+      placeholder: "none",
+    });
+    const jobSkills = () => skillsInput.value.split(",").map((n) => n.trim()).filter((n) => n !== "");
+    const skillPills = el(
+      "div",
+      { className: "badge-row", style: "margin-top:6px" },
+      skillsData.skills.filter((sk) => sk.enabled).map((sk) => el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: sk.name,
+        title: sk.description !== null ? sk.description : "",
+        onClick: () => {
+          const names = jobSkills();
+          if (!names.includes(sk.name)) skillsInput.value = [...names, sk.name].join(", ");
+        },
+      })),
+    );
 
     const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save job" : "Create job" });
     const form = el(
@@ -2749,6 +2773,7 @@ async function renderCron(seq) {
                 kind,
                 prompt: promptInput.value.trim(),
                 model: modelInput.value.trim(), // empty string clears custom model back to cron profile default
+                skills: jobSkills(),
               };
               if (schedVal !== null) body.schedule_expr = schedVal;
               if (runAtVal !== null) body.run_at = runAtVal;
@@ -2766,6 +2791,7 @@ async function renderCron(seq) {
                 deliver_chat_id: trimOrNull(targetInput.value),
                 model: trimOrNull(modelInput.value),
                 owner_user_id: ownerSelect.value,
+                skills: jobSkills(),
               };
               await api("/api/admin/cron", { method: "POST", body });
               showOk(`Created job "${body.name}".`);
@@ -2785,7 +2811,8 @@ async function renderCron(seq) {
         el("div", { className: "field" }, el("label", { for: "c-target", textContent: "Deliver target" }), targetInput),
         el("div", { className: "field" }, el("label", { for: "c-owner", textContent: "Owner (the job runs as this user)" }), ownerSelect),
         el("div", { className: "field" }, el("label", { for: "c-model", textContent: "Model (blank = default)" }), modelInput),
-        el("div", { className: "field full" }, el("label", { for: "c-prompt", textContent: "Prompt" }), promptInput),
+        el("div", { className: "field full" }, el("label", { for: "c-skills", textContent: "Skills loaded before the prompt, in order (comma-separated)" }), skillsInput, skillPills),
+        el("div", { className: "field full" }, el("label", { for: "c-prompt", textContent: "Prompt (this job's parameters; the procedure lives in its skills)" }), promptInput),
       ),
       el(
         "div",
@@ -2855,6 +2882,7 @@ async function renderCron(seq) {
             el("strong", { textContent: job.name }),
             job.running ? badge("running", "warn") : null,
             job.model !== null ? badge(job.model, "muted") : null,
+            ...job.skills.map((name) => badge(name, "muted")),
           ),
         ),
         el("td", null, job.owner_name !== null ? job.owner_name : el("span", { className: "muted", textContent: "none" })),

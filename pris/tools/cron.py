@@ -3,7 +3,7 @@ import json
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from pris.core import db, users
+from pris.core import db, skills as job_skills, users
 from pris.core.config import Config, load_config, load_prompt
 
 
@@ -31,11 +31,15 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, is_admin: bool) -> No
         run_at: str | None = None,
         deliver_chat_id: str | None = None,
         model: str | None = None,
+        skills: list[str] | None = None,
     ) -> str:
         if model is not None and not is_admin:
             raise ToolError("only an admin sets a job's model")
         current = load_config()
+        # skills is optional by design: a job without skills runs its prompt alone.
+        names = [] if skills is None else skills
         try:
+            job_skills.require_job_skills(names)
             if owner_id is None:
                 # A job with no owner keeps the earlier rule: the home channel unless a target is named.
                 target = users.resolve_cron_deliver_target(current, deliver_chat_id)
@@ -59,6 +63,7 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, is_admin: bool) -> No
                 run_at=run_at,
                 model=model,
                 owner_user_id=owner_id,
+                skills=names,
             )
         except ValueError as e:
             raise ToolError(f"invalid cron job: {e}") from e
@@ -75,6 +80,7 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, is_admin: bool) -> No
         prompt: str | None = None,
         deliver_chat_id: str | None = None,
         model: str | None = None,
+        skills: list[str] | None = None,
     ) -> str:
         existing = db.get_cron_job(job_id)
         # Somebody else's job reads as missing, so its id confirms nothing.
@@ -84,6 +90,8 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, is_admin: bool) -> No
             raise ToolError("only an admin sets a job's model")
         try:
             # An omitted field (None) leaves the stored value unchanged.
+            if skills is not None:
+                job_skills.require_job_skills(skills)
             target = None
             if deliver_chat_id is not None:
                 target = users.resolve_cron_deliver_target(load_config(), deliver_chat_id)
@@ -100,6 +108,7 @@ def register(mcp: MCPServer, cfg: Config, *, user_id: str, is_admin: bool) -> No
                 prompt=prompt,
                 deliver_chat_id=target,
                 model=model,
+                skills=skills,
             )
         except ValueError as e:
             raise ToolError(f"invalid cron job: {e}") from e

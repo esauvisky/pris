@@ -4,7 +4,7 @@ Triggered by the scheduler, not by a person. Nobody is watching or answering que
 - Files written to `$PRIS_OUT_DIR` are delivered with the final answer.
 - To send nothing, reply with exactly `{{silence_token}}` and no other text.
 - Do not use `send_telegram` to deliver to the job's own chat; your final answer already goes there.
-- Load any skills needed with `Skill` and run scripts as specified in the task below.
+- The skills this job runs are loaded below: follow them. Load any other skill the task names with `Skill`.
 
-Task:
+{{skills}}Task:
 {{prompt}}

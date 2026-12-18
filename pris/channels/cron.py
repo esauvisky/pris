@@ -12,7 +12,7 @@ from aiogram import Bot
 from aiogram.types import FSInputFile
 
 from pris.channels.telegram.format import clip, one_line, send_admin_notices, send_answer
-from pris.core import brain, db, decision, status, users
+from pris.core import brain, db, decision, skills, status, users
 from pris.core.config import (
     BRAIN_DIR,
     SKILLS_DIR,
@@ -102,28 +102,51 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             return
         log.info("Running cron job %s (%s)", job["id"], job["name"])
         db.mark_cron_ran(job, "running")
+        conversation_id = str(uuid.uuid4())
         try:
+            # The job's skills go into the prompt: a skill that is gone or switched off fails the run.
+            loaded = [skills.read_job_skill(name) for name in job["skills"]]
+            # Like a skill loaded with Skill, the frontmatter model: and effort: apply (the last one that sets
+            # it wins); the job's own model wins over a skill's. None: the cron profile's.
+            model = job["model"]
+            effort = None
+            for skill in loaded:
+                if skill.model is not None and job["model"] is None:
+                    model = skill.model
+                if skill.effort is not None:
+                    effort = skill.effort
             started = await start_or_steer(
                 cfg,
-                str(uuid.uuid4()),
+                conversation_id,
                 source="cron",
                 # The owner; the system user for a job with no owner.
                 actor=actor,
-                prompt=load_prompt("cron", name=job["name"], prompt=job["prompt"], silence_token=SILENCE_TOKEN),
+                prompt=load_prompt(
+                    "cron",
+                    name=job["name"],
+                    prompt=job["prompt"],
+                    silence_token=SILENCE_TOKEN,
+                    skills="".join(
+                        load_prompt("cron-skill", name=s.name, path=str(s.dir), body=s.body) + "\n\n" for s in loaded
+                    ),
+                ),
                 images=[],
                 user_event={
                     "type": "user",
-                    "text": f"[cron: {job['name']}]\n{job['prompt']}",
+                    "text": f"[cron: {job['name']}]"
+                    + ("" if not loaded else f" skills: {', '.join(job['skills'])}")
+                    + f"\n{job['prompt']}",
                     "images": [],
                     "files": [],
                     "at": time.time(),
                 },
-                # NULL when the job has no model of its own: the cron profile's model is used.
-                model=job["model"],
-                # A job carries only a model, so the effort is always the cron profile's.
-                effort=None,
+                model=model,
+                effort=effort,
                 title=job["name"],
             )
+            # Counted like a Skill call, so the admin panel's skill use counts include cron jobs.
+            for skill in loaded:
+                db.audit(conversation_id, actor.user_id, None, "Skill", {"skill": skill.name}, None, None, None)
             out = await collect_turn_output(started)
         except Exception as e:
             if not stop_event.is_set():
