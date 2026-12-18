@@ -15,6 +15,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import (
     CreateForumTopic,
+    EditMessageReplyMarkup,
     EditMessageText,
     SendAudio,
     SendDocument,
@@ -407,10 +408,17 @@ async def deliver_turn_to_chat(
         out = await collect_turn_output(started, on_event=_on_event)
         if question_tasks:
             await asyncio.gather(*question_tasks)
+        if out.error is not None:
+            log.error("Turn of conversation %s failed: %s", conversation_id, out.error)
+        # /retry acts on the chat's active session: a failure of any other session gets no button for it.
+        st = db.get_chat_state(chat_key)
+        retryable = out.error is not None and st is not None and st["active_conversation_id"] == conversation_id
         sent_ids = await progress.finish(
             out.text,
             interrupted=out.interrupted,
             reply_to=reply_to if switched_session or delivery.concurrent else None,
+            error=out.error,
+            error_buttons=(InlineKeyboardButton(text="Retry", callback_data="cmd:/retry"),) if retryable else (),
         )
         for message_id in sent_ids:
             db.add_telegram_message(chat_key, message_id, conversation_id)
@@ -425,11 +433,6 @@ async def deliver_turn_to_chat(
         progress.stop()
         typing_stop.set()
         await typing_task
-
-    if out.error is not None:
-        log.error("Turn of conversation %s failed: %s", conversation_id, out.error)
-        for chunk in pieces(f"error: {out.error}", str):
-            await _send(SendMessage(chat_id=chat_id, message_thread_id=topic_id, text=chunk))
 
     for fp in out.files:
         fobj = FSInputFile(str(fp))
@@ -649,11 +652,16 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
 
     @dp.message(F.text.regexp(COMMAND_RE))
     async def handle_command(msg: Message) -> None:
-        cur_cfg = load_config()
         user = _allowed_user(msg.from_user)
         if user is None:
             return
-        cmd, args = parse_command(msg.text)
+        await _run_command(msg, user, msg.text)
+
+    async def _run_command(msg: Message, user: User, text: str) -> None:
+        """Runs the command `text` of `user` in msg's chat. `msg` is what its replies answer: the person's
+        command, or the bot's message whose button they pressed."""
+        cur_cfg = load_config()
+        cmd, args = parse_command(text)
         ck = _chat_key(msg)
         tid = _topic_id(msg)
         if tid is not None:
@@ -912,10 +920,22 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             await callback.answer("send /resume <words> to search your sessions.", show_alert=True)
             return
         if cmd in ("new", "retry"):
-            async with chat_locks.setdefault(ck, asyncio.Lock()):
-                res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
-        else:
-            res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
+            # These start a turn: the button is spent (the message's other buttons stay), and the command runs
+            # as if it had been typed.
+            rows = [
+                [b for b in row if b.callback_data != callback.data]
+                for row in msg.reply_markup.inline_keyboard
+            ]
+            rows = [row for row in rows if row]
+            await send_api(bot, EditMessageReplyMarkup(
+                chat_id=msg.chat.id,
+                message_id=msg.message_id,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,
+            ))
+            await callback.answer()
+            await _run_command(msg, user, command_text)
+            return
+        res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         markup = _choices_markup(res.choices)
         reply = _all_override_note(topics_on, msg, cmd, args, res.reply)
         if tg_len(reply) <= MAX_TG_LEN:

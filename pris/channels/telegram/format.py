@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Callable, Iterator
@@ -172,6 +173,39 @@ def answer_markdown(text: str) -> list[str]:
         size += unit_size
         lines += unit_lines
     return messages
+
+
+# The CLI's form of a request the API refused: "API Error: 400 <detail>", "API Error: Request rejected (429) · <detail>".
+_API_ERROR = re.compile(r"^API Error: (?:Request rejected \()?(\d{3})\)?(?: ·)? (.*)$", re.DOTALL)
+# The advice the CLI adds to a 5xx; the Retry button is the way to try again.
+_SERVER_ADVICE = re.compile(r"\s*This is a server-side issue, usually temporary.*$", re.DOTALL)
+ERROR_DETAIL_CHARS = 1500
+
+
+def _error_headline(status: int) -> str:
+    if status == 429:
+        return "Rate limited"
+    if status >= 500:
+        return "Model unavailable"
+    return "Request refused"
+
+
+def error_markdown(error: str) -> str:
+    """A failed turn's error as Telegram Rich Markdown: a bold headline, with the HTTP status when the model
+    API refused the request, over the detail as a quote."""
+    match = _API_ERROR.match(error.strip())
+    if match is None:
+        head = "**⚠️ Failed**"
+        detail = error.strip()
+    else:
+        status = int(match.group(1))
+        head = f"**⚠️ {_error_headline(status)}** · {status}"
+        detail = _SERVER_ADVICE.sub("", match.group(2))
+        # The API's own JSON error body, as the CLI passes it on when the gateway does not reword it.
+        if detail.startswith('{"type":"error"'):
+            detail = json.loads(detail)["error"]["message"]
+    quote = "  \n".join("> " + _prose_markdown(line) for line in clip(detail, ERROR_DETAIL_CHARS).split("\n"))
+    return f"{head}\n\n{quote}"
 
 
 def copy_blocks(text: str) -> tuple[InlineKeyboardMarkup | None, list[str]]:

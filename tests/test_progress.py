@@ -4,6 +4,7 @@ import types
 import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramServerError
 from aiogram.methods import DeleteMessage, SendMessage, SendRichMessage, SendRichMessageDraft
+from aiogram.types import InlineKeyboardButton
 
 from pris.channels.telegram import format as tg_format
 from pris.channels.telegram import progress
@@ -182,3 +183,45 @@ def test_finish_raises_any_other_failure_to_delete_the_live_message(error):
 
     with pytest.raises(type(error)):
         asyncio.run(play())
+
+
+@pytest.mark.parametrize("error,head,detail", [
+    (
+        "API Error: 400 Upstream request failed: [400005] Model does not support disabling thinking. Please use low, high, or max.",
+        "**⚠️ Request refused** · 400",
+        "> Upstream request failed: [400005] Model does not support disabling thinking. Please use low, high, or max.",
+    ),
+    (
+        "API Error: Request rejected (429) · All credentials for model m are cooling down",
+        "**⚠️ Rate limited** · 429",
+        "> All credentials for model m are cooling down",
+    ),
+    (
+        "API Error: 503 no credential eligible for m. This is a server-side issue, usually temporary — try again in a moment.",
+        "**⚠️ Model unavailable** · 503",
+        "> no credential eligible for m.",
+    ),
+    (
+        'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"effort: medium is not supported"}}',
+        "**⚠️ Request refused** · 400",
+        "> effort: medium is not supported",
+    ),
+    ("FileNotFoundError: [Errno 2] No such file", "**⚠️ Failed**", "> FileNotFoundError: [Errno 2] No such file"),
+])
+def test_an_error_is_a_headline_over_its_detail_as_a_quote(error, head, detail):
+    assert tg_format.error_markdown(error) == f"{head}\n\n{detail}"
+
+
+def test_a_failed_turn_ends_with_its_error_the_trail_and_the_buttons_on_the_last_message():
+    button = InlineKeyboardButton(text="Retry", callback_data="cmd:/retry")
+
+    async def play() -> list:
+        p, calls = _progress()
+        await p.finish("", interrupted=False, error="API Error: 400 nope", error_buttons=(button,))
+        return calls
+
+    sent = [m for m in asyncio.run(play()) if isinstance(m, SendRichMessage)]
+    assert len(sent) == 1
+    markdown = sent[0].rich_message.markdown
+    assert markdown.startswith("**⚠️ Request refused** · 400\n\n> nope") and "<details>" in markdown
+    assert sent[0].reply_markup.inline_keyboard == [[button]]

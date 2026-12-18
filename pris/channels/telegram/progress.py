@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.methods import DeleteMessage, EditMessageText, SendRichMessage, SendRichMessageDraft
-from aiogram.types import InputRichMessage, ReplyParameters
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, ReplyParameters
 
 from pris.channels.telegram.format import (
     RICH_BYTES,
     answer_markdown,
     clip,
     copy_blocks,
+    error_markdown,
     one_line,
     scrub_secrets,
     send_api,
@@ -502,10 +503,14 @@ class Progress:
         *,
         interrupted: bool,
         reply_to: int | None = None,
+        error: str | None = None,
+        error_buttons: tuple[InlineKeyboardButton, ...] = (),
     ) -> list[int]:
         """Ends the live view and sends what the turn ends as: the answer, in as many messages as it
-        needs, and under it the folded trail. Sends nothing when the turn has neither. Returns the ids of
-        the messages sent. `reply_to` is the message the first of them replies to; None sends it plain."""
+        needs, the error of a failed turn under it, and under them the folded trail. The last message
+        carries the answer's copy buttons and, in a row of their own, `error_buttons`.
+        Sends nothing when the turn has none of them. Returns the ids of the messages sent. `reply_to` is
+        the message the first of them replies to; None sends it plain."""
         self._ended.set()
         self._dirty.set()
         try:
@@ -523,6 +528,11 @@ class Progress:
 
         messages = answer_markdown(answer)
         markup, long = copy_blocks(answer)
+        if error is not None:
+            messages.append(error_markdown(error))
+        if error_buttons:
+            rows = [] if markup is None else list(markup.inline_keyboard)
+            markup = InlineKeyboardMarkup(inline_keyboard=rows + [list(error_buttons)])
         if messages or self._entries:
             now = time.monotonic()
             room = RICH_BYTES - len(messages[-1].encode("utf-8")) if messages else 0
