@@ -1155,7 +1155,7 @@ body.wide .save-bar { right: 24px; }
 .admin-body .step.failed .what { color: var(--err-ink); }
 
 /* ---------- status ---------- */
-.task-list { display: grid; gap: 4px; max-width: 360px; }
+.task-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-width: 360px; }
 .task-item { display: flex; align-items: center; gap: 6px; font-size: .8125rem; }
 .task-desc { flex: 1; min-width: 0; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-text { white-space: pre-wrap; overflow-wrap: anywhere; }
