@@ -38,7 +38,6 @@ let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter in the history drawer; "" = all channels
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
-let pendingBrain = 0;  // brain changes waiting for a decision, from /api/meta
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
 
 const MAX_IMAGES = 5;
@@ -908,19 +907,25 @@ class Turn {
     }
     const n = this.$(".steps").children.length;
     this.$(".steps-toggle").textContent = `Show steps (${n})`;
-    const stat = document.createElement("span");
-    stat.textContent = clock(ms);
-    if (pendingBrain > 0) {
-      const sep = document.createTextNode(" · ");
-      const link = document.createElement("a");
-      link.href = inboxUrl !== null ? inboxUrl : "/admin#inbox";
-      link.textContent = `${pendingBrain} brain changes to confirm`;
-      this.$(".stats").replaceChildren(stat, sep, link);
-    } else {
-      this.$(".stats").textContent = clock(ms);
-    }
+    this.$(".stats").textContent = clock(ms);
     this.$(".when").textContent = clock(ms);
     this.$(".turn-foot").hidden = n === 0;
+    // A turn that ran on this page may have queued brain changes: admins get the inbox's current count.
+    if (me.admin && this.live) this.linkInbox(ms);
+  }
+
+  async linkInbox(ms) {
+    const r = await call("/api/admin/inbox");
+    if (!r.ok) throw new Error(`inbox: HTTP ${r.status} ${await errorDetail(r)}`);
+    const { files } = await r.json();
+    if (files.length === 0) return;
+    const stat = document.createElement("span");
+    stat.textContent = clock(ms);
+    const sep = document.createTextNode(" · ");
+    const link = document.createElement("a");
+    link.href = inboxUrl !== null ? inboxUrl : "/admin#inbox";
+    link.textContent = `${files.length} brain changes to confirm`;
+    this.$(".stats").replaceChildren(stat, sep, link);
   }
 
   fail(title, detail) {
@@ -1029,7 +1034,20 @@ async function follow(r, mine) {
       const ev = JSON.parse(buffer.slice(0, i).replace(/^data: /, ""));
       buffer = buffer.slice(i + 2);
       if (ev.type === "ping") continue;
-      if (ev.type === "conversation") { setConversation(ev.id); stopBtn.hidden = ev.id === null; continue; }
+      if (ev.type === "conversation") {
+        // A command moved this chat to another conversation (/new, /resume): the thread still holds the
+        // previous one's turns, whose seqs mean nothing there. Show the new one instead of this response.
+        // On an empty page only a command can do that; a plain message's frame names the conversation it starts.
+        if (ev.id !== current && (current !== null || "command" in mine.turn.el.dataset)) {
+          await reader.cancel();
+          if (ev.id === null) reset();
+          else await openConversation(ev.id);
+          return;
+        }
+        setConversation(ev.id);
+        stopBtn.hidden = ev.id === null;
+        continue;
+      }
       if (ev.type === "undone") {
         // Another tab may have added the undone turn after this page loaded an empty thread.
         const turns = thread.querySelectorAll(".turn:not([data-command])");
@@ -1229,9 +1247,10 @@ async function editTurn(turn, message) {
   err.textContent = "";
   err.hidden = true;
   const controller = new AbortController();
+  const conversationId = current;
   let r;
   try {
-    r = await call(`/api/conversations/${encodeURIComponent(current)}/edit`, {
+    r = await call(`/api/conversations/${encodeURIComponent(conversationId)}/edit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seq: turn.seq, message }),
@@ -1244,6 +1263,13 @@ async function editTurn(turn, message) {
     err.textContent = String(e);
     err.hidden = false;
     throw e;
+  }
+  // The page moved on while the server stopped the running turn: another conversation, a reload of this
+  // one, or another edit. The edit happened; reload this conversation if it is still the one shown.
+  if (current !== conversationId || !turn.el.isConnected) {
+    controller.abort();
+    if (current === conversationId) await openConversation(current);
+    return;
   }
   if (!r.ok) {
     ta.disabled = false;
@@ -1511,7 +1537,6 @@ async function loadMeta() {
   document.getElementById("sr-title").textContent = meta.title;
   document.getElementById("intro-title").textContent = meta.title;
   inboxUrl = meta.admin_url !== null ? `${meta.admin_url.replace(/\/+$/, "")}/admin#inbox` : null;
-  pendingBrain = meta.pending_brain;
   const examples = document.getElementById("examples");
   examples.replaceChildren();
   if (meta.examples.length === 0) {

@@ -77,8 +77,9 @@ class AgentProfileIn(BaseModel):
     effort: str
     subagent: SubagentIn
     abliterated_model: str | None = None
-    sampling: dict[str, float] | None = None
-    abliterated_sampling: dict[str, float] | None = None
+    # Plain dicts so values reach config._parse_sampling unchanged (no float coercion of top_k or bools).
+    sampling: dict | None = None
+    abliterated_sampling: dict | None = None
 
 
 class AgentsIn(BaseModel):
@@ -902,14 +903,14 @@ def install_admin_routes(app: FastAPI) -> None:
         if dec is None or dec.refresh is None:
             del decision_logins[login_id]
             raise HTTPException(400, "the decision model has no refresh settings to sign in with")
-        device_code, _ = decision_logins[login_id]
+        # Taken out across the await so a concurrent prune cannot remove it underneath; put back while pending.
+        device_code, expiry = decision_logins.pop(login_id)
         try:
             poll_status = await decision.poll_login(dec, device_code)
         except RuntimeError as e:
-            del decision_logins[login_id]
             raise HTTPException(400, str(e)) from e
-        if poll_status == "approved":
-            del decision_logins[login_id]
+        if poll_status != "approved":
+            decision_logins[login_id] = (device_code, expiry)
         return {"approved": poll_status == "approved", "slow_down": poll_status == "slow_down"}
 
     @app.put("/api/admin/config")

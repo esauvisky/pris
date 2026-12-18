@@ -16,9 +16,9 @@ from pydantic import BaseModel, Field
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
-from pris.core import brain, db, status
+from pris.core import db, status
 from pris.core.commands import commands_for, execute_command, parse_command
-from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, load_config, load_prompt
+from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     check_rewind,
     ensure_conv_dirs,
@@ -133,7 +133,6 @@ def meta() -> dict:
         "title": cfg.web.title,
         "examples": list(cfg.web.examples),
         "admin_url": cfg.web.url,
-        "pending_brain": len(brain.pending(BRAIN_DIR)),
     }
 
 
@@ -236,6 +235,9 @@ async def edit_message(
         raise HTTPException(404, e.args[0]) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    except RuntimeError as e:
+        # Another turn (a concurrent edit) started after stop_and_wait returned.
+        raise HTTPException(409, str(e)) from e
 
     ev = rewound.user_event
     images = load_event_images(conversation_id, ev["images"])

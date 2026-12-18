@@ -3247,7 +3247,8 @@ async function renderInbox(seq) {
 
   // Reflection runs in the background and leaves its edits here: while one runs the button waits and the list
   // reloads when it ends.
-  const reflectBtn = el("button", { type: "button", className: "btn btn-ghost btn-sm" });
+  // Disabled until syncReflect has read whether a reflection runs.
+  const reflectBtn = el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Reflect now", disabled: true });
   let reflectTimer = null;
   registerTeardown(() => clearInterval(reflectTimer));
 
@@ -3267,13 +3268,10 @@ async function renderInbox(seq) {
   }
 
   reflectBtn.onclick = async () => {
-    clearBanner();
-    try {
-      await api("/api/admin/reflection/run", { method: "POST" });
-      await syncReflect();
-    } catch (err) {
-      showError(err);
-    }
+    await runAction(reflectBtn, () => api("/api/admin/reflection/run", { method: "POST" }));
+    // runAction hands the button back enabled; it stays disabled until syncReflect reads the running state.
+    reflectBtn.disabled = true;
+    await syncReflect().catch(showError);
   };
 
   view.replaceChildren(
@@ -3481,6 +3479,8 @@ async function renderConfig(seq) {
     api("/api/admin/user-names"),
   ]);
   if (seq !== renderSeq) return;
+  // A save re-renders this page under the same seq: end the previous render's sign-in poll loop.
+  runTeardowns();
 
   // --- General card (timezone, session_reset, llm) ---
   const tzInput = el("input", { type: "text", required: true, value: cfg.timezone });
@@ -3554,22 +3554,12 @@ async function renderConfig(seq) {
   const tgToken = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.bot_token : "", placeholder: "Telegram bot token" });
   const tgHome = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.home_channel : "", placeholder: "<chat_id> or <chat_id>:<topic_id>" });
   const tgTopics = el("input", { type: "checkbox", checked: tgOn ? cfg.telegram.topics : true });
-  const tgStaleDays = el("input", {
-    type: "number",
-    min: "1",
-    step: "1",
-    placeholder: "Off",
-    value: tgOn ? (cfg.telegram.stale_topic_days !== null ? String(cfg.telegram.stale_topic_days) : "") : "7",
-    disabled: !(tgOn ? cfg.telegram.topics : true),
-  });
-  tgTopics.addEventListener("change", () => { tgStaleDays.disabled = !tgTopics.checked; });
   const tgFields = el(
     "div",
     { className: "form-grid", style: "margin-top:10px", hidden: !tgOn },
     el("div", { className: "field" }, el("label", { textContent: "Bot token" }), tgToken),
     el("div", { className: "field" }, el("label", { textContent: "Home channel" }), tgHome),
     el("div", { className: "field full" }, el("label", { className: "check-field" }, tgTopics, el("span", { textContent: "Private chat topics (threaded mode; restart to apply)" }))),
-    el("div", { className: "field" }, el("label", { textContent: "Delete idle topics after (days, blank = never)" }), tgStaleDays),
   );
   tgEnabled.addEventListener("change", () => { tgFields.hidden = !tgEnabled.checked; });
 
@@ -3748,7 +3738,6 @@ async function renderConfig(seq) {
                 bot_token: tgToken.value,
                 home_channel: tgHome.value.trim(),
                 topics: tgTopics.checked,
-                stale_topic_days: tgStaleDays.value.trim() === "" ? null : Number(tgStaleDays.value),
               }
             : { enabled: false };
 
@@ -4102,14 +4091,14 @@ async function renderConfig(seq) {
   }));
 
   // Each use of the model is switched on its own; a use that is off keeps its rule without the model.
-  const probInput = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: value === null ? "" : String(value) });
+  const probInput = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: String(value) });
   const decUse = (label, on, fields) => {
     const box = el("input", { type: "checkbox", checked: on });
     const body = el("div", { className: "form-grid", style: "margin-top:8px", hidden: !on }, ...fields);
     box.addEventListener("change", () => { body.hidden = !box.checked; });
     return { box, node: el("div", { style: "margin-top:14px" }, el("label", { className: "check-field" }, box, el("span", { textContent: label })), body) };
   };
-  const vcNew = probInput(decOn ? cfg.decision.voice_new_probability : 0.5);
+  const vcNew = probInput(decOn && cfg.decision.voice_new_probability !== null ? cfg.decision.voice_new_probability : 0.5);
   const useVc = decUse("Voice: start a new conversation for a new topic (replaces the 20-minute cutoff)", decOn && cfg.decision.voice_new_probability !== null,
     [el("div", { className: "field" }, el("label", { textContent: "New conversation at NEW probability" }), vcNew)]);
   const op = decOn ? cfg.decision.voice_opener : null;
@@ -4163,7 +4152,7 @@ async function renderConfig(seq) {
     el("div", { className: "field full" }, el("label", { textContent: "Longer: say this, then announce the answer when ready" }), longHost, el("div", { style: "margin-top:6px" }, addLongBtn)),
     el("div", { className: "field full" }, el("label", { textContent: "Said when an awaited answer runs past the wait ({{minutes}} = model estimate)" }), opDelay),
   ]);
-  const fuProb = probInput(decOn ? cfg.decision.voice_follow_up_probability : 0.5);
+  const fuProb = probInput(decOn && cfg.decision.voice_follow_up_probability !== null ? cfg.decision.voice_follow_up_probability : 0.5);
   const useFu = decUse("Voice: reopen the mic when a late answer expects a reply (replaces 'ends with ?')", decOn && cfg.decision.voice_follow_up_probability !== null,
     [el("div", { className: "field" }, el("label", { textContent: "Follow-up at YES probability" }), fuProb)]);
   const ablProb = probInput(decOn && cfg.decision.abliterate_probability !== null ? cfg.decision.abliterate_probability : 0.5);

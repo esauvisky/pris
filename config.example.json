@@ -52,8 +52,7 @@
   "telegram": {
     "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",
     "home_channel": "123456",
-    "topics": true,
-    "stale_topic_days": 7
+    "topics": true
   },
   "voice": {
     "host": "127.0.0.1",

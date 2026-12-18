@@ -94,17 +94,12 @@ class WebConfig:
     url: str | None  # public URL of the web chat and admin panel, e.g. https://pris.example.com
 
 
-DEFAULT_STALE_TOPIC_DAYS = 7
-
-
 @dataclass(frozen=True)
 class TelegramConfig:
     bot_token: str
     home_channel: str
     # Private chat threaded mode (Bot API has_topics_enabled / allows_users_to_create_topics).
     topics: bool = False
-    # Idle days after which a Telegram topic is deleted via deleteForumTopic; None disables cleanup.
-    stale_topic_days: int | None = DEFAULT_STALE_TOPIC_DAYS
 
 
 @dataclass(frozen=True)
@@ -427,8 +422,10 @@ def _parse_sampling(raw: dict, path: str, key: str) -> dict[str, float] | None:
     for field, number in value.items():
         if field not in SAMPLING_FIELDS:
             raise ValueError(f"{path}.{key}.{field} is not one of {', '.join(SAMPLING_FIELDS)}")
-        if isinstance(number, bool) or not isinstance(number, (int, float)):
-            raise ValueError(f"{path}.{key}.{field} must be a number, found {number!r}")
+        if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
+            raise ValueError(f"{path}.{key}.{field} must be a finite number, found {number!r}")
+        if field == "top_k" and not isinstance(number, int):
+            raise ValueError(f"{path}.{key}.top_k must be an integer, found {number!r}")
     return dict(value)
 
 
@@ -450,29 +447,15 @@ def _parse_web(raw_web: dict) -> WebConfig:
     )
 
 
-def _parse_stale_topic_days(value) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError("telegram.stale_topic_days must be a whole number of days >= 1 or null")
-    return value
-
-
 def _parse_telegram(raw_tg: dict) -> TelegramConfig:
-    # topics and stale_topic_days are optional by design.
+    # topics is optional by design.
     topics = raw_tg["topics"] if "topics" in raw_tg else False
     if not isinstance(topics, bool):
         raise ValueError("telegram.topics must be a bool")
-    stale_days = (
-        _parse_stale_topic_days(raw_tg["stale_topic_days"])
-        if "stale_topic_days" in raw_tg
-        else DEFAULT_STALE_TOPIC_DAYS
-    )
     return TelegramConfig(
         bot_token=raw_tg["bot_token"],
         home_channel=str(raw_tg["home_channel"]),
         topics=topics,
-        stale_topic_days=stale_days,
     )
 
 
@@ -896,7 +879,6 @@ def masked_config_view(cfg: Config) -> dict:
             "bot_token": SECRET_MASK,
             "home_channel": cfg.telegram.home_channel,
             "topics": cfg.telegram.topics,
-            "stale_topic_days": cfg.telegram.stale_topic_days,
         }
     )
     def webhook_view(hook: VoiceAnnounceConfig | None) -> dict | None:
@@ -1189,7 +1171,7 @@ def _update_config_sections(patch: dict) -> Config:
         if _is_disabled_section(tg):
             raw.pop("telegram", None)
         else:
-            required = ("bot_token", "home_channel", "topics", "stale_topic_days")
+            required = ("bot_token", "home_channel", "topics")
             if not isinstance(tg, dict) or any(key not in tg for key in required):
                 raise ValueError(f"telegram must have {', '.join(required)}")
             bot_token = tg["bot_token"]
@@ -1207,12 +1189,10 @@ def _update_config_sections(patch: dict) -> Config:
             topics = tg["topics"]
             if not isinstance(topics, bool):
                 raise ValueError("telegram.topics must be a bool")
-            stale_days = _parse_stale_topic_days(tg["stale_topic_days"])
             raw["telegram"] = {
                 "bot_token": bot_token,
                 "home_channel": home_channel,
                 "topics": topics,
-                "stale_topic_days": stale_days,
             }
 
     if "voice" in patch:

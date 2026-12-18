@@ -10,7 +10,14 @@ from conftest import append, write
 from pris.channels.telegram import bot as tg_bot
 from pris.channels.web import app as web_app_mod
 from pris.core import brain, commands, db, runtime, skills, users, websessions
-from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, SKILLS_DIR, WORKSPACE_SKILLS_DIR, load_config
+from pris.core.config import BRAIN_DIR, CONFIG_PATH, CONVERSATIONS_DIR, SKILLS_DIR, WORKSPACE_SKILLS_DIR, load_config
+
+
+@pytest.fixture
+def pristine_config():
+    before = CONFIG_PATH.read_text(encoding="utf-8")
+    yield
+    CONFIG_PATH.write_text(before, encoding="utf-8")
 
 
 def test_first_visit_has_no_session():
@@ -80,17 +87,18 @@ def test_user_management(admin_client, admin):
 def test_inbox_flow(admin_client):
     assert admin_client.get("/api/admin/inbox").json() == {"files": []}
     append("MEMORY.md", "\n- probe\n")
-    write("memory/topic.md", "# topic\n")
+    write("skills/knowledge/topic/SKILL.md", "---\nname: topic\ndescription: A topic.\n---\n# topic\n")
     append("SOUL.md", "\ngarbage\n")
-    assert [f["path"] for f in admin_client.get("/api/admin/inbox").json()["files"]] == ["MEMORY.md", "SOUL.md", "memory/topic.md"]
+    assert [f["path"] for f in admin_client.get("/api/admin/inbox").json()["files"]] == ["MEMORY.md", "SOUL.md", "skills/knowledge/topic/SKILL.md"]
     assert admin_client.get("/api/admin/inbox/file", params={"path": "MEMORY.md"}).json()["status"] == "modified"
     assert admin_client.get("/api/admin/inbox/file", params={"path": "../config.json"}).status_code == 404
     assert admin_client.post("/api/admin/inbox/commit", json={"paths": []}).status_code == 400
     assert admin_client.post("/api/admin/inbox/commit", json={"paths": ["IDENTITY.md"]}).status_code == 404
     committed = admin_client.post("/api/admin/inbox/commit", json={"paths": ["MEMORY.md"]})
     assert committed.status_code == 200 and committed.json()["files"] == ["MEMORY.md"]
-    edited = admin_client.put("/api/admin/inbox/file", json={"path": "memory/topic.md", "content": "# trimmed\n"})
-    assert edited.status_code == 200 and (BRAIN_DIR / "memory/topic.md").read_text() == "# trimmed\n"
+    trimmed = "---\nname: topic\ndescription: Trimmed.\n---\n"
+    edited = admin_client.put("/api/admin/inbox/file", json={"path": "skills/knowledge/topic/SKILL.md", "content": trimmed})
+    assert edited.status_code == 200 and (BRAIN_DIR / "skills/knowledge/topic/SKILL.md").read_text() == trimmed
     discarded = admin_client.post("/api/admin/inbox/discard", json={"paths": ["SOUL.md"]})
     assert discarded.status_code == 200 and "garbage" not in (BRAIN_DIR / "SOUL.md").read_text()
     assert admin_client.get("/api/admin/inbox").json() == {"files": []}
@@ -125,6 +133,41 @@ def test_skills_are_categorized_and_editable(admin_client):
     write("skills/knowledge/probe/SKILL.md", "---\nname: probe\ndescription: Twin.\n---\n")
     with pytest.raises(FileExistsError, match="defined more than once"):
         skills.sync_workspace_skills()
+
+
+def test_meta_does_not_expose_the_brain_inbox(admin_client):
+    from fastapi.testclient import TestClient
+
+    from pris.channels.web.app import web_app
+    append("SOUL.md", "\npending\n")
+    meta = TestClient(web_app).get("/api/meta")
+    assert meta.status_code == 200 and "pending_brain" not in meta.json()
+    assert len(admin_client.get("/api/admin/inbox").json()["files"]) == 1
+
+
+def test_agent_sampling_keeps_integer_top_k_and_rejects_non_numbers(admin_client, pristine_config):
+    agents = admin_client.get("/api/admin/agents").json()["agents"]
+    saved = admin_client.put("/api/admin/agents", json={"agents": agents | {"chat": agents["chat"] | {"sampling": {"top_k": 40, "temperature": 0.7}}}})
+    assert saved.status_code == 200
+    top_k = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["agents"]["chat"]["sampling"]["top_k"]
+    assert type(top_k) is int and type(load_config().agents["chat"].sampling["top_k"]) is int
+    for bad in ({"temperature": True}, {"temperature": "0.7"}, {"top_k": 40.5}, {"top_k": 40.0}, {"temperature": float("nan")}, {"top_p": float("inf")}):
+        # json.dumps writes NaN/Infinity tokens, which the server's JSON parser accepts.
+        body = json.dumps({"agents": agents | {"chat": agents["chat"] | {"sampling": bad}}})
+        rejected = admin_client.put("/api/admin/agents", content=body, headers={"Content-Type": "application/json"})
+        assert rejected.status_code == 400, bad
+    assert load_config().agents["chat"].sampling == {"top_k": 40, "temperature": 0.7}
+
+
+def test_telegram_has_no_stale_topic_setting_and_ignores_a_leftover_one(admin_client, pristine_config):
+    raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    raw["telegram"]["stale_topic_days"] = 7
+    CONFIG_PATH.write_text(json.dumps(raw), encoding="utf-8")
+    assert not hasattr(load_config().telegram, "stale_topic_days")
+    view = admin_client.get("/api/admin/config").json()["telegram"]
+    assert view["enabled"] is True and "stale_topic_days" not in view
+    assert admin_client.put("/api/admin/config", json={"telegram": view}).status_code == 200
+    assert "stale_topic_days" not in json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["telegram"]
 
 
 def test_reflection_run_needs_the_loop(admin_client):
@@ -350,3 +393,16 @@ def test_telegram_edited_message_rewinds_and_reruns(admin, monkeypatch):
     msg.text = "something else"
     asyncio.run(edited_handler(msg))
     assert len(delivered) == 1
+
+
+def test_web_edit_answers_409_when_another_turn_started_after_the_stop(admin, admin_client, monkeypatch):
+    cid, seqs = _seed_conversation(admin.id, [("first", "msg-1", [])])
+
+    async def fake_stop_and_wait(conversation_id: str) -> None:
+        # A concurrent edit registered its run between this stop and the rewind.
+        runtime.RUNS[conversation_id] = types.SimpleNamespace(turn=types.SimpleNamespace(finished=False))
+
+    monkeypatch.setattr(web_app_mod, "stop_and_wait", fake_stop_and_wait)
+    resp = admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0], "message": "late edit"})
+    assert resp.status_code == 409
+    assert [ev["text"] for ev in db.conversation_events(cid) if ev["type"] == "user"] == ["first"]
