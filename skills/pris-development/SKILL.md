@@ -35,7 +35,7 @@ Python package `pris/`:
 - `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`), skill origins, and the skills a cron job loads (`read_job_skill`, `require_job_skills`).
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
 - `pris/core/speech.py`: STT and TTS HTTP clients.
-- `pris/core/decision.py`: decision model HTTP client (`choose`, `ask`), its uses (`starts_new_session`, `needs_abliterated`, `pick_effort`, `topic_close_probability`) and its access token refresh (file-locked across processes).
+- `pris/core/decision.py`: decision model HTTP client (`choose`, `ask`), its uses (`turn_verdicts`, `wants_abliterated`, `starts_new_session`, `needs_abliterated`, `pick_effort`, `topic_close_probability`) and its access token refresh (file-locked across processes).
 - `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py`, `runtime.py` and `channels/voice.py`, imports nothing from them.
 - `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
 - `pris/core/websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, redeeming a code (attach the session to the sender's account), wrong-code throttle per Telegram id.
@@ -50,7 +50,7 @@ Python package `pris/`:
 - `pris/channels/telegram/format.py`: answers as Telegram Rich Markdown, chunking, admin notices.
 - `pris/channels/telegram/progress.py`: the live step view of a turn (a draft in a private chat, an edited message elsewhere) and the folded trail under its answer.
 - `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`), late-reply webhook announcer, `voice.follow_up` webhook for replies that end with a question, and request merging (`voice.merge_seconds`, `voice.confirm_seconds`); every voice turn runs as the system user `voice`.
-- `pris/channels/webhook.py`: inbound `POST /hook/<name>` channel on its own optional port (`webhook` config section, Bearer token per hook, source `webhook`, `chat` agent profile; the turn runs as the hook's `user`).
+- `pris/channels/webhook.py`: inbound `POST /hook/<name>` channel on its own optional port (`webhook` config section, Bearer token per hook, source `webhook`, the `webhook` channel's roles; the turn runs as the hook's `user`).
 - `pris/channels/cron.py`: cron job scheduler loop, transcript formatter, `run_reflection` (with `topics_to_review`: the open Telegram topics offered for closing), `start_reflection_now`, `reflection_loop`.
 - `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_IS_ADMIN` and `PRIS_CHANNEL`.
 - `pris/tools/interaction.py`: `ask_user` tool (`mcp__pris__ask_user`, interactive channels `web` and `telegram` only).
@@ -127,7 +127,7 @@ Also review `git diff` manually to confirm zero hardcoded personal names, domain
 Verify every applicable surface (web chat, admin panel, Telegram, voice, cron, built-in MCP server) is updated. Discrete choices use `CommandResult.choices` (buttons on Telegram, pills on web). Every new feature or setting ships with its admin panel control under `pris/channels/web/admin.py` and `static/admin/`.
 
 ### 5. Decision model and abliterated model
-Consider both for every feature (AGENTS.md, "Decision Model and Abliterated Model in New Work"). A step that only has to choose asks the decision model first, as a new optional use of `config.json["decision"]` (null = off, old rule kept, switch and threshold in the admin Decision model card), so an LLM turn runs only on what passes. Requests a filtered model would refuse, hedge on or misread run on the profile's `abliterated_model` (`start_or_steer(..., abliterated=True)`). Neither may become required: verify the feature with the use off and without `abliterated_model`.
+Consider both for every feature (AGENTS.md, "Decision Model and Abliterated Model in New Work"). A step that only has to choose asks the decision model first, as a new optional option of the channels that use it in `config.json["channels"]` (null = off, old rule kept, switch and threshold in the admin Channels tab), so an LLM turn runs only on what passes. Requests a filtered model would refuse, hedge on or misread run on the channel's abliterate role (`start_or_steer(..., abliterated=True)`). Neither may become required: verify the feature with the option off and without the `decision` section.
 
 ### 6. Prompt layering and terse English
 Keep all model-facing text in `prompts/*.md` loaded via `pris.core.config.load_prompt`. Verify every `load_prompt("...")` call matches a file in `prompts/` and all UI/prompt copy is terse English:
@@ -175,7 +175,7 @@ Edit files only under `$PRIS_WORK_DIR/src`, then run all six verification checks
 ### 4. Test against a scratch root
 ```bash
 PYTHONPATH="$PRIS_WORK_DIR/src" python -m pris init "$PRIS_WORK_DIR/scratch-root"
-PRIS_ROOT="$PRIS_WORK_DIR/scratch-root" PYTHONPATH="$PRIS_WORK_DIR/src" python -c "from pris.core.config import load_config; cfg = load_config(); print('ok:', list(cfg.agents))"
+PRIS_ROOT="$PRIS_WORK_DIR/scratch-root" PYTHONPATH="$PRIS_WORK_DIR/src" python -c "from pris.core.config import load_config; cfg = load_config(); print('ok:', list(cfg.models), list(cfg.channels))"
 ```
 Exercise the changed code paths against `$PRIS_WORK_DIR/scratch-root` (never bind live ports or touch live `$PRIS_ROOT/data`).
 

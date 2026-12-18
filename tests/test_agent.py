@@ -7,7 +7,7 @@ import pytest
 
 from conftest import write
 from pris.core import agent, runtime, users
-from pris.core.config import load_config
+from pris.core.config import SubagentProfile, TurnProfile, load_config
 
 
 async def _no_switch(_model: str) -> None:
@@ -18,7 +18,13 @@ def options_for(actor, channel: str):
     cfg = load_config()
     conversation_id = str(uuid.uuid4())
     conversation = runtime.ensure_conv_dirs(conversation_id)
-    profile = cfg.agents["chat" if channel in ("web", "telegram") else channel]
+    ch = cfg.channels[channel]
+    profile = TurnProfile(
+        model=cfg.models[ch.main.role].model,
+        effort=ch.main.effort,
+        subagent=SubagentProfile(model=cfg.models[ch.subagent.role].model, effort=ch.subagent.effort),
+        sampling=None,
+    )
     options = agent._options(cfg, conversation_id, conversation_id, None, actor, channel, profile, conversation, _no_switch)
     return options, (conversation / "system_prompt.md").read_text(encoding="utf-8")
 

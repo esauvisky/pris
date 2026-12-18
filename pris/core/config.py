@@ -34,16 +34,13 @@ WORKSPACE_SKILLS_DIR = WORKSPACE_DIR / ".claude" / "skills"
 
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 SAMPLING_FIELDS: tuple[str, ...] = ("temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty")
-AGENT_NAMES: tuple[str, ...] = ("chat", "voice", "cron", "reflect")
-# Which agent profile a channel's turns use. Keys are the `source` values passed to start_or_steer.
-CHANNEL_AGENT: dict[str, str] = {
-    "web": "chat",
-    "telegram": "chat",
-    "voice": "voice",
-    "webhook": "chat",
-    "cron": "cron",
-    "reflect": "reflect",
-}
+# The channels turns come from: the `source` values passed to start_or_steer and the keys of config.json["channels"].
+CHANNELS: tuple[str, ...] = ("web", "telegram", "webhook", "voice", "cron", "reflect")
+# Roles every config sets in config.json["models"]; "abliterated" and any other name are optional.
+REQUIRED_ROLES: tuple[str, ...] = ("main", "fast")
+# Channel options only one channel has.
+VOICE_OPTIONS: tuple[str, ...] = ("new_probability", "opener", "follow_up_probability")
+REFLECT_OPTIONS: tuple[str, ...] = ("close_topic_probability",)
 INTERACTIVE_CHANNELS: frozenset[str] = frozenset({"web", "telegram"})
 SECRET_MASK: str = "••••••••"
 # Spoken at the start of every voice request before the turn runs (the voice client speaks the first sentence early).
@@ -64,23 +61,40 @@ class LLMConfig:
 
 
 @dataclass(frozen=True)
+class Role:
+    model: str
+    # Optional by design: SAMPLING_FIELDS sent in every API request of a turn whose main agent runs on this
+    # role (subagent and side queries too), through the CLI's CLAUDE_CODE_EXTRA_BODY. None: the model's defaults.
+    sampling: dict[str, float] | None
+
+
+@dataclass(frozen=True)
+class RoleUse:
+    role: str  # a key of Config.models
+    effort: str  # one of EFFORTS
+
+
+@dataclass(frozen=True)
+class AbliterateUse:
+    role: str  # a key of Config.models
+    # A turn runs on `role` when the decision model finds a refusal or a worse answer this likely.
+    probability: float
+
+
+@dataclass(frozen=True)
 class SubagentProfile:
     model: str
     effort: str  # one of EFFORTS
 
 
 @dataclass(frozen=True)
-class AgentProfile:
+class TurnProfile:
+    """What one turn runs on, resolved from its channel's roles and the chat's overrides."""
+
     model: str
     effort: str  # one of EFFORTS
     subagent: SubagentProfile
-    # Optional by design: the model the main agent and its subagent run on when the decision model finds a
-    # request likely to be refused, misread or answered worse by the normal one. None: never switched.
-    abliterated_model: str | None = None
-    # Optional by design: SAMPLING_FIELDS sent in every API request of a turn on `model` and on
-    # `abliterated_model`, through the CLI's CLAUDE_CODE_EXTRA_BODY. None: the model's own defaults.
-    sampling: dict[str, float] | None = None
-    abliterated_sampling: dict[str, float] | None = None
+    sampling: dict[str, float] | None
 
 
 @dataclass(frozen=True)
@@ -196,21 +210,30 @@ class VoiceOpenerDecisionConfig:
 
 @dataclass(frozen=True)
 class DecisionConfig:
+    """How to reach the decision model; each channel says whether and how it uses it."""
+
     url: str  # System One decision endpoint
     model: str
     access_token: str
     refresh: DecisionRefreshConfig | None
-    # Each use below is optional by design: None turns that use off and keeps its rule without a model.
-    # A voice request starts a conversation of its own at this NEW probability, instead of the idle cutoff.
-    voice_new_probability: float | None
-    voice_opener: VoiceOpenerDecisionConfig | None
-    # A late voice answer goes to voice.follow_up at this probability that it expects a reply, instead of "ends with ?".
-    voice_follow_up_probability: float | None
-    # A Telegram or voice turn runs on its profile's abliterated_model at this ABLITERATED probability or above.
-    abliterate_probability: float | None
-    # The efforts a Telegram or voice turn may get, picked per message; a chat's /effort override still wins.
+
+
+@dataclass(frozen=True)
+class ChannelConfig:
+    main: RoleUse
+    subagent: RoleUse
+    # Each option below is optional by design: None turns it off and keeps the rule without the decision model.
+    # The efforts the decision model picks a turn's from, per message; a chat's /effort override still wins.
     efforts: tuple[str, ...] | None
-    # Nightly reflection offers a live bot-DM topic for closing at this CLOSE probability or above, instead of
+    # Ask the decision model whether a turn runs on an abliterated role; a chat's /model override still wins.
+    abliterate: AbliterateUse | None
+    # Voice only. A request starts a conversation of its own at this NEW probability, instead of the idle cutoff.
+    new_probability: float | None
+    opener: VoiceOpenerDecisionConfig | None
+    # Voice only. A late answer goes to voice.follow_up at this probability that it expects a reply, instead of
+    # "ends with ?".
+    follow_up_probability: float | None
+    # Reflect only. A live bot-DM topic is offered for closing at this CLOSE probability or above, instead of
     # offering every one.
     close_topic_probability: float | None
 
@@ -219,7 +242,8 @@ _KNOWN_SECTIONS = frozenset(
     {
         "timezone",
         "llm",
-        "agents",
+        "models",
+        "channels",
         "session_reset",
         "web",
         "telegram",
@@ -234,6 +258,7 @@ _KNOWN_SECTIONS = frozenset(
     }
 )
 _HOOK_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+_ROLE_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _REFLECTION_AT_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
 # Serializes read-modify-write updates to config.json across the event loop (token refresh) and FastAPI threads.
@@ -292,7 +317,8 @@ class Config:
     raw: dict
     timezone: ZoneInfo
     llm: LLMConfig
-    agents: dict[str, AgentProfile]
+    models: dict[str, Role]
+    channels: dict[str, ChannelConfig]
     session_reset: SessionResetConfig
     web: WebConfig | None
     telegram: TelegramConfig | None
@@ -387,52 +413,87 @@ def _parse_model_efforts(raw) -> dict[str, tuple[str, ...]]:
     return out
 
 
-def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
-    if not isinstance(raw_agents, dict):
-        raise ValueError("agents must be an object")
-    # Every profile is required, also for a channel that is off: one rule checked at start.
-    if set(raw_agents) != set(AGENT_NAMES):
-        raise ValueError(f"agents must have exactly the keys {sorted(AGENT_NAMES)}, found {sorted(raw_agents)}")
-    agents: dict[str, AgentProfile] = {}
-    for name in AGENT_NAMES:
-        raw = raw_agents[name]
+def _parse_models(raw_models) -> dict[str, Role]:
+    if not isinstance(raw_models, dict):
+        raise ValueError("models must be an object of role name -> {model, sampling}")
+    missing = [r for r in REQUIRED_ROLES if r not in raw_models]
+    if missing:
+        raise ValueError(f"models must set the roles {', '.join(REQUIRED_ROLES)}; missing {', '.join(missing)}")
+    models: dict[str, Role] = {}
+    for name, raw in raw_models.items():
+        if _ROLE_NAME_RE.fullmatch(name) is None:
+            raise ValueError(f"models: role name {name!r} must be letters, digits, '-' or '_'")
+        if not isinstance(raw, dict) or "model" not in raw:
+            raise ValueError(f"models.{name} must be an object with a model")
+        # The SDK drops an empty model without a word: the turn would run on the CLI's default.
+        if not isinstance(raw["model"], str) or not raw["model"]:
+            raise ValueError(f"models.{name}.model must be a model id, found {raw['model']!r}")
+        models[name] = Role(model=raw["model"], sampling=_parse_sampling(raw, f"models.{name}", "sampling"))
+    return models
+
+
+def _parse_role_use(raw, path: str, models: dict[str, Role]) -> RoleUse:
+    if not isinstance(raw, dict) or "role" not in raw or "effort" not in raw:
+        raise ValueError(f"{path} must be an object with role and effort")
+    if raw["role"] not in models:
+        raise ValueError(f"{path}.role {raw['role']!r} is not a role in models")
+    if raw["effort"] not in EFFORTS:
+        raise ValueError(f"{path}.effort must be one of {', '.join(EFFORTS)}, found {raw['effort']!r}")
+    return RoleUse(role=raw["role"], effort=raw["effort"])
+
+
+def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) -> dict[str, ChannelConfig]:
+    if not isinstance(raw_channels, dict):
+        raise ValueError("channels must be an object")
+    # Every channel is required, also one that is off: one rule checked at start.
+    if set(raw_channels) != set(CHANNELS):
+        raise ValueError(f"channels must have exactly the keys {sorted(CHANNELS)}, found {sorted(raw_channels)}")
+    channels: dict[str, ChannelConfig] = {}
+    for name in CHANNELS:
+        raw = raw_channels[name]
+        path = f"channels.{name}"
         if not isinstance(raw, dict):
-            raise ValueError(f"agents.{name} must be an object")
-        for field in ("model", "effort", "subagent"):
+            raise ValueError(f"{path} must be an object")
+        own = VOICE_OPTIONS if name == "voice" else REFLECT_OPTIONS if name == "reflect" else ()
+        unknown = set(raw) - {"main", "subagent", "efforts", "abliterate", *own}
+        if unknown:
+            raise ValueError(f"{path} has unknown options {', '.join(sorted(unknown))}")
+        for field in ("main", "subagent"):
             if field not in raw:
-                raise ValueError(f"agents.{name}.{field} is required")
-        raw_sub = raw["subagent"]
-        if not isinstance(raw_sub, dict):
-            raise ValueError(f"agents.{name}.subagent must be an object")
-        for field in ("model", "effort"):
-            if field not in raw_sub:
-                raise ValueError(f"agents.{name}.subagent.{field} is required")
-        for path, effort in (
-            (f"agents.{name}.effort", raw["effort"]),
-            (f"agents.{name}.subagent.effort", raw_sub["effort"]),
+                raise ValueError(f"{path}.{field} is required")
+        # Every option is optional by design: null or absent turns it off.
+        options = {field: raw[field] for field in ("efforts", "abliterate", *own) if field in raw and raw[field] is not None}
+        if options and not decision_on:
+            raise ValueError(f"{path}.{', '.join(sorted(options))} needs the decision section")
+        raw_efforts = options["efforts"] if "efforts" in options else None
+        if raw_efforts is not None and (
+            not isinstance(raw_efforts, list) or len(raw_efforts) < 2 or any(e not in EFFORTS for e in raw_efforts)
+            or len(set(raw_efforts)) != len(raw_efforts)
         ):
-            if effort not in EFFORTS:
-                raise ValueError(f"{path} must be one of {', '.join(EFFORTS)}, found {effort!r}")
-        for path, model in (
-            (f"agents.{name}.model", raw["model"]),
-            (f"agents.{name}.subagent.model", raw_sub["model"]),
-        ):
-            # The SDK drops an empty model without a word: the turn would run on the CLI's default, the
-            # worker on the main model.
-            if not isinstance(model, str) or not model:
-                raise ValueError(f"{path} must be a model id, found {model!r}")
-        abliterated = raw["abliterated_model"] if "abliterated_model" in raw else None
-        if abliterated is not None and (not isinstance(abliterated, str) or not abliterated):
-            raise ValueError(f"agents.{name}.abliterated_model must be a model id or null, found {abliterated!r}")
-        agents[name] = AgentProfile(
-            model=raw["model"],
-            effort=raw["effort"],
-            subagent=SubagentProfile(model=raw_sub["model"], effort=raw_sub["effort"]),
-            abliterated_model=abliterated,
-            sampling=_parse_sampling(raw, f"agents.{name}", "sampling"),
-            abliterated_sampling=_parse_sampling(raw, f"agents.{name}", "abliterated_sampling"),
+            raise ValueError(f"{path}.efforts must list two or more distinct efforts of {', '.join(EFFORTS)}, or be null")
+        raw_abl = options["abliterate"] if "abliterate" in options else None
+        abliterate = None
+        if raw_abl is not None:
+            if not isinstance(raw_abl, dict) or "role" not in raw_abl or "probability" not in raw_abl:
+                raise ValueError(f"{path}.abliterate must be an object with role and probability, or null")
+            if raw_abl["role"] not in models:
+                raise ValueError(f"{path}.abliterate.role {raw_abl['role']!r} is not a role in models")
+            abliterate = AbliterateUse(
+                role=raw_abl["role"],
+                probability=_require_probability(raw_abl["probability"], f"{path}.abliterate.probability"),
+            )
+        channels[name] = ChannelConfig(
+            main=_parse_role_use(raw["main"], f"{path}.main", models),
+            subagent=_parse_role_use(raw["subagent"], f"{path}.subagent", models),
+            # Kept in EFFORTS order, lowest first, whatever order the config lists them in.
+            efforts=None if raw_efforts is None else tuple(e for e in EFFORTS if e in raw_efforts),
+            abliterate=abliterate,
+            new_probability=_optional_probability(options, "new_probability", path),
+            opener=None if "opener" not in options else _parse_voice_opener_decision(options["opener"], f"{path}.opener"),
+            follow_up_probability=_optional_probability(options, "follow_up_probability", path),
+            close_topic_probability=_optional_probability(options, "close_topic_probability", path),
         )
-    return agents
+    return channels
 
 
 def _parse_sampling(raw: dict, path: str, key: str) -> dict[str, float] | None:
@@ -618,10 +679,9 @@ def _require_aware_time(value, path: str) -> datetime:
     return at
 
 
-def _optional_probability(raw_dec: dict, field: str) -> float | None:
-    # Every use of the decision model is optional by design: null or absent turns it off.
-    value = raw_dec[field] if field in raw_dec else None
-    return None if value is None else _require_probability(value, f"decision.{field}")
+def _optional_probability(options: dict, field: str, path: str) -> float | None:
+    # Every use of the decision model is optional by design: absent turns it off.
+    return _require_probability(options[field], f"{path}.{field}") if field in options else None
 
 
 def _require_seconds(value, path: str) -> int:
@@ -630,8 +690,7 @@ def _require_seconds(value, path: str) -> int:
     return value
 
 
-def _parse_voice_opener_decision(raw) -> VoiceOpenerDecisionConfig:
-    path = "decision.voice_opener"
+def _parse_voice_opener_decision(raw, path: str) -> VoiceOpenerDecisionConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"{path} must be an object or null")
     for field in ("silent_below_seconds", "wait_up_to_seconds", "long_openers", "delay_message"):
@@ -676,28 +735,17 @@ def _parse_voice_opener_decision(raw) -> VoiceOpenerDecisionConfig:
 def _parse_decision(raw_dec) -> DecisionConfig:
     if not isinstance(raw_dec, dict):
         raise ValueError("decision must be an object")
+    unknown = set(raw_dec) - {"url", "model", "access_token", "refresh"}
+    if unknown:
+        raise ValueError(f"decision has unknown keys {', '.join(sorted(unknown))}: its uses are options of each channel")
     # refresh is optional by design: an access token that does not expire needs none.
     raw_refresh = raw_dec["refresh"] if "refresh" in raw_dec else None
     if raw_refresh is not None and not isinstance(raw_refresh, dict):
         raise ValueError("decision.refresh must be an object or null")
-    raw_opener = raw_dec["voice_opener"] if "voice_opener" in raw_dec else None
-    raw_efforts = raw_dec["efforts"] if "efforts" in raw_dec else None
-    if raw_efforts is not None and (
-        not isinstance(raw_efforts, list) or len(raw_efforts) < 2 or any(e not in EFFORTS for e in raw_efforts)
-        or len(set(raw_efforts)) != len(raw_efforts)
-    ):
-        raise ValueError(f"decision.efforts must list two or more distinct efforts of {', '.join(EFFORTS)}, or be null")
     return DecisionConfig(
         url=_require_nonempty_str(raw_dec["url"], "decision.url"),
         model=_require_nonempty_str(raw_dec["model"], "decision.model"),
         access_token=_require_nonempty_str(raw_dec["access_token"], "decision.access_token"),
-        voice_new_probability=_optional_probability(raw_dec, "voice_new_probability"),
-        voice_opener=None if raw_opener is None else _parse_voice_opener_decision(raw_opener),
-        voice_follow_up_probability=_optional_probability(raw_dec, "voice_follow_up_probability"),
-        abliterate_probability=_optional_probability(raw_dec, "abliterate_probability"),
-        close_topic_probability=_optional_probability(raw_dec, "close_topic_probability"),
-        # Kept in EFFORTS order, lowest first, whatever order the config lists them in.
-        efforts=None if raw_efforts is None else tuple(e for e in EFFORTS if e in raw_efforts),
         refresh=None if raw_refresh is None else DecisionRefreshConfig(
             url=_require_nonempty_str(raw_refresh["url"], "decision.refresh.url"),
             device_url=_require_nonempty_str(raw_refresh["device_url"], "decision.refresh.device_url"),
@@ -781,12 +829,16 @@ def _parse_config(raw: dict) -> Config:
                 raise ValueError(f"mcp_servers.{name}.permission is gone: every user gets every server")
             mcp_servers[str(name)] = dict(spec)
 
+    if "agents" in raw:
+        raise ValueError("config.json 'agents' is gone: models are set by role in 'models', and each channel picks its roles in 'channels'")
     telegram = None if raw_tg is None else _parse_telegram(raw_tg)
+    models = _parse_models(raw["models"])
     return Config(
         raw=raw,
         timezone=timezone,
         llm=_parse_llm(raw["llm"]),
-        agents=_parse_agents(raw["agents"]),
+        models=models,
+        channels=_parse_channels(raw["channels"], models, raw_decision is not None),
         session_reset=session_reset,
         web=web,
         telegram=telegram,
@@ -921,14 +973,15 @@ def store_decision_tokens(access_token: str, refresh_token: str, expires_at: dat
         return save_config(raw)
 
 
-def update_agents(agents: dict[str, dict]) -> Config:
-    """Replaces config.json['agents'], validates via save_config(), and returns the new Config."""
-    if not isinstance(agents, dict):
-        raise ValueError("agents must be an object")
+def update_models_and_channels(*, models: dict | None, channels: dict | None) -> Config:
+    """Replaces config.json['models'] and/or ['channels'] (None keeps one), validates both together via
+    save_config(), and returns the new Config."""
     with _config_lock:
-        cfg = load_config()
-        raw = copy.deepcopy(cfg.raw)
-        raw["agents"] = copy.deepcopy(agents)
+        raw = copy.deepcopy(load_config().raw)
+        if models is not None:
+            raw["models"] = copy.deepcopy(models)
+        if channels is not None:
+            raw["channels"] = copy.deepcopy(channels)
         return save_config(raw)
 
 
@@ -1031,19 +1084,6 @@ def masked_config_view(cfg: Config) -> dict:
             "url": cfg.decision.url,
             "model": cfg.decision.model,
             "access_token": SECRET_MASK,
-            "voice_new_probability": cfg.decision.voice_new_probability,
-            "voice_opener": None if cfg.decision.voice_opener is None else {
-                "silent_below_seconds": cfg.decision.voice_opener.silent_below_seconds,
-                "wait_up_to_seconds": cfg.decision.voice_opener.wait_up_to_seconds,
-                "long_openers": [
-                    {"up_to_seconds": o.up_to_seconds, "text": o.text} for o in cfg.decision.voice_opener.long_openers
-                ],
-                "delay_message": cfg.decision.voice_opener.delay_message,
-            },
-            "voice_follow_up_probability": cfg.decision.voice_follow_up_probability,
-            "abliterate_probability": cfg.decision.abliterate_probability,
-            "efforts": None if cfg.decision.efforts is None else list(cfg.decision.efforts),
-            "close_topic_probability": cfg.decision.close_topic_probability,
             "refresh": None if refresh is None else {
                 "url": refresh.url,
                 "device_url": refresh.device_url,
@@ -1479,11 +1519,7 @@ def _update_config_sections(patch: dict) -> Config:
         else:
             if not isinstance(dec, dict):
                 raise ValueError("decision must be an object")
-            fields = (
-                "url", "model", "access_token", "refresh", "voice_new_probability",
-                "voice_opener", "voice_follow_up_probability", "abliterate_probability", "efforts",
-                "close_topic_probability",
-            )
+            fields = ("url", "model", "access_token", "refresh")
             for field in fields:
                 if field not in dec:
                     raise ValueError(f"decision.{field} is required")

@@ -46,20 +46,25 @@ def _topic(admin, chat_id: int, title: str, idle_days: float) -> tuple[int, str]
 
 def _set_threshold(value: float | None) -> None:
     raw = load_config().raw
-    raw["decision"]["close_topic_probability"] = value
+    raw["channels"]["reflect"]["close_topic_probability"] = value
     save_config(raw)
 
 
 def test_close_topic_probability_roundtrip_and_validation(admin_client):
-    view = admin_client.get("/api/admin/config").json()["decision"]
-    assert view["close_topic_probability"] == 0.8
-    saved = admin_client.put("/api/admin/config", json={"decision": view | {"close_topic_probability": 0.7}})
-    assert saved.status_code == 200 and load_config().decision.close_topic_probability == 0.7
-    saved = admin_client.put("/api/admin/config", json={"decision": view | {"close_topic_probability": None}})
-    assert saved.status_code == 200 and load_config().decision.close_topic_probability is None
-    assert admin_client.put("/api/admin/config", json={"decision": view | {"close_topic_probability": 1.5}}).status_code == 400
-    missing = {k: v for k, v in view.items() if k != "close_topic_probability"}
-    assert admin_client.put("/api/admin/config", json={"decision": missing}).status_code == 400
+    channels = admin_client.get("/api/admin/roles").json()["channels"]
+    assert channels["reflect"]["close_topic_probability"] == 0.8
+
+    def put(reflect: dict, **others: dict):
+        return admin_client.put("/api/admin/channels", json={"channels": channels | {"reflect": reflect} | others})
+
+    assert put(channels["reflect"] | {"close_topic_probability": 0.7}).status_code == 200
+    assert load_config().channels["reflect"].close_topic_probability == 0.7
+    assert put(channels["reflect"] | {"close_topic_probability": None}).status_code == 200
+    assert load_config().channels["reflect"].close_topic_probability is None
+    assert put(channels["reflect"] | {"close_topic_probability": 1.5}).status_code == 400
+    # A reflect-only option on another channel is refused.
+    telegram = channels["telegram"] | {"close_topic_probability": 0.5}
+    assert put(channels["reflect"], telegram=telegram).status_code == 400
 
 
 def test_without_the_close_use_every_live_dm_topic_is_offered(admin, tmp_path, monkeypatch):

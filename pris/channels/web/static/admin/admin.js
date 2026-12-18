@@ -264,7 +264,7 @@ async function api(path, opts) {
   return r.json();
 }
 
-// Proxy model catalog is optional on #agents and #cron: a 502 shows a terse notice while allowing typed model ids.
+// Proxy model catalog is optional on #models and #cron: a 502 shows a terse notice while allowing typed model ids.
 async function fetchModelsOptional() {
   try {
     const data = await api("/api/admin/models");
@@ -1335,68 +1335,60 @@ async function renderUserProfile(seq, userId) {
 }
 
 // ============================================================
-// Section 3: #agents
+// Section 3: #models and #channels
 // ============================================================
 
-async function renderAgents(seq) {
-  const [data, modelRes] = await Promise.all([api("/api/admin/agents"), fetchModelsOptional()]);
+async function renderModels(seq) {
+  const [data, modelRes, cfg] = await Promise.all([api("/api/admin/roles"), fetchModelsOptional(), api("/api/admin/config")]);
   if (seq !== renderSeq) return;
+  // A save re-renders this page under the same seq: end the previous render's sign-in poll loop.
+  runTeardowns();
 
-  const datalist = el(
-    "datalist",
-    { id: "agents-models-list" },
-    modelRes.models.map((id) => el("option", { value: id })),
+  const datalist = el("datalist", { id: "roles-models-list" }, modelRes.models.map((id) => el("option", { value: id })));
+  // A role a channel uses cannot be removed here; switch the channel to another role first.
+  const used = new Set(Object.values(data.channels).flatMap((ch) =>
+    [ch.main.role, ch.subagent.role].concat(ch.abliterate !== null ? [ch.abliterate.role] : [])));
+  // One row per role: name, model, sampling, remove.
+  const grid = "display:grid;grid-template-columns:minmax(120px,180px) minmax(160px,1fr) minmax(200px,1.4fr) auto;gap:8px;align-items:center";
+  const rows = [];
+  const host = el("div", { className: "stack", style: "gap:8px" });
+  const draw = () => host.replaceChildren(
+    el("div", { className: "muted", style: grid },
+      el("span", { textContent: "Role" }),
+      el("span", { textContent: "Model" }),
+      el("span", { textContent: "Sampling (JSON, sent with every request of a turn whose main agent runs on the role)" }),
+      el("span")),
+    ...rows.map((r) => r.node),
   );
-
-  const controls = {};
-  const cards = data.agent_names.map((name) => {
-    const prof = data.agents[name];
-    const mainModel = el("input", { type: "text", list: "agents-models-list", required: true, value: prof.model });
-    const mainEffort = el("select", null, data.efforts.map((ef) => el("option", { value: ef, textContent: ef })));
-    mainEffort.value = prof.effort;
-
-    const subModel = el("input", { type: "text", list: "agents-models-list", required: true, value: prof.subagent.model });
-    const subEffort = el("select", null, data.efforts.map((ef) => el("option", { value: ef, textContent: ef })));
-    subEffort.value = prof.subagent.effort;
-
-    const ablModel = el("input", {
-      type: "text",
-      list: "agents-models-list",
-      placeholder: "None",
-      value: prof.abliterated_model !== null ? prof.abliterated_model : "",
+  const addRow = (name, role) => {
+    const required = data.required_roles.includes(name);
+    const row = {
+      name: el("input", { type: "text", className: "mono", required: true, readOnly: required, value: name, placeholder: "e.g. background" }),
+      model: el("input", { type: "text", list: "roles-models-list", required: true, value: role.model }),
+      sampling: el("input", {
+        type: "text",
+        className: "mono",
+        placeholder: 'Model defaults, e.g. {"temperature": 0.7, "top_p": 0.9}',
+        value: role.sampling !== null ? JSON.stringify(role.sampling) : "",
+      }),
+    };
+    const remove = el("button", {
+      type: "button",
+      className: "btn",
+      textContent: "Remove",
+      disabled: required || used.has(name),
+      title: required ? "Every config sets this role." : used.has(name) ? "A channel uses this role." : "",
+      onClick: () => { rows.splice(rows.indexOf(row), 1); draw(); },
     });
+    // .field gives the inputs the panel's input style.
+    row.node = el("div", { style: grid }, ...[row.name, row.model, row.sampling].map((input) => el("div", { className: "field" }, input)), remove);
+    rows.push(row);
+  };
+  for (const [name, role] of Object.entries(data.models)) addRow(name, role);
+  draw();
 
-    const samplingInput = (value) => el("input", {
-      type: "text",
-      className: "mono",
-      placeholder: 'Model defaults, e.g. {"temperature": 0.7, "top_p": 0.9}',
-      value: value !== null ? JSON.stringify(value) : "",
-    });
-    const sampling = samplingInput(prof.sampling);
-    const ablSampling = samplingInput(prof.abliterated_sampling);
-
-    controls[name] = { mainModel, mainEffort, subModel, subEffort, ablModel, sampling, ablSampling };
-
-    return el(
-      "section",
-      { className: "card" },
-      el("div", { className: "card-head" }, el("h2", { className: "mono", textContent: name })),
-      el(
-        "div",
-        { className: "card-body form-grid" },
-        el("div", { className: "field" }, el("label", { textContent: "Model" }), mainModel),
-        el("div", { className: "field" }, el("label", { textContent: "Effort" }), mainEffort),
-        el("div", { className: "field" }, el("label", { textContent: "Subagent model" }), subModel),
-        el("div", { className: "field" }, el("label", { textContent: "Subagent effort" }), subEffort),
-        el("div", { className: "field full" }, el("label", { textContent: "Abliterated model (main and subagent, when the decision model expects a refusal or a worse answer)" }), ablModel),
-        el("div", { className: "field full" }, el("label", { textContent: "Sampling on Model (JSON: temperature, top_p, top_k, frequency_penalty, presence_penalty; sent with every request of the turn, subagent included)" }), sampling),
-        el("div", { className: "field full" }, el("label", { textContent: "Sampling on the abliterated model (JSON, same fields)" }), ablSampling),
-      ),
-    );
-  });
-
-  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save agent profiles" });
-
+  const addBtn = el("button", { type: "button", className: "btn", textContent: "Add role", onClick: () => { addRow("", { model: "", sampling: null }); draw(); } });
+  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save models" });
   const form = el(
     "form",
     {
@@ -1404,38 +1396,364 @@ async function renderAgents(seq) {
       onSubmit: (e) => {
         e.preventDefault();
         runAction(saveBtn, async () => {
-          const agents = {};
-          for (const name of data.agent_names) {
-            const c = controls[name];
-            agents[name] = {
-              model: c.mainModel.value.trim(),
-              effort: c.mainEffort.value,
-              subagent: {
-                model: c.subModel.value.trim(),
-                effort: c.subEffort.value,
-              },
-              abliterated_model: c.ablModel.value.trim() === "" ? null : c.ablModel.value.trim(),
-              sampling: c.sampling.value.trim() === "" ? null : JSON.parse(c.sampling.value),
-              abliterated_sampling: c.ablSampling.value.trim() === "" ? null : JSON.parse(c.ablSampling.value),
+          const models = {};
+          for (const r of rows) {
+            const name = r.name.value.trim();
+            if (name in models) throw new Error(`Role ${name} is listed twice.`);
+            models[name] = {
+              model: r.model.value.trim(),
+              sampling: r.sampling.value.trim() === "" ? null : JSON.parse(r.sampling.value),
             };
           }
-          await api("/api/admin/agents", { method: "PUT", body: { agents } });
-          showOk("Agent profiles saved.");
+          await api("/api/admin/roles", { method: "PUT", body: { models } });
+          showOk("Models saved.");
+          await renderModels(seq);
         });
       },
     },
+    el("div", { className: "inline-notice", textContent: `${data.required_roles.join(" and ")} are required; abliterated and any other role are optional. Each channel picks its roles in Channels.` }),
     modelRes.error !== null
       ? el("div", { className: "inline-notice", textContent: `Proxy model list unavailable (${modelRes.error}). Type model IDs directly.` })
       : null,
     datalist,
+    el(
+      "section",
+      { className: "card" },
+      el("div", { className: "card-head" }, el("h2", { textContent: "Roles" })),
+      el("div", { className: "card-body" }, host),
+      el("div", { className: "card-foot" }, addBtn, saveBtn),
+    ),
+  );
+
+  view.replaceChildren(
+    el("div", { className: "page-head" }, el("h1", { textContent: "Models" })),
+    el("div", { className: "stack" }, form, renderDecisionCard(cfg, seq)),
+  );
+}
+
+// The voice opener option: the openers by estimated answer time. Returns its fields and a reader of its value.
+function openerFields(op) {
+  const secondsInput = (value) => el("input", { type: "number", step: "1", min: "1", value: String(value) });
+  const opSilent = secondsInput(op !== null ? op.silent_below_seconds : 10);
+  const opWait = secondsInput(op !== null ? op.wait_up_to_seconds : 30);
+  const opDelay = el("input", { type: "text", value: op !== null ? op.delay_message : "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes." });
+  // Openers for longer estimates: each covers estimates up to its seconds; the last one covers the rest.
+  const longRows = [];
+  const longHost = el("div", { className: "stack" });
+  const drawLong = () => {
+    longHost.replaceChildren(...longRows.map((row, i) => {
+      const last = i === longRows.length - 1;
+      row.upTo.hidden = last;
+      row.unit.hidden = last;
+      row.label.textContent = last ? "longer" : "up to";
+      return row.node;
+    }));
+  };
+  const addLong = (upTo, text) => {
+    const row = {
+      upTo: el("input", { type: "number", step: "1", min: "1", value: upTo === null ? "" : String(upTo), style: "max-width:110px" }),
+      label: el("span", { className: "muted", style: "white-space:nowrap;min-width:52px" }),
+      unit: el("span", { className: "muted", textContent: "s" }),
+      text: el("input", { type: "text", value: text }),
+    };
+    const remove = el("button", { type: "button", className: "btn", textContent: "Remove", onClick: () => {
+      if (longRows.length === 1) return;
+      longRows.splice(longRows.indexOf(row), 1);
+      drawLong();
+    } });
+    row.node = el("div", { className: "badge-row", style: "flex-wrap:nowrap;gap:8px" }, row.label, row.upTo, row.unit, row.text, remove);
+    longRows.push(row);
+  };
+  (op !== null ? op.long_openers : [
+    { up_to_seconds: 90, text: "[fast] Sure, but this will probably take me a minute or so." },
+    { up_to_seconds: 240, text: "[fast] Sure, this will take about three minutes, so hold tight." },
+    { up_to_seconds: null, text: "[fast] Sure, this will take a while. I'll tell you when it's done." },
+  ]).forEach((o) => addLong(o.up_to_seconds, o.text));
+  drawLong();
+  const addLongBtn = el("button", { type: "button", className: "btn", textContent: "Add opener", onClick: () => {
+    // The new row goes before the last one, which keeps covering every longer estimate.
+    const last = longRows.pop();
+    addLong(null, "");
+    longRows.push(last);
+    drawLong();
+  } });
+  return {
+    fields: [
+      el("div", { className: "field" }, el("label", { textContent: "No opener below (seconds)" }), opSilent),
+      el("div", { className: "field" }, el("label", { textContent: "Opener and wait up to (seconds)" }), opWait),
+      el("div", { className: "field full" }, el("label", { textContent: "Longer: say this, then announce the answer when ready" }), longHost, el("div", { style: "margin-top:6px" }, addLongBtn)),
+      el("div", { className: "field full" }, el("label", { textContent: "Said when an awaited answer runs past the wait ({{minutes}} = model estimate)" }), opDelay),
+    ],
+    read: () => ({
+      silent_below_seconds: Number(opSilent.value),
+      wait_up_to_seconds: Number(opWait.value),
+      long_openers: longRows.map((row, i) => ({
+        up_to_seconds: i === longRows.length - 1 ? null : Number(row.upTo.value),
+        text: row.text.value.trim(),
+      })),
+      delay_message: opDelay.value.trim(),
+    }),
+  };
+}
+
+async function renderChannels(seq) {
+  const data = await api("/api/admin/roles");
+  if (seq !== renderSeq) return;
+
+  const roleNames = Object.keys(data.models);
+  const roleSelect = (value) => {
+    const s = el("select", null, roleNames.map((r) => el("option", { value: r, textContent: `${r} (${data.models[r].model})` })));
+    s.value = value;
+    return s;
+  };
+  const effortSelect = (value) => {
+    const s = el("select", null, data.efforts.map((e) => el("option", { value: e, textContent: e })));
+    s.value = value;
+    return s;
+  };
+  const probInput = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: String(value) });
+  // Each option is switched on its own and asks the decision model: without one, none can be switched on.
+  const option = (label, on, fields) => {
+    const box = el("input", { type: "checkbox", checked: on, disabled: !data.decision_on && !on });
+    const body = el("div", { className: "form-grid", style: "margin-top:8px", hidden: !on }, ...fields);
+    box.addEventListener("change", () => { body.hidden = !box.checked; });
+    return { box, node: el("div", { style: "margin-top:14px" }, el("label", { className: "check-field" }, box, el("span", { textContent: label })), body) };
+  };
+  const probOption = (label, fieldLabel, value, fallback) => {
+    const input = probInput(value !== null ? value : fallback);
+    const opt = option(label, value !== null, [el("div", { className: "field" }, el("label", { textContent: fieldLabel }), input)]);
+    return { node: opt.node, read: () => (opt.box.checked ? Number(input.value) : null) };
+  };
+
+  const readers = {};
+  const cards = data.channel_names.map((name) => {
+    const ch = data.channels[name];
+    const mainRole = roleSelect(ch.main.role);
+    const mainEffort = effortSelect(ch.main.effort);
+    const subRole = roleSelect(ch.subagent.role);
+    const subEffort = effortSelect(ch.subagent.effort);
+
+    const effortBoxes = data.efforts.map((e) => {
+      const box = el("input", { type: "checkbox", checked: ch.efforts !== null ? ch.efforts.includes(e) : ["low", "medium", "high"].includes(e) });
+      return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
+    });
+    const useEf = option("Let the decision model pick the effort per message (a chat's /effort still wins)", ch.efforts !== null, [
+      el("div", { className: "field full" }, el("label", { textContent: "Efforts to pick from (only those the turn's model accepts are offered)" }), el("div", { className: "badge-row" }, ...effortBoxes.map((b) => b.node))),
+    ]);
+    const ablRole = roleSelect(ch.abliterate !== null ? ch.abliterate.role : roleNames.includes("abliterated") ? "abliterated" : roleNames[0]);
+    const ablProb = probInput(ch.abliterate !== null ? ch.abliterate.probability : 0.5);
+    const useAbl = option("Ask the decision model whether to run on an abliterated role, when a refusal or a worse answer is likely (a chat's /model still wins)", ch.abliterate !== null, [
+      el("div", { className: "field" }, el("label", { textContent: "Role (main agent and subagent)" }), ablRole),
+      el("div", { className: "field" }, el("label", { textContent: "At ABLITERATED probability" }), ablProb),
+    ]);
+
+    const extras = [];
+    const extraReads = [];
+    if (name === "voice") {
+      const fresh = probOption("Start a new conversation for a new topic (replaces the 20-minute cutoff)", "New conversation at NEW probability", ch.new_probability, 0.5);
+      const opener = openerFields(ch.opener);
+      const useOp = option("Pick the opener by the estimated answer time", ch.opener !== null, opener.fields);
+      const followUp = probOption("Reopen the mic when a late answer expects a reply (replaces 'ends with ?')", "Follow-up at YES probability", ch.follow_up_probability, 0.5);
+      extras.push(fresh.node, useOp.node, followUp.node);
+      extraReads.push(() => ({
+        new_probability: fresh.read(),
+        opener: useOp.box.checked ? opener.read() : null,
+        follow_up_probability: followUp.read(),
+      }));
+    }
+    if (name === "reflect") {
+      const close = probOption("Offer only the Telegram topics likely finished for closing (otherwise every open topic is offered)", "Offer at CLOSE probability", ch.close_topic_probability, 0.8);
+      extras.push(close.node);
+      extraReads.push(() => ({ close_topic_probability: close.read() }));
+    }
+
+    readers[name] = () => {
+      const out = {
+        main: { role: mainRole.value, effort: mainEffort.value },
+        subagent: { role: subRole.value, effort: subEffort.value },
+        efforts: useEf.box.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
+        abliterate: useAbl.box.checked ? { role: ablRole.value, probability: Number(ablProb.value) } : null,
+      };
+      for (const read of extraReads) Object.assign(out, read());
+      return out;
+    };
+
+    return el(
+      "section",
+      { className: "card" },
+      el("div", { className: "card-head" }, el("h2", { className: "mono", textContent: name })),
+      el(
+        "div",
+        { className: "card-body" },
+        el(
+          "div",
+          { className: "form-grid" },
+          el("div", { className: "field" }, el("label", { textContent: "Main agent role" }), mainRole),
+          el("div", { className: "field" }, el("label", { textContent: "Main agent effort" }), mainEffort),
+          el("div", { className: "field" }, el("label", { textContent: "Subagent role" }), subRole),
+          el("div", { className: "field" }, el("label", { textContent: "Subagent effort" }), subEffort),
+        ),
+        el("h3", { className: "subsection-title", style: "margin-top:18px", textContent: "Decision model" }),
+        useEf.node,
+        useAbl.node,
+        ...extras,
+      ),
+    );
+  });
+
+  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save channels" });
+  const form = el(
+    "form",
+    {
+      className: "stack",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(saveBtn, async () => {
+          const channels = {};
+          for (const name of data.channel_names) channels[name] = readers[name]();
+          await api("/api/admin/channels", { method: "PUT", body: { channels } });
+          showOk("Channels saved.");
+          await renderChannels(seq);
+        });
+      },
+    },
+    data.decision_on
+      ? null
+      : el("div", { className: "inline-notice", textContent: "The decision model options need a decision model: set one up in Models." }),
     cards,
     el("div", { className: "head-actions", style: "justify-content:flex-end" }, saveBtn),
   );
 
   view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Agents" })),
+    el("div", { className: "page-head" }, el("h1", { textContent: "Channels" })),
     form,
   );
+}
+
+// The decision model's connection: how to reach it. Each channel says whether and how it uses it (#channels).
+function renderDecisionCard(cfg, seq) {
+  const decOn = cfg.decision.enabled;
+  // decision.refresh is null for an access token that does not expire.
+  const decRefresh = decOn ? cfg.decision.refresh : null;
+  const decEnabled = el("input", { type: "checkbox", checked: decOn });
+  const decUrl = el("input", { type: "url", value: decOn ? cfg.decision.url : "" });
+  const decModel = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.model : "" });
+  const decToken = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.access_token : "" });
+  const decRefEnabled = el("input", { type: "checkbox", checked: decRefresh !== null });
+  const decRefUrl = el("input", { type: "url", value: decRefresh !== null ? decRefresh.url : "" });
+  const decRefDevice = el("input", { type: "url", value: decRefresh !== null ? decRefresh.device_url : "" });
+  const decRefClient = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.client_id : "" });
+  const decRefToken = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.refresh_token : "" });
+  const decRefExpires = el("input", { type: "text", className: "mono", placeholder: "2026-01-31T12:00:00Z", value: decRefresh !== null ? decRefresh.expires_at : "" });
+  const decRefFields = el(
+    "div",
+    { className: "form-grid", style: "margin-top:12px", hidden: decRefresh === null },
+    el("div", { className: "field full" }, el("label", { textContent: "Token URL" }), decRefUrl),
+    el("div", { className: "field full" }, el("label", { textContent: "Device sign-in URL" }), decRefDevice),
+    el("div", { className: "field" }, el("label", { textContent: "Client ID" }), decRefClient),
+    el("div", { className: "field" }, el("label", { textContent: "Refresh token" }), decRefToken),
+    el("div", { className: "field full" }, el("label", { textContent: "Access token expires (ISO 8601 with offset)" }), decRefExpires),
+  );
+  decRefEnabled.addEventListener("change", () => { decRefFields.hidden = !decRefEnabled.checked; });
+  // A new device sign-in replaces both tokens, for a login that was revoked or a first setup.
+  const signInStatus = el("div", { className: "muted", style: "margin-top:8px" });
+  const signInBtn = el("button", { type: "button", className: "btn", textContent: "Sign in again" });
+  let signInCancelled = false;
+  let signInTimer = null;
+  let signInWake = null;
+  registerTeardown(() => {
+    signInCancelled = true;
+    if (signInTimer !== null) clearTimeout(signInTimer);
+    if (signInWake !== null) signInWake();
+  });
+  signInBtn.addEventListener("click", () => runAction(signInBtn, async () => {
+    const login = await api("/api/admin/decision/login", { method: "POST" });
+    if (signInCancelled || seq !== renderSeq) return;
+    signInStatus.replaceChildren(
+      el("span", { textContent: "Approve this sign-in, code " }),
+      el("strong", { className: "mono", textContent: login.user_code }),
+      el("span", { textContent: ": " }),
+      el("a", { href: login.url, target: "_blank", rel: "noopener noreferrer", textContent: login.url }),
+    );
+    const deadline = Date.now() + login.expires_in * 1000;
+    let intervalMs = login.interval * 1000;
+    while (Date.now() < deadline && !signInCancelled && seq === renderSeq) {
+      await new Promise((resolve) => {
+        signInWake = resolve;
+        signInTimer = setTimeout(() => { signInTimer = null; signInWake = null; resolve(); }, intervalMs);
+      });
+      if (signInCancelled || seq !== renderSeq) return;
+      const poll = await api(`/api/admin/decision/login/${login.id}/poll`, { method: "POST" });
+      if (signInCancelled || seq !== renderSeq) return;
+      if (poll.approved) {
+        showOk("Decision model signed in.");
+        await renderModels(seq);
+        return;
+      }
+      if (poll.slow_down) intervalMs += 5000;
+    }
+    if (!signInCancelled && seq === renderSeq) {
+      signInStatus.textContent = "The sign-in expired before it was approved.";
+    }
+  }));
+
+  const decFields = el(
+    "div",
+    { hidden: !decOn },
+    el(
+      "div",
+      { className: "form-grid", style: "margin-top:12px" },
+      el("div", { className: "field full" }, el("label", { textContent: "Decision URL" }), decUrl),
+      el("div", { className: "field" }, el("label", { textContent: "Model" }), decModel),
+      el("div", { className: "field" }, el("label", { textContent: "Access token" }), decToken),
+    ),
+    el("label", { className: "check-field", style: "margin-top:12px" }, decRefEnabled, el("span", { textContent: "Refresh the access token before it expires" })),
+    decRefFields,
+    decRefresh !== null ? el("div", { style: "margin-top:10px" }, signInBtn, signInStatus) : null,
+  );
+  decEnabled.addEventListener("change", () => { decFields.hidden = !decEnabled.checked; });
+  const decSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save decision model" });
+  const decisionCard = el(
+    "form",
+    {
+      className: "card",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(decSaveBtn, async () => {
+          const patch = decEnabled.checked
+            ? {
+                enabled: true,
+                url: decUrl.value.trim(),
+                model: decModel.value.trim(),
+                access_token: decToken.value.trim(),
+                refresh: decRefEnabled.checked
+                  ? {
+                      url: decRefUrl.value.trim(),
+                      device_url: decRefDevice.value.trim(),
+                      client_id: decRefClient.value.trim(),
+                      refresh_token: decRefToken.value.trim(),
+                      expires_at: decRefExpires.value.trim(),
+                    }
+                  : null,
+              }
+            : { enabled: false };
+          await api("/api/admin/config", { method: "PUT", body: { decision: patch } });
+          showOk("Decision model settings saved.");
+          await renderModels(seq);
+        });
+      },
+    },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Decision model" })),
+    el(
+      "div",
+      { className: "card-body" },
+      el("label", { className: "check-field" }, decEnabled, el("span", { textContent: "Use a decision model (System One)" })),
+      decFields,
+    ),
+    el("div", { className: "card-foot" }, decSaveBtn),
+  );
+
+  return decisionCard;
 }
 
 // ============================================================
@@ -3825,7 +4143,7 @@ async function renderConfig(seq) {
         });
       },
     },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Channels" })),
+    el("div", { className: "card-head" }, el("h2", { textContent: "Channel connections" })),
     el(
       "div",
       { className: "card-body" },
@@ -4085,229 +4403,6 @@ async function renderConfig(seq) {
       spFields,
     ),
     el("div", { className: "card-foot" }, spSaveBtn),
-  );
-
-  // --- Decision model card ---
-  const decOn = cfg.decision.enabled;
-  // decision.refresh is null for an access token that does not expire.
-  const decRefresh = decOn ? cfg.decision.refresh : null;
-  const decEnabled = el("input", { type: "checkbox", checked: decOn });
-  const decUrl = el("input", { type: "url", value: decOn ? cfg.decision.url : "" });
-  const decModel = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.model : "" });
-  const decToken = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.access_token : "" });
-  const decRefEnabled = el("input", { type: "checkbox", checked: decRefresh !== null });
-  const decRefUrl = el("input", { type: "url", value: decRefresh !== null ? decRefresh.url : "" });
-  const decRefDevice = el("input", { type: "url", value: decRefresh !== null ? decRefresh.device_url : "" });
-  const decRefClient = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.client_id : "" });
-  const decRefToken = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.refresh_token : "" });
-  const decRefExpires = el("input", { type: "text", className: "mono", placeholder: "2026-01-31T12:00:00Z", value: decRefresh !== null ? decRefresh.expires_at : "" });
-  const decRefFields = el(
-    "div",
-    { className: "form-grid", style: "margin-top:12px", hidden: decRefresh === null },
-    el("div", { className: "field full" }, el("label", { textContent: "Token URL" }), decRefUrl),
-    el("div", { className: "field full" }, el("label", { textContent: "Device sign-in URL" }), decRefDevice),
-    el("div", { className: "field" }, el("label", { textContent: "Client ID" }), decRefClient),
-    el("div", { className: "field" }, el("label", { textContent: "Refresh token" }), decRefToken),
-    el("div", { className: "field full" }, el("label", { textContent: "Access token expires (ISO 8601 with offset)" }), decRefExpires),
-  );
-  decRefEnabled.addEventListener("change", () => { decRefFields.hidden = !decRefEnabled.checked; });
-  // A new device sign-in replaces both tokens, for a login that was revoked or a first setup.
-  const signInStatus = el("div", { className: "muted", style: "margin-top:8px" });
-  const signInBtn = el("button", { type: "button", className: "btn", textContent: "Sign in again" });
-  let signInCancelled = false;
-  let signInTimer = null;
-  let signInWake = null;
-  registerTeardown(() => {
-    signInCancelled = true;
-    if (signInTimer !== null) clearTimeout(signInTimer);
-    if (signInWake !== null) signInWake();
-  });
-  signInBtn.addEventListener("click", () => runAction(signInBtn, async () => {
-    const login = await api("/api/admin/decision/login", { method: "POST" });
-    if (signInCancelled || seq !== renderSeq) return;
-    signInStatus.replaceChildren(
-      el("span", { textContent: "Approve this sign-in, code " }),
-      el("strong", { className: "mono", textContent: login.user_code }),
-      el("span", { textContent: ": " }),
-      el("a", { href: login.url, target: "_blank", rel: "noopener noreferrer", textContent: login.url }),
-    );
-    const deadline = Date.now() + login.expires_in * 1000;
-    let intervalMs = login.interval * 1000;
-    while (Date.now() < deadline && !signInCancelled && seq === renderSeq) {
-      await new Promise((resolve) => {
-        signInWake = resolve;
-        signInTimer = setTimeout(() => { signInTimer = null; signInWake = null; resolve(); }, intervalMs);
-      });
-      if (signInCancelled || seq !== renderSeq) return;
-      const poll = await api(`/api/admin/decision/login/${login.id}/poll`, { method: "POST" });
-      if (signInCancelled || seq !== renderSeq) return;
-      if (poll.approved) {
-        showOk("Decision model signed in.");
-        await renderConfig(seq);
-        return;
-      }
-      if (poll.slow_down) intervalMs += 5000;
-    }
-    if (!signInCancelled && seq === renderSeq) {
-      signInStatus.textContent = "The sign-in expired before it was approved.";
-    }
-  }));
-
-  // Each use of the model is switched on its own; a use that is off keeps its rule without the model.
-  const probInput = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: String(value) });
-  const decUse = (label, on, fields) => {
-    const box = el("input", { type: "checkbox", checked: on });
-    const body = el("div", { className: "form-grid", style: "margin-top:8px", hidden: !on }, ...fields);
-    box.addEventListener("change", () => { body.hidden = !box.checked; });
-    return { box, node: el("div", { style: "margin-top:14px" }, el("label", { className: "check-field" }, box, el("span", { textContent: label })), body) };
-  };
-  const vcNew = probInput(decOn && cfg.decision.voice_new_probability !== null ? cfg.decision.voice_new_probability : 0.5);
-  const useVc = decUse("Voice: start a new conversation for a new topic (replaces the 20-minute cutoff)", decOn && cfg.decision.voice_new_probability !== null,
-    [el("div", { className: "field" }, el("label", { textContent: "New conversation at NEW probability" }), vcNew)]);
-  const op = decOn ? cfg.decision.voice_opener : null;
-  const secondsInput = (value) => el("input", { type: "number", step: "1", min: "1", value: String(value) });
-  const opSilent = secondsInput(op !== null ? op.silent_below_seconds : 10);
-  const opWait = secondsInput(op !== null ? op.wait_up_to_seconds : 30);
-  const opDelay = el("input", { type: "text", value: op !== null ? op.delay_message : "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes." });
-  // Openers for longer estimates: each covers estimates up to its seconds; the last one covers the rest.
-  const longRows = [];
-  const longHost = el("div", { className: "stack" });
-  const drawLong = () => {
-    longHost.replaceChildren(...longRows.map((row, i) => {
-      const last = i === longRows.length - 1;
-      row.upTo.hidden = last;
-      row.unit.hidden = last;
-      row.label.textContent = last ? "longer" : "up to";
-      return row.node;
-    }));
-  };
-  const addLong = (upTo, text) => {
-    const row = {
-      upTo: el("input", { type: "number", step: "1", min: "1", value: upTo === null ? "" : String(upTo), style: "max-width:110px" }),
-      label: el("span", { className: "muted", style: "white-space:nowrap;min-width:52px" }),
-      unit: el("span", { className: "muted", textContent: "s" }),
-      text: el("input", { type: "text", value: text }),
-    };
-    const remove = el("button", { type: "button", className: "btn", textContent: "Remove", onClick: () => {
-      if (longRows.length === 1) return;
-      longRows.splice(longRows.indexOf(row), 1);
-      drawLong();
-    } });
-    row.node = el("div", { className: "badge-row", style: "flex-wrap:nowrap;gap:8px" }, row.label, row.upTo, row.unit, row.text, remove);
-    longRows.push(row);
-  };
-  (op !== null ? op.long_openers : [
-    { up_to_seconds: 90, text: "[fast] Sure, but this will probably take me a minute or so." },
-    { up_to_seconds: 240, text: "[fast] Sure, this will take about three minutes, so hold tight." },
-    { up_to_seconds: null, text: "[fast] Sure, this will take a while. I'll tell you when it's done." },
-  ]).forEach((o) => addLong(o.up_to_seconds, o.text));
-  drawLong();
-  const addLongBtn = el("button", { type: "button", className: "btn", textContent: "Add opener", onClick: () => {
-    // The new row goes before the last one, which keeps covering every longer estimate.
-    const last = longRows.pop();
-    addLong(null, "");
-    longRows.push(last);
-    drawLong();
-  } });
-  const useOp = decUse("Voice: pick the opener by the estimated answer time", op !== null, [
-    el("div", { className: "field" }, el("label", { textContent: "No opener below (seconds)" }), opSilent),
-    el("div", { className: "field" }, el("label", { textContent: "Opener and wait up to (seconds)" }), opWait),
-    el("div", { className: "field full" }, el("label", { textContent: "Longer: say this, then announce the answer when ready" }), longHost, el("div", { style: "margin-top:6px" }, addLongBtn)),
-    el("div", { className: "field full" }, el("label", { textContent: "Said when an awaited answer runs past the wait ({{minutes}} = model estimate)" }), opDelay),
-  ]);
-  const fuProb = probInput(decOn && cfg.decision.voice_follow_up_probability !== null ? cfg.decision.voice_follow_up_probability : 0.5);
-  const useFu = decUse("Voice: reopen the mic when a late answer expects a reply (replaces 'ends with ?')", decOn && cfg.decision.voice_follow_up_probability !== null,
-    [el("div", { className: "field" }, el("label", { textContent: "Follow-up at YES probability" }), fuProb)]);
-  const ablProb = probInput(decOn && cfg.decision.abliterate_probability !== null ? cfg.decision.abliterate_probability : 0.5);
-  const useAbl = decUse("Telegram and voice: run on the profile's abliterated model when a refusal or a worse answer is likely (a chat's /model still wins; set the model in Agents)", decOn && cfg.decision.abliterate_probability !== null,
-    [el("div", { className: "field" }, el("label", { textContent: "Abliterated at ABLITERATED probability" }), ablProb)]);
-  const closeProb = probInput(decOn && cfg.decision.close_topic_probability !== null ? cfg.decision.close_topic_probability : 0.8);
-  const useClose = decUse("Nightly reflection: offer only the Telegram topics likely finished for closing (otherwise every open topic is offered)", decOn && cfg.decision.close_topic_probability !== null,
-    [el("div", { className: "field" }, el("label", { textContent: "Offer at CLOSE probability" }), closeProb)]);
-  const effortBoxes = cfg.efforts.map((e) => {
-    const box = el("input", { type: "checkbox", checked: decOn && cfg.decision.efforts !== null ? cfg.decision.efforts.includes(e) : ["low", "medium", "high"].includes(e) });
-    return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
-  });
-  const useEf = decUse("Telegram and voice: pick the effort per message (a chat's /effort still wins)", decOn && cfg.decision.efforts !== null,
-    [el("div", { className: "field full" }, el("label", { textContent: "Efforts to pick from" }), el("div", { className: "badge-row" }, ...effortBoxes.map((b) => b.node)))]);
-
-  const decFields = el(
-    "div",
-    { hidden: !decOn },
-    el(
-      "div",
-      { className: "form-grid", style: "margin-top:12px" },
-      el("div", { className: "field full" }, el("label", { textContent: "Decision URL" }), decUrl),
-      el("div", { className: "field" }, el("label", { textContent: "Model" }), decModel),
-      el("div", { className: "field" }, el("label", { textContent: "Access token" }), decToken),
-    ),
-    el("label", { className: "check-field", style: "margin-top:12px" }, decRefEnabled, el("span", { textContent: "Refresh the access token before it expires" })),
-    decRefFields,
-    decRefresh !== null ? el("div", { style: "margin-top:10px" }, signInBtn, signInStatus) : null,
-    el("h3", { className: "subsection-title", textContent: "Uses" }),
-    useVc.node,
-    useOp.node,
-    useFu.node,
-    useAbl.node,
-    useEf.node,
-    useClose.node,
-  );
-  decEnabled.addEventListener("change", () => { decFields.hidden = !decEnabled.checked; });
-  const decSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save decision model" });
-  const decisionCard = el(
-    "form",
-    {
-      className: "card",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(decSaveBtn, async () => {
-          const patch = decEnabled.checked
-            ? {
-                enabled: true,
-                url: decUrl.value.trim(),
-                model: decModel.value.trim(),
-                access_token: decToken.value.trim(),
-                refresh: decRefEnabled.checked
-                  ? {
-                      url: decRefUrl.value.trim(),
-                      device_url: decRefDevice.value.trim(),
-                      client_id: decRefClient.value.trim(),
-                      refresh_token: decRefToken.value.trim(),
-                      expires_at: decRefExpires.value.trim(),
-                    }
-                  : null,
-                voice_new_probability: useVc.box.checked ? Number(vcNew.value) : null,
-                voice_opener: useOp.box.checked
-                  ? {
-                      silent_below_seconds: Number(opSilent.value),
-                      wait_up_to_seconds: Number(opWait.value),
-                      long_openers: longRows.map((row, i) => ({
-                        up_to_seconds: i === longRows.length - 1 ? null : Number(row.upTo.value),
-                        text: row.text.value.trim(),
-                      })),
-                      delay_message: opDelay.value.trim(),
-                    }
-                  : null,
-                voice_follow_up_probability: useFu.box.checked ? Number(fuProb.value) : null,
-                abliterate_probability: useAbl.box.checked ? Number(ablProb.value) : null,
-                efforts: useEf.box.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
-                close_topic_probability: useClose.box.checked ? Number(closeProb.value) : null,
-              }
-            : { enabled: false };
-          cfg = await api("/api/admin/config", { method: "PUT", body: { decision: patch } });
-          showOk("Decision model settings saved.");
-          await renderConfig(seq);
-        });
-      },
-    },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Decision model" })),
-    el(
-      "div",
-      { className: "card-body" },
-      el("label", { className: "check-field" }, decEnabled, el("span", { textContent: "Use a decision model (System One)" })),
-      decFields,
-    ),
-    el("div", { className: "card-foot" }, decSaveBtn),
   );
 
   // --- MCP servers card ---
@@ -4663,7 +4758,6 @@ async function renderConfig(seq) {
       webhookCard,
       browserCard,
       speechCard,
-      decisionCard,
       mcpCard,
       envCard,
     ),
@@ -5027,7 +5121,8 @@ async function navigate() {
     switch (route) {
       case "status": await renderStatus(seq); break;
       case "users": await renderUsers(seq, param); break;
-      case "agents": await renderAgents(seq); break;
+      case "models": await renderModels(seq); break;
+      case "channels": await renderChannels(seq); break;
       case "prompts": await renderPrompts(seq); break;
       case "usage": await renderUsage(seq); break;
       case "memory": await renderMemory(seq); break;

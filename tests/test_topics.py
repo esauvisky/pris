@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import itertools
 import json
 import time
@@ -107,7 +108,7 @@ def test_generate_topic_title_calls_subagent_model_and_scrubs_secrets(monkeypatc
     assert title == "Pool Chlorine Schedule"
     assert len(seen) == 1 and str(seen[0].url) == f"{cfg.llm.base_url}/v1/messages"
     body = json.loads(seen[0].content)
-    assert body["model"] == cfg.agents["chat"].subagent.model
+    assert body["model"] == cfg.models[cfg.channels["telegram"].subagent.role].model
     assert cfg.llm.api_key not in body["messages"][0]["content"]
 
 
@@ -117,7 +118,9 @@ def _tg_cfg(cfg):
         home_channel=cfg.telegram.home_channel,
         topics=cfg.telegram.topics,
     )
-    return types.SimpleNamespace(**{**cfg.__dict__, "telegram": tg, "decision": None})
+    # No decision model, so no channel option asks one.
+    channels = {name: dataclasses.replace(ch, efforts=None, abliterate=None) for name, ch in cfg.channels.items()}
+    return types.SimpleNamespace(**{**cfg.__dict__, "telegram": tg, "decision": None, "channels": channels})
 
 
 # Topic ids handed out by the fake CreateForumTopic: unique across tests, which share one database.

@@ -5,40 +5,44 @@
     "api_key": "YOUR_API_KEY",
     "efforts": {}
   },
-  "agents": {
-    "chat": {
-      "model": "claude-sonnet-5-5",
-      "effort": "high",
-      "subagent": {
-        "model": "claude-opus-5-5",
-        "effort": "medium"
-      }
+  "models": {
+    "main": {"model": "claude-sonnet-5-5", "sampling": null},
+    "fast": {"model": "claude-haiku-5-5", "sampling": null},
+    "deep": {"model": "claude-opus-5-5", "sampling": null}
+  },
+  "channels": {
+    "web": {"main": {"role": "main", "effort": "high"}, "subagent": {"role": "deep", "effort": "medium"}},
+    "telegram": {
+      "main": {"role": "main", "effort": "high"},
+      "subagent": {"role": "deep", "effort": "medium"},
+      "efforts": ["low", "medium", "high"]
     },
+    "webhook": {"main": {"role": "main", "effort": "high"}, "subagent": {"role": "deep", "effort": "medium"}},
     "voice": {
-      "model": "claude-haiku-5-5",
-      "effort": "high",
-      "subagent": {
-        "model": "claude-opus-5-5",
-        "effort": "low"
-      }
+      "main": {"role": "fast", "effort": "high"},
+      "subagent": {"role": "deep", "effort": "low"},
+      "efforts": ["low", "medium", "high"],
+      "new_probability": 0.5,
+      "opener": {
+        "silent_below_seconds": 10,
+        "wait_up_to_seconds": 30,
+        "long_openers": [
+          {"up_to_seconds": 90, "text": "[fast] Sure, but this will probably take me a minute or so."},
+          {"up_to_seconds": 240, "text": "[fast] Sure, this will take about three minutes, so hold tight."},
+          {"up_to_seconds": null, "text": "[fast] Sure, this will take a while. I'll tell you when it's done."}
+        ],
+        "delay_message": "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes."
+      },
+      "follow_up_probability": 0.5
     },
-    "cron": {
-      "model": "claude-sonnet-5-5",
-      "effort": "high",
-      "subagent": {
-        "model": "claude-opus-5-5",
-        "effort": "medium"
-      }
-    },
+    "cron": {"main": {"role": "main", "effort": "high"}, "subagent": {"role": "deep", "effort": "medium"}},
     "reflect": {
-      "model": "claude-sonnet-5-5",
-      "effort": "high",
-      "subagent": {
-        "model": "claude-opus-5-5",
-        "effort": "medium"
-      }
+      "main": {"role": "main", "effort": "high"},
+      "subagent": {"role": "deep", "effort": "medium"},
+      "close_topic_probability": 0.8
     }
   },
+
   "session_reset": {
     "at_hour": 12,
     "idle_minutes": 360
@@ -128,21 +132,6 @@
     "url": "https://decision.example.com/v1/systemone",
     "model": "YOUR_DECISION_MODEL",
     "access_token": "YOUR_DECISION_ACCESS_TOKEN",
-    "voice_new_probability": 0.5,
-    "voice_opener": {
-      "silent_below_seconds": 10,
-      "wait_up_to_seconds": 30,
-      "long_openers": [
-        {"up_to_seconds": 90, "text": "[fast] Sure, but this will probably take me a minute or so."},
-        {"up_to_seconds": 240, "text": "[fast] Sure, this will take about three minutes, so hold tight."},
-        {"up_to_seconds": null, "text": "[fast] Sure, this will take a while. I'll tell you when it's done."}
-      ],
-      "delay_message": "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes."
-    },
-    "voice_follow_up_probability": 0.5,
-    "abliterate_probability": 0.5,
-    "efforts": ["low", "medium", "high"],
-    "close_topic_probability": 0.8,
     "refresh": {
       "url": "https://decision.example.com/auth/device/token",
       "device_url": "https://decision.example.com/auth/device/code",

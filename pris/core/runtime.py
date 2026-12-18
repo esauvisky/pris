@@ -10,7 +10,16 @@ from pathlib import Path
 
 from pris.core import brain, db, restart, skills
 from pris.core.agent import Turn, close_warm_clients
-from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config, accepted_efforts, model_efforts, snap_effort
+from pris.core.config import (
+    BRAIN_DIR,
+    CONVERSATIONS_DIR,
+    Config,
+    SubagentProfile,
+    TurnProfile,
+    accepted_efforts,
+    model_efforts,
+    snap_effort,
+)
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.users import Actor
 
@@ -565,22 +574,25 @@ async def start_or_steer(
     abliterated: bool = False,
 ) -> Started:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
-    id; a conversation that has no row yet is created here. model and effort override the channel's agent
-    profile; None means this chat or job has no override. abliterated runs the main agent and its subagent on
-    the profile's abliterated_model. Each runs its effort snapped to the efforts its model accepts. A steered
-    message does not change the running turn's."""
-    profile = cfg.agents[CHANNEL_AGENT[source]]
-    if abliterated:
-        if model is not None:
-            raise ValueError("abliterated turn with a model override")
-        if profile.abliterated_model is None:
-            raise ValueError(f"agents.{CHANNEL_AGENT[source]}.abliterated_model is not set")
-        profile = replace(
-            profile,
-            model=profile.abliterated_model,
-            subagent=replace(profile.subagent, model=profile.abliterated_model),
-            sampling=profile.abliterated_sampling,
-        )
+    id; a conversation that has no row yet is created here. The turn runs on the roles its channel (`source`)
+    picks; model and effort override the main agent's, None meaning this chat or job has no override.
+    abliterated runs the main agent and its subagent on the channel's abliterate role. Each runs its effort
+    snapped to the efforts its model accepts. A steered message does not change the running turn's."""
+    channel = cfg.channels[source]
+    if abliterated and model is not None:
+        raise ValueError("abliterated turn with a model override")
+    if abliterated and channel.abliterate is None:
+        raise ValueError(f"channels.{source}.abliterate is not set")
+    role = cfg.models[channel.abliterate.role if abliterated else channel.main.role]
+    profile = TurnProfile(
+        model=role.model,
+        effort=channel.main.effort,
+        subagent=SubagentProfile(
+            model=role.model if abliterated else cfg.models[channel.subagent.role].model,
+            effort=channel.subagent.effort,
+        ),
+        sampling=role.sampling,
+    )
     if model is not None:
         profile = replace(profile, model=model, sampling=None)
     if effort is not None:

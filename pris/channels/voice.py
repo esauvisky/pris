@@ -157,13 +157,14 @@ async def _post_voice_hook(hook: VoiceAnnounceConfig, message: str) -> None:
 
 async def _expects_reply(cfg: Config, spoken: str) -> bool:
     """Whether a late answer waits for the listener to say something, so the satellite reopens the mic."""
-    # The decision model is optional by design: without it, a reply that ends with a question mark expects one.
-    if cfg.decision is None or cfg.decision.voice_follow_up_probability is None:
+    # The option is optional by design: without it, a reply that ends with a question mark expects one.
+    threshold = cfg.channels["voice"].follow_up_probability
+    if threshold is None:
         return spoken.endswith("?")
     probabilities = await decision.ask(
         cfg, "voice-follow-up-route", {"YES": "voice-follow-up-yes", "NO": "voice-follow-up-no"}, reply=spoken
     )
-    return probabilities["YES"] >= cfg.decision.voice_follow_up_probability
+    return probabilities["YES"] >= threshold
 
 
 async def _delay_message(cfg: Config, slot: _Slot, started_at: float) -> str:
@@ -186,7 +187,7 @@ async def _delay_message(cfg: Config, slot: _Slot, started_at: float) -> str:
     )
     minutes = max(probabilities, key=probabilities.__getitem__)
     log.info("Voice answer of %s is late: about %s more minutes %s", slot.conversation_id, minutes, probabilities)
-    return cfg.decision.voice_opener.delay_message.replace("{{minutes}}", minutes)
+    return cfg.channels["voice"].opener.delay_message.replace("{{minutes}}", minutes)
 
 
 def _duration(seconds: int) -> str:
@@ -210,7 +211,7 @@ def _opening(cfg: Config, estimate: int | None) -> tuple[str | None, float, bool
     voice_cfg = cfg.voice
     if estimate is None:
         return random.choice(voice_cfg.openers), voice_cfg.wait_seconds, False
-    op = cfg.decision.voice_opener
+    op = cfg.channels["voice"].opener
     if estimate < op.silent_below_seconds:
         return None, op.wait_up_to_seconds, True
     if estimate <= op.wait_up_to_seconds:
@@ -304,7 +305,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
         prompt = user_text
         busy = False
         expired = False
-        dec = cfg.decision
+        channel = cfg.channels["voice"]
         if mergeable:
             prompt = merge_utterances(slot.text, user_text)
             conv_id = _last_conv_id
@@ -325,19 +326,17 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             expired = (
                 conv_id is not None
                 and not busy
-                and (dec is None or dec.voice_new_probability is None)
+                and channel.new_probability is None
                 and time.time() - db.get_conversation(conv_id)["last_activity_at"] > IDLE_SECONDS
             )
-        # The decision model's verdicts for this request, asked at once. Each use is optional by design.
-        judge_session = not mergeable and conv_id is not None and not busy and dec is not None and dec.voice_new_probability is not None
+        # The decision model's verdicts for this request, asked at once. Each option is optional by design.
+        judge_session = not mergeable and conv_id is not None and not busy and channel.new_probability is not None
         effort_conv_id = None if busy or expired else conv_id
-        check_abliterated = (
-            dec is not None and dec.abliterate_probability is not None and cfg.agents["voice"].abliterated_model is not None
-        )
         new_session, (effort, abliterated), estimate = await asyncio.gather(
-            decision.starts_new_session(cfg, conv_id, prompt, dec.voice_new_probability) if judge_session else _none(),
-            _model_verdicts(cfg, effort_conv_id, prompt, check_abliterated),
-            _estimate_seconds(cfg, prompt) if dec is not None and dec.voice_opener is not None else _none(),
+            decision.starts_new_session(cfg, conv_id, prompt, channel.new_probability) if judge_session else _none(),
+            # No /model or /effort for the voice chat: input is speech.
+            decision.turn_verdicts(cfg, "voice", effort_conv_id, prompt, model=None, effort=None),
+            _estimate_seconds(cfg, prompt) if channel.opener is not None else _none(),
         )
         if not mergeable:
             if conv_id is None or busy or expired or (judge_session and new_session):
@@ -383,17 +382,6 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
 
 async def _none() -> None:
     return None
-
-
-async def _model_verdicts(cfg: Config, conv_id: str | None, prompt: str, check_abliterated: bool) -> tuple[str | None, bool]:
-    """Whether the request runs on the abliterated model, then its effort, of those the model it runs on
-    accepts. Each use is optional by design."""
-    dec = cfg.decision
-    abliterated = check_abliterated and await decision.needs_abliterated(cfg, conv_id, prompt)
-    if dec is None or dec.efforts is None:
-        return None, abliterated
-    profile = cfg.agents["voice"]
-    return await decision.pick_effort(cfg, conv_id, prompt, profile.abliterated_model if abliterated else profile.model), abliterated
 
 
 async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collecting: asyncio.Task):

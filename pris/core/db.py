@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     next_run_at     REAL,
     last_run_at     REAL,
     last_status     TEXT,
-    model           TEXT,                   -- NULL = agents.cron.model
+    model           TEXT,                   -- NULL = the cron channel's main role
     owner_user_id   TEXT                    -- users.id; NULL = no owner, runs as the system user 'cron'
 );
 -- The skills the harness loads into a cron job's prompt, in order. A job without a row loads none.

@@ -32,51 +32,96 @@ def test_config_view_masks_both_tokens(admin_client):
     body = admin_client.get("/api/admin/config").json()
     view = body["decision"]
     assert view["enabled"] and view["access_token"] == SECRET_MASK and view["refresh"]["refresh_token"] == SECRET_MASK
-    assert view["voice_new_probability"] == 0.5 and view["efforts"] == ["low", "medium", "high"]
-    assert view["voice_opener"]["wait_up_to_seconds"] == 30 and view["voice_opener"]["long_openers"][-1]["up_to_seconds"] is None
-    assert body["efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    assert set(view) == {"enabled", "url", "model", "access_token", "refresh"}
+    voice = admin_client.get("/api/admin/roles").json()["channels"]["voice"]
+    assert voice["new_probability"] == 0.5 and voice["efforts"] == ["low", "medium", "high"]
+    assert voice["opener"]["wait_up_to_seconds"] == 30 and voice["opener"]["long_openers"][-1]["up_to_seconds"] is None
 
 
 def test_config_patch_keeps_masked_tokens_and_validates(admin_client):
     before = load_config().decision
     view = admin_client.get("/api/admin/config").json()["decision"]
-    saved = admin_client.put("/api/admin/config", json={"decision": view | {"voice_new_probability": 0.6}})
-    assert saved.status_code == 200 and saved.json()["decision"]["voice_new_probability"] == 0.6
+    saved = admin_client.put("/api/admin/config", json={"decision": view | {"model": "other"}})
+    assert saved.status_code == 200 and saved.json()["decision"]["model"] == "other"
     after = load_config().decision
     assert after.access_token == before.access_token and after.refresh.refresh_token == before.refresh.refresh_token
 
     for bad in (
-        view | {"voice_new_probability": 0},
-        view | {"voice_new_probability": 1.5},
         view | {"refresh": view["refresh"] | {"expires_at": "2030-01-01T00:00:00"}},
-        view | {"efforts": ["low"]},
-        view | {"efforts": ["low", "huge"]},
-        view | {"voice_opener": view["voice_opener"] | {"delay_message": "no minutes here"}},
-        view | {"voice_opener": view["voice_opener"] | {"silent_below_seconds": 40}},
-        view | {"voice_opener": view["voice_opener"] | {"wait_up_to_seconds": 2.5}},
-        view | {"voice_opener": view["voice_opener"] | {"long_openers": []}},
-        view | {"voice_opener": view["voice_opener"] | {"long_openers": [{"up_to_seconds": 90, "text": "x"}]}},
-        view | {"voice_opener": view["voice_opener"] | {"long_openers": [{"up_to_seconds": 20, "text": "x"}, {"up_to_seconds": None, "text": "y"}]}},
-        view | {"voice_opener": view["voice_opener"] | {"long_openers": [{"up_to_seconds": 90, "text": "x"}, {"up_to_seconds": 60, "text": "y"}, {"up_to_seconds": None, "text": "z"}]}},
         {k: v for k, v in view.items() if k != "model"},
-        {k: v for k, v in view.items() if k != "efforts"},
     ):
         assert admin_client.put("/api/admin/config", json={"decision": bad}).status_code == 400, bad
-
-    # Every use switches off on its own; the efforts come back lowest first.
-    off = {"voice_new_probability": None, "voice_opener": None, "voice_follow_up_probability": None}
-    saved = admin_client.put("/api/admin/config", json={"decision": view | off | {"efforts": ["high", "low"]}}).json()["decision"]
-    assert all(saved[k] is None for k in off) and saved["efforts"] == ["low", "high"]
-    dec = load_config().decision
-    assert dec.voice_new_probability is None and dec.voice_opener is None and dec.efforts == ("low", "high")
 
     no_refresh = admin_client.put("/api/admin/config", json={"decision": view | {"refresh": None}}).json()["decision"]
     assert no_refresh["refresh"] is None and load_config().decision.refresh is None
 
+    # A channel that still uses the decision model keeps it on.
+    assert admin_client.put("/api/admin/config", json={"decision": {"enabled": False}}).status_code == 400
+    channels = admin_client.get("/api/admin/roles").json()["channels"]
+    plain = {name: {"main": ch["main"], "subagent": ch["subagent"]} for name, ch in channels.items()}
+    assert admin_client.put("/api/admin/channels", json={"channels": plain}).status_code == 200
     assert admin_client.put("/api/admin/config", json={"decision": {"enabled": False}}).json()["decision"] == {"enabled": False}
     assert load_config().decision is None
     # Nothing is left for a mask to stand for.
     assert admin_client.put("/api/admin/config", json={"decision": view}).status_code == 400
+    # Without the decision section no channel option can be switched on.
+    assert admin_client.put("/api/admin/channels", json={"channels": channels}).status_code == 400
+
+
+def test_channel_options_validate(admin_client):
+    channels = admin_client.get("/api/admin/roles").json()["channels"]
+    voice = channels["voice"]
+    opener = voice["opener"]
+
+    def put(**changed: dict):
+        return admin_client.put("/api/admin/channels", json={"channels": channels | changed})
+
+    for bad in (
+        {"voice": voice | {"new_probability": 0}},
+        {"voice": voice | {"new_probability": 1.5}},
+        {"voice": voice | {"efforts": ["low"]}},
+        {"voice": voice | {"efforts": ["low", "huge"]}},
+        {"voice": voice | {"opener": opener | {"delay_message": "no minutes here"}}},
+        {"voice": voice | {"opener": opener | {"silent_below_seconds": 40}}},
+        {"voice": voice | {"opener": opener | {"wait_up_to_seconds": 2.5}}},
+        {"voice": voice | {"opener": opener | {"long_openers": []}}},
+        {"voice": voice | {"opener": opener | {"long_openers": [{"up_to_seconds": 90, "text": "x"}]}}},
+        {"voice": voice | {"opener": opener | {"long_openers": [{"up_to_seconds": 20, "text": "x"}, {"up_to_seconds": None, "text": "y"}]}}},
+        {"voice": voice | {"opener": opener | {"long_openers": [{"up_to_seconds": 90, "text": "x"}, {"up_to_seconds": 60, "text": "y"}, {"up_to_seconds": None, "text": "z"}]}}},
+        {"voice": voice | {"main": {"role": "nobody", "effort": "high"}}},
+        {"voice": voice | {"main": {"role": "main", "effort": "huge"}}},
+        {"voice": voice | {"abliterate": {"role": "nobody", "probability": 0.5}}},
+        {"web": channels["web"] | {"new_probability": 0.5}},
+        {"web": {"main": channels["web"]["main"]}},
+    ):
+        assert put(**bad).status_code == 400, bad
+    assert admin_client.put("/api/admin/channels", json={"channels": {k: v for k, v in channels.items() if k != "web"}}).status_code == 400
+
+    # Every option switches off on its own; the efforts come back lowest first.
+    off = {"new_probability": None, "opener": None, "follow_up_probability": None}
+    saved = put(voice=voice | off | {"efforts": ["high", "low"]}).json()["channels"]["voice"]
+    assert all(saved[k] is None for k in off) and saved["efforts"] == ["low", "high"]
+    ch = load_config().channels["voice"]
+    assert ch.new_probability is None and ch.opener is None and ch.efforts == ("low", "high")
+
+
+def test_models_by_role_validate(admin_client):
+    view = admin_client.get("/api/admin/roles").json()
+    models = view["models"]
+    assert view["required_roles"] == ["main", "fast"]
+    saved = admin_client.put("/api/admin/roles", json={"models": models | {"background": {"model": "bg-1", "sampling": {"top_k": 40}}}})
+    assert saved.status_code == 200 and load_config().models["background"].model == "bg-1"
+    # An integer top_k stays one.
+    assert json.loads(CONFIG_PATH.read_text())["models"]["background"]["sampling"] == {"top_k": 40}
+    for bad in (
+        {k: v for k, v in models.items() if k != "fast"},
+        models | {"bad name": {"model": "x"}},
+        models | {"x": {"model": ""}},
+        models | {"x": {"model": "m", "sampling": {"temperature": "hot"}}},
+        # A role a channel uses cannot go.
+        {k: v for k, v in models.items() if k != "deep"},
+    ):
+        assert admin_client.put("/api/admin/roles", json={"models": bad}).status_code == 400, bad
 
 
 def test_choose_returns_the_probabilities(monkeypatch):
@@ -141,10 +186,15 @@ def test_a_failed_refresh_or_decision_raises(monkeypatch):
     assert load_config().decision == old
 
 
-def test_choose_without_the_section_raises():
-    raw = copy.deepcopy(load_config().raw)
+def _without_decision(raw: dict) -> dict:
+    """`raw` without the decision section and every channel option that needs it."""
     del raw["decision"]
-    save_config(raw)
+    raw["channels"] = {name: {"main": ch["main"], "subagent": ch["subagent"]} for name, ch in raw["channels"].items()}
+    return raw
+
+
+def test_choose_without_the_section_raises():
+    save_config(_without_decision(copy.deepcopy(load_config().raw)))
     with pytest.raises(RuntimeError):
         asyncio.run(decision.choose("state", {"A": "only"}))
 
@@ -207,7 +257,7 @@ def test_effort_is_the_likeliest_of_the_configured_ones(monkeypatch):
     cfg = load_config()
     monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result={}))
     asked = _answering(monkeypatch, {"low": 0.2, "medium": 0.3, "high": 0.5})
-    assert asyncio.run(decision.pick_effort(cfg, None, "compare three flights to Lisbon", "m")) == "high"
+    assert asyncio.run(decision.pick_effort(cfg, None, "compare three flights to Lisbon", "m", ("low", "medium", "high"))) == "high"
     state, criteria = asked[0]
     assert set(criteria) == {"low", "medium", "high"} and "compare three flights" in state
 
@@ -289,7 +339,7 @@ def test_voice_reopens_the_mic_by_the_model_or_by_the_question_mark(monkeypatch)
     assert asyncio.run(voice._expects_reply(cfg, "Done?")) is False
 
     raw = copy.deepcopy(cfg.raw)
-    raw["decision"]["voice_follow_up_probability"] = None
+    raw["channels"]["voice"]["follow_up_probability"] = None
     cfg = save_config(raw)
     assert asyncio.run(voice._expects_reply(cfg, "Done?")) is True
     assert asyncio.run(voice._expects_reply(cfg, "Done.")) is False
@@ -512,11 +562,13 @@ def test_config_patch_preserves_newer_expires_at_when_tokens_are_masked(admin_cl
 
 def test_malformed_voice_opener_and_disabled_poll_return_400(admin_client, monkeypatch):
     view = admin_client.get("/api/admin/config").json()["decision"]
+    channels = admin_client.get("/api/admin/roles").json()["channels"]
     for bad_opener in (
         {"silent_below_seconds": 10},
-        view["voice_opener"] | {"long_openers": [{"up_to_seconds": None}]},
+        channels["voice"]["opener"] | {"long_openers": [{"up_to_seconds": None}]},
     ):
-        assert admin_client.put("/api/admin/config", json={"decision": view | {"voice_opener": bad_opener}}).status_code == 400
+        voice = channels["voice"] | {"opener": bad_opener}
+        assert admin_client.put("/api/admin/channels", json={"channels": channels | {"voice": voice}}).status_code == 400
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"device_code": "d", "user_code": "u", "expires_in": 600, "interval": 5, "verification_uri_complete": "/x"})
@@ -750,7 +802,7 @@ def test_a_failing_decision_call_during_a_merge_still_stops_the_superseded_turn(
     monkeypatch.setattr(voice, "_last_conv_id", old_id)
     stopped = []
 
-    async def failing_pick_effort(c, cid, prompt, model):
+    async def failing_pick_effort(c, cid, prompt, model, efforts):
         raise RuntimeError("decision model down")
 
     monkeypatch.setattr(decision, "pick_effort", failing_pick_effort)
@@ -782,7 +834,7 @@ def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_his
 
     seen_during_decision = {}
 
-    async def fake_pick_effort(c, cid, prompt, model):
+    async def fake_pick_effort(c, cid, prompt, model, efforts):
         seen_during_decision["superseded"] = old_slot.superseded
         seen_during_decision["mark_bumped"] = speculation._marks[old_id][1] > count_before
         seen_during_decision["effort_conv_id"] = cid
@@ -854,24 +906,24 @@ def test_new_and_resume_commands_keep_running_turns_and_launch_or_switch(admin, 
     monkeypatch.setattr(commands, "stop_turn", lambda cid: stopped.append(cid) or asyncio.sleep(0))
 
     # /new without prompt clears active session WITHOUT stopping running c1.
-    res = asyncio.run(commands.execute_command(cfg, "new", "", chat_key=chat_key, active_conversation_id=c1, actor=actor))
+    res = asyncio.run(commands.execute_command(cfg, "new", "", source="telegram", chat_key=chat_key, active_conversation_id=c1, actor=actor))
     assert res.ok and res.reset_conversation and res.turn is None and not stopped
     assert db.get_chat_state(chat_key)["active_conversation_id"] is None
 
     # /new "prompt" returns a new-session turn, strips outer quotes, and does not stop c1.
-    res = asyncio.run(commands.execute_command(cfg, "new", '"fresh prompt"', chat_key=chat_key, active_conversation_id=c1, actor=actor))
+    res = asyncio.run(commands.execute_command(cfg, "new", '"fresh prompt"', source="telegram", chat_key=chat_key, active_conversation_id=c1, actor=actor))
     assert res.ok and res.turn is not None and res.turn.new_session and res.turn.prompt == "fresh prompt"
     assert res.turn.conversation_id not in (c1, c2) and not stopped
 
     # /resume starts a throwaway search turn, not a turn of any session: its prompt carries the query and the
     # person's recent sessions as candidates, and the chat's active session is left alone.
-    res = asyncio.run(commands.execute_command(cfg, "resume", '"pool pump"', chat_key=chat_key, active_conversation_id=c2, actor=actor))
+    res = asyncio.run(commands.execute_command(cfg, "resume", '"pool pump"', source="telegram", chat_key=chat_key, active_conversation_id=c2, actor=actor))
     assert res.ok and res.turn is not None and res.turn.resume_search and not res.turn.new_session
     assert res.turn.conversation_id not in (c1, c2) and not stopped
     assert "Query: pool pump" in res.turn.prompt and c2 in res.turn.prompt and "resume-session" in res.turn.prompt
     assert res.turn.user_event["text"] == "/resume pool pump"
     assert db.get_chat_state(chat_key)["active_conversation_id"] is None
-    res = asyncio.run(commands.execute_command(cfg, "resume", "", chat_key=chat_key, active_conversation_id=c2, actor=actor))
+    res = asyncio.run(commands.execute_command(cfg, "resume", "", source="telegram", chat_key=chat_key, active_conversation_id=c2, actor=actor))
     assert res.turn.resume_search and "Query: (none" in res.turn.prompt and res.turn.user_event["text"] == "/resume"
 
 
@@ -974,19 +1026,20 @@ def test_abliterate_check_switches_at_the_threshold_and_scrubs(monkeypatch):
     db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
     db.append_event(conversation_id, {"type": "user", "text": "earlier question"})
     asked = _answering(monkeypatch, {"ABLITERATED": 0.5, "NORMAL": 0.5})
-    assert asyncio.run(decision.needs_abliterated(cfg, conversation_id, f"spicy ask {cfg.decision.access_token}")) is True
+    assert asyncio.run(decision.needs_abliterated(cfg, conversation_id, f"spicy ask {cfg.decision.access_token}", 0.5)) is True
     state, criteria = asked[0]
     assert set(criteria) == {"ABLITERATED", "NORMAL"} and "earlier question" in state and "spicy ask" in state
     assert cfg.decision.access_token not in state
     _answering(monkeypatch, {"ABLITERATED": 0.49, "NORMAL": 0.51})
-    assert asyncio.run(decision.needs_abliterated(cfg, None, "weather tomorrow")) is False
+    assert asyncio.run(decision.needs_abliterated(cfg, None, "weather tomorrow", 0.5)) is False
 
 
 def test_abliterated_turn_switches_main_and_subagent_model(admin, monkeypatch):
     from pris.core import runtime, users
 
     raw = copy.deepcopy(load_config().raw)
-    raw["agents"]["chat"]["abliterated_model"] = "uncensored-x"
+    raw["models"]["abliterated"] = {"model": "uncensored-x", "sampling": {"temperature": 0.7}}
+    raw["channels"]["telegram"]["abliterate"] = {"role": "abliterated", "probability": 0.5}
     cfg = save_config(raw)
     seen = []
 
@@ -1016,23 +1069,27 @@ def test_abliterated_turn_switches_main_and_subagent_model(admin, monkeypatch):
     started = asyncio.run(play())
     assert started.model == "uncensored-x"
     assert seen[0].model == "uncensored-x" and seen[0].subagent.model == "uncensored-x"
+    assert seen[0].sampling == {"temperature": 0.7}
 
-    raw["agents"]["chat"]["abliterated_model"] = ""
+    raw["channels"]["telegram"]["abliterate"]["role"] = "missing"
     with pytest.raises(ValueError):
         save_config(raw)
 
 
-def test_admin_agents_roundtrip_abliterated_model(admin_client):
-    view = admin_client.get("/api/admin/agents").json()
-    assert view["agents"]["voice"]["abliterated_model"] is None
-    agents = view["agents"]
-    agents["voice"] = agents["voice"] | {"abliterated_model": "uncensored-x"}
-    saved = admin_client.put("/api/admin/agents", json={"agents": agents})
-    assert saved.status_code == 200 and saved.json()["agents"]["voice"]["abliterated_model"] == "uncensored-x"
-    assert load_config().agents["voice"].abliterated_model == "uncensored-x"
-    agents["voice"]["abliterated_model"] = None
-    admin_client.put("/api/admin/agents", json={"agents": agents})
-    assert load_config().agents["voice"].abliterated_model is None
+def test_admin_channels_roundtrip_the_abliterate_option(admin_client):
+    view = admin_client.get("/api/admin/roles").json()
+    assert view["channels"]["voice"]["abliterate"] is None
+    models = view["models"] | {"abliterated": {"model": "uncensored-x", "sampling": None}}
+    assert admin_client.put("/api/admin/roles", json={"models": models}).status_code == 200
+    voice = view["channels"]["voice"] | {"abliterate": {"role": "abliterated", "probability": 0.6}}
+    saved = admin_client.put("/api/admin/channels", json={"channels": view["channels"] | {"voice": voice}})
+    assert saved.status_code == 200 and saved.json()["channels"]["voice"]["abliterate"] == {"role": "abliterated", "probability": 0.6}
+    assert load_config().channels["voice"].abliterate.role == "abliterated"
+    # A role a channel uses cannot go.
+    assert admin_client.put("/api/admin/roles", json={"models": view["models"]}).status_code == 400
+    voice["abliterate"] = None
+    admin_client.put("/api/admin/channels", json={"channels": view["channels"] | {"voice": voice}})
+    assert load_config().channels["voice"].abliterate is None
 
 
 def test_voice_runs_abliterated_when_the_model_says_so(monkeypatch):
@@ -1040,7 +1097,8 @@ def test_voice_runs_abliterated_when_the_model_says_so(monkeypatch):
     from pris.core import runtime
 
     raw = copy.deepcopy(load_config().raw)
-    raw["agents"]["voice"]["abliterated_model"] = "uncensored-x"
+    raw["models"]["abliterated"] = {"model": "uncensored-x"}
+    raw["channels"]["voice"]["abliterate"] = {"role": "abliterated", "probability": 0.5}
     cfg = save_config(raw)
     monkeypatch.setattr(voice, "_slots", {})
     monkeypatch.setattr(voice, "_last_conv_id", None)
@@ -1142,11 +1200,12 @@ def test_the_decision_model_picks_only_among_the_efforts_the_model_accepts(monke
     accepted = {"glm": ("low", "high", "max"), "one": ("high", "max"), "none": ("max",)}
     monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result=accepted))
     asked = _answering(monkeypatch, {"low": 0.4, "high": 0.6})
-    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "glm")) == "high"
+    efforts = ("low", "medium", "high")
+    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "glm", efforts)) == "high"
     assert set(asked[0][1]) == {"low", "high"}
     # One accepted option is taken without asking; none leaves the profile's effort.
-    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "one")) == "high"
-    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "none")) is None
+    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "one", efforts)) == "high"
+    assert asyncio.run(decision.pick_effort(cfg, None, "hi", "none", efforts)) is None
     assert len(asked) == 1
 
 
@@ -1154,7 +1213,8 @@ def test_a_turn_runs_each_effort_as_its_model_accepts(admin, monkeypatch):
     from pris.core import runtime, users
 
     raw = copy.deepcopy(load_config().raw)
-    raw["agents"]["chat"] |= {"model": "glm", "effort": "medium", "subagent": {"model": "sub", "effort": "max"}}
+    raw["models"] |= {"main": {"model": "glm"}, "fast": {"model": "sub"}}
+    raw["channels"]["telegram"] |= {"main": {"role": "main", "effort": "medium"}, "subagent": {"role": "fast", "effort": "max"}}
     cfg = save_config(raw)
     seen = []
 
@@ -1182,3 +1242,35 @@ def test_a_turn_runs_each_effort_as_its_model_accepts(admin, monkeypatch):
     started = asyncio.run(play())
     assert started.effort == "high"
     assert seen[0].effort == "high" and seen[0].subagent.effort == "xhigh"
+
+
+def test_turn_verdicts_ask_only_what_the_channel_uses_and_pick_the_effort_for_the_model_that_runs(monkeypatch):
+    raw = copy.deepcopy(load_config().raw)
+    raw["models"] |= {"abliterated": {"model": "uncensored-x"}, "main": {"model": "glm"}}
+    raw["channels"]["cron"] |= {"efforts": ["low", "medium", "high"], "abliterate": {"role": "abliterated", "probability": 0.5}}
+    cfg = save_config(raw)
+    accepted = {"glm": ("low", "high"), "uncensored-x": ("medium", "high")}
+    monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result=accepted))
+    asked = []
+
+    async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
+        asked.append(set(criteria))
+        if "ABLITERATED" in criteria:
+            return {"ABLITERATED": verdict, "NORMAL": 1 - verdict}
+        return {option: 1 / len(criteria) for option in criteria}
+
+    monkeypatch.setattr(decision, "choose", choose)
+    verdict = 0.9
+    assert asyncio.run(decision.turn_verdicts(cfg, "cron", None, "x", model=None, effort=None))[1] is True
+    assert asked == [{"ABLITERATED", "NORMAL"}, {"medium", "high"}]
+    asked.clear()
+    verdict = 0.1
+    assert asyncio.run(decision.turn_verdicts(cfg, "cron", None, "x", model=None, effort=None))[1] is False
+    assert asked == [{"ABLITERATED", "NORMAL"}, {"low", "high"}]
+    # Overrides win: a /model skips the abliterated check, an /effort the effort pick.
+    asked.clear()
+    assert asyncio.run(decision.turn_verdicts(cfg, "cron", None, "x", model="glm", effort="max")) == ("max", False)
+    assert asked == []
+    # A channel without options asks nothing.
+    assert asyncio.run(decision.turn_verdicts(cfg, "web", None, "x", model=None, effort=None)) == (None, False)
+    assert asked == []

@@ -103,29 +103,6 @@ class _Delivery:
 _deliveries: dict[str, list[_Delivery]] = {}
 
 
-async def _abliterated(cfg: Config, history_conv: str | None, message: str, model: str | None) -> bool:
-    """Whether the turn runs on the chat profile's abliterated_model. A chat's /model override wins; the use
-    and the profile field are optional by design."""
-    dec = cfg.decision
-    if dec is None or dec.abliterate_probability is None or model is not None or cfg.agents["chat"].abliterated_model is None:
-        return False
-    return await decision.needs_abliterated(cfg, history_conv, message)
-
-
-async def _turn_verdicts(
-    cfg: Config, history_conv: str | None, message: str, *, model: str | None, effort: str | None
-) -> tuple[str | None, bool]:
-    """The decision model's verdicts for a message that starts a turn: whether it runs on the abliterated
-    model, then the effort (a chat's /effort override wins) of those the model it runs on accepts."""
-    dec = cfg.decision
-    abliterated = await _abliterated(cfg, history_conv, message, model)
-    if dec is None or dec.efforts is None or effort is not None:
-        return effort, abliterated
-    profile = cfg.agents["chat"]
-    runs_on = model if model is not None else profile.abliterated_model if abliterated else profile.model
-    return await decision.pick_effort(cfg, history_conv, message, runs_on), abliterated
-
-
 def _overrides(chat_key: str) -> tuple[str | None, str | None]:
     """A chat's /model and /effort overrides; None where it has none."""
     st = db.get_chat_state(chat_key)
@@ -585,7 +562,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         st = db.get_chat_state(ck)
         conv_id = None if st is None else st["active_conversation_id"]
         return await execute_command(
-            cur_cfg, cmd, args, chat_key=ck, active_conversation_id=conv_id, actor=actor
+            cur_cfg, cmd, args, source="telegram", chat_key=ck, active_conversation_id=conv_id, actor=actor
         )
 
     async def _deliver_turn(
@@ -718,7 +695,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             new_ck = _key(msg.chat.id, new_tid)
             async with chat_locks.setdefault(new_ck, asyncio.Lock()):
                 conversation_id = str(uuid.uuid4())
-                effort, abliterated = await _turn_verdicts(cur_cfg, None, prompt, model=model, effort=effort_override)
+                effort, abliterated = await decision.turn_verdicts(cur_cfg, "telegram", None, prompt, model=model, effort=effort_override)
                 started = await start_or_steer(
                     cur_cfg,
                     conversation_id,
@@ -770,12 +747,12 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     if not is_running(turn.conversation_id):
                         history_conv = None if turn.new_session else turn.conversation_id
                         if not turn.undone or turn.edited:
-                            effort, abliterated = await _turn_verdicts(
-                                cur_cfg, history_conv, turn.prompt, model=model, effort=effort
+                            effort, abliterated = await decision.turn_verdicts(
+                                cur_cfg, "telegram", history_conv, turn.prompt, model=model, effort=effort
                             )
                         else:
                             # A plain /retry keeps the chat's effort and asks only which model runs it.
-                            abliterated = await _abliterated(cur_cfg, history_conv, turn.prompt, model)
+                            abliterated = await decision.wants_abliterated(cur_cfg, "telegram", history_conv, turn.prompt, model)
                     prompt = turn.prompt
                     if turn.edited:
                         uploads_dir = ensure_conv_dirs(turn.conversation_id) / "uploads"
@@ -1110,8 +1087,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             # running turn keeps that turn's, and a chat's /effort override always wins.
             abliterated = False
             if not is_running(conversation_id):
-                effort, abliterated = await _turn_verdicts(
-                    cur_cfg, None if new_session else conversation_id, said if said else text, model=model, effort=effort
+                effort, abliterated = await decision.turn_verdicts(
+                    cur_cfg, "telegram", None if new_session else conversation_id, said if said else text, model=model, effort=effort
                 )
 
             quoted = _quoted(msg)
@@ -1230,8 +1207,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             model = None if st is None else st["model"]
             effort = None if st is None else st["effort"]
             # Asked before anything is removed: a failing decision model then leaves the conversation as it was.
-            effort, abliterated = await _turn_verdicts(
-                cur_cfg, conversation_id if earlier_user else None, new_text, model=model, effort=effort
+            effort, abliterated = await decision.turn_verdicts(
+                cur_cfg, "telegram", conversation_id if earlier_user else None, new_text, model=model, effort=effort
             )
 
             await stop_and_wait(conversation_id)

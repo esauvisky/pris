@@ -115,6 +115,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
                     model = skill.model
                 if skill.effort is not None:
                     effort = skill.effort
+            # The job's or a skill's model and effort win, as a chat's /model and /effort do.
+            effort, abliterated = await decision.turn_verdicts(cfg, "cron", None, job["prompt"], model=model, effort=effort)
             started = await start_or_steer(
                 cfg,
                 conversation_id,
@@ -143,6 +145,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
                 model=model,
                 effort=effort,
                 title=job["name"],
+                abliterated=abliterated,
             )
             # Counted like a Skill call, so the admin panel's skill use counts include cron jobs.
             for skill in loaded:
@@ -372,8 +375,8 @@ async def topics_to_review(cfg: Config, work_dir: Path) -> str:
         return ""
     now = time.time()
     topics = [t for t in db.live_dm_topics() if not is_running(t["conversation_id"])]
-    # The decision model and its close use are optional by design: without them every topic is offered.
-    threshold = None if cfg.decision is None else cfg.decision.close_topic_probability
+    # The option is optional by design: without it every topic is offered.
+    threshold = cfg.channels["reflect"].close_topic_probability
     scores: dict[str, float] = {}
     if threshold is not None:
         for topic in topics:
@@ -447,6 +450,7 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             shipped_skills=", ".join(shipped) if shipped else "none",
         ) + await topics_to_review(cfg, conv_dir / "work")
         log.info("Running nightly reflection %s (%d conversations, %s)", label, count, conversation_id)
+        effort, abliterated = await decision.turn_verdicts(cfg, "reflect", None, prompt, model=None, effort=None)
         started = await start_or_steer(
             cfg,
             conversation_id,
@@ -462,7 +466,8 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
                 "at": time.time(),
             },
             model=None,
-            effort=None,
+            effort=effort,
+            abliterated=abliterated,
             title=f"reflection {label}",
         )
         out = await collect_turn_output(started)

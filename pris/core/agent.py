@@ -41,8 +41,8 @@ from pris.core.config import (
     SCRIPTS_DIR,
     SKILLS_DIR,
     WORKSPACE_DIR,
-    AgentProfile,
     Config,
+    TurnProfile,
     load_prompt,
 )
 from pris.core.users import Actor
@@ -89,7 +89,7 @@ def _options(
     resume_at: str | None,
     actor: Actor,
     channel: str,
-    profile: AgentProfile,
+    profile: TurnProfile,
     conversation: Path,
     switch_model: Callable[[str], Awaitable[None]],
 ) -> ClaudeAgentOptions:
@@ -483,7 +483,7 @@ _warm_voice: _WarmVoice | None = None
 def _warm_key(
     conversation_id: str,
     session_id: str,
-    profile: AgentProfile,
+    profile: TurnProfile,
     options: ClaudeAgentOptions,
     prompt_path: Path,
 ) -> tuple:
@@ -528,7 +528,7 @@ class Turn:
         resume_at: str | None,
         actor: Actor,
         channel: str,
-        profile: AgentProfile,
+        profile: TurnProfile,
         prompt: str,
         images: list[dict],
         conversation: Path,

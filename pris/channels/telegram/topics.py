@@ -32,7 +32,7 @@ async def generate_topic_title(cfg: Config, message: str) -> str:
                 "anthropic-version": "2023-06-01",
             },
             json={
-                "model": cfg.agents["chat"].subagent.model,
+                "model": cfg.models[cfg.channels["telegram"].subagent.role].model,
                 "max_tokens": 128,
                 "messages": [{"role": "user", "content": prompt}],
             },

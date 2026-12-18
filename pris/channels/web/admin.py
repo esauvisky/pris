@@ -17,10 +17,14 @@ from pris.channels.web.auth import require_admin
 from pris.core import brain, db, decision, restart, runtime, skills, status, users, websessions
 from pris.core.brain import BrainRevertError
 from pris.core.config import (
-    AGENT_NAMES,
     BRAIN_ARCHIVE_DIR,
     BRAIN_DIR,
+    CHANNELS,
     EFFORTS,
+    REFLECT_OPTIONS,
+    REQUIRED_ROLES,
+    VOICE_OPTIONS,
+    ChannelConfig,
     Config,
     delete_env_var,
     fetch_models,
@@ -28,8 +32,8 @@ from pris.core.config import (
     load_config,
     masked_config_view,
     set_env_var,
-    update_agents,
     update_config_sections,
+    update_models_and_channels,
 )
 from pris.core.users import User
 
@@ -67,23 +71,13 @@ class TelegramIn(BaseModel):
     telegram_id: str | None
 
 
-class SubagentIn(BaseModel):
-    model: str
-    effort: str
+class RolesIn(BaseModel):
+    # Plain dicts so values reach config validation unchanged (no float coercion of top_k or bools).
+    models: dict
 
 
-class AgentProfileIn(BaseModel):
-    model: str
-    effort: str
-    subagent: SubagentIn
-    abliterated_model: str | None = None
-    # Plain dicts so values reach config._parse_sampling unchanged (no float coercion of top_k or bools).
-    sampling: dict | None = None
-    abliterated_sampling: dict | None = None
-
-
-class AgentsIn(BaseModel):
-    agents: dict[str, AgentProfileIn]
+class ChannelsIn(BaseModel):
+    channels: dict
 
 
 class ContentIn(BaseModel):
@@ -159,24 +153,41 @@ def _user_view(user: User, last_activity: dict[str, float]) -> dict:
     }
 
 
-def _agents_view(cfg: Config) -> dict:
+def _channel_view(name: str, ch: ChannelConfig) -> dict:
+    view = {
+        "main": {"role": ch.main.role, "effort": ch.main.effort},
+        "subagent": {"role": ch.subagent.role, "effort": ch.subagent.effort},
+        "efforts": None if ch.efforts is None else list(ch.efforts),
+        "abliterate": None if ch.abliterate is None else {"role": ch.abliterate.role, "probability": ch.abliterate.probability},
+    }
+    if name == "voice":
+        view |= {
+            "new_probability": ch.new_probability,
+            "opener": None if ch.opener is None else {
+                "silent_below_seconds": ch.opener.silent_below_seconds,
+                "wait_up_to_seconds": ch.opener.wait_up_to_seconds,
+                "long_openers": [{"up_to_seconds": o.up_to_seconds, "text": o.text} for o in ch.opener.long_openers],
+                "delay_message": ch.opener.delay_message,
+            },
+            "follow_up_probability": ch.follow_up_probability,
+        }
+    if name == "reflect":
+        view |= {"close_topic_probability": ch.close_topic_probability}
+    return view
+
+
+def _roles_view(cfg: Config) -> dict:
+    """Models by role and what each channel does with them, as the #models and #channels tabs edit them."""
     return {
-        "agent_names": list(AGENT_NAMES),
+        "required_roles": list(REQUIRED_ROLES),
         "efforts": list(EFFORTS),
-        "agents": {
-            name: {
-                "model": cfg.agents[name].model,
-                "effort": cfg.agents[name].effort,
-                "subagent": {
-                    "model": cfg.agents[name].subagent.model,
-                    "effort": cfg.agents[name].subagent.effort,
-                },
-                "abliterated_model": cfg.agents[name].abliterated_model,
-                "sampling": cfg.agents[name].sampling,
-                "abliterated_sampling": cfg.agents[name].abliterated_sampling,
-            }
-            for name in AGENT_NAMES
-        },
+        "channel_names": list(CHANNELS),
+        "voice_options": list(VOICE_OPTIONS),
+        "reflect_options": list(REFLECT_OPTIONS),
+        # Every channel option asks the decision model: without it the options cannot be switched on.
+        "decision_on": cfg.decision is not None,
+        "models": {name: {"model": role.model, "sampling": role.sampling} for name, role in cfg.models.items()},
+        "channels": {name: _channel_view(name, cfg.channels[name]) for name in CHANNELS},
     }
 
 
@@ -193,8 +204,6 @@ def _config_view(cfg: Config) -> dict:
             "checked_at": st["checked_at"],
         }
     view["mcp_servers"] = mcp_view
-    # The efforts the decision model's effort pick can be limited to.
-    view["efforts"] = list(EFFORTS)
     return view
 
 
@@ -496,17 +505,25 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, "session not found") from e
         return {"deleted": session_id}
 
-    @app.get("/api/admin/agents")
-    def admin_agents(admin: User = Depends(require_admin)) -> dict:
-        return _agents_view(load_config())
+    @app.get("/api/admin/roles")
+    def admin_roles(admin: User = Depends(require_admin)) -> dict:
+        return _roles_view(load_config())
 
-    @app.put("/api/admin/agents")
-    def admin_update_agents(body: AgentsIn, admin: User = Depends(require_admin)) -> dict:
+    @app.put("/api/admin/roles")
+    def admin_update_roles(body: RolesIn, admin: User = Depends(require_admin)) -> dict:
         try:
-            cfg = update_agents({name: profile.model_dump() for name, profile in body.agents.items()})
+            cfg = update_models_and_channels(models=body.models, channels=None)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return _agents_view(cfg)
+        return _roles_view(cfg)
+
+    @app.put("/api/admin/channels")
+    def admin_update_channels(body: ChannelsIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            cfg = update_models_and_channels(models=None, channels=body.channels)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return _roles_view(cfg)
 
     def _history_paths(kind: str, name: str) -> tuple[str, ...]:
         # The client names a page and a file; the path inside the brain is derived here.
@@ -646,7 +663,7 @@ def install_admin_routes(app: FastAPI) -> None:
         return {
             "enabled": cfg.cron_enabled,
             "scheduler_running": cron_channel.is_scheduler_running(),
-            "default_model": cfg.agents["cron"].model,
+            "default_model": cfg.models[cfg.channels["cron"].main.role].model,
             "default_target": None if cfg.telegram is None else cfg.telegram.home_channel,
             "jobs": [_cron_job_view(row, row["id"] in running_ids) for row in db.list_cron_jobs()],
         }

@@ -1,5 +1,6 @@
 """Every test runs against one throwaway root made by `pris init`: real git, real SQLite, no agent turns.
 PRIS_ROOT has to be set before anything of pris is imported, because pris.core.config reads it at import."""
+import math
 import os
 import shutil
 import tempfile
@@ -41,6 +42,15 @@ def pristine_brain():
         (BRAIN_DIR / name).mkdir(exist_ok=True)
     runtime.RUNS.clear()
     skills.sync_workspace_skills()
+
+
+@pytest.fixture(autouse=True)
+def no_published_efforts(monkeypatch):
+    """No test reads the gateway's /v1/models: every model takes every effort unless a test says otherwise."""
+    from pris.core import config
+
+    cfg = config.load_config()
+    monkeypatch.setattr(config, "_published_efforts", {cfg.llm.base_url: (math.inf, {})})
 
 
 @pytest.fixture

@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 import time
 import types
@@ -57,7 +58,7 @@ def test_a_member_chats_but_has_no_admin_panel(member_client):
 @pytest.mark.parametrize("path", [
     "/admin", "/api/admin/me", "/api/admin/status", "/api/admin/users", "/api/admin/sessions", "/api/admin/user-names",
     "/api/admin/skills", "/api/admin/inbox", "/api/admin/brain/commits", "/api/admin/config", "/api/admin/browser",
-    "/api/admin/cron", "/api/admin/usage", "/api/admin/prompts", "/api/admin/memory", "/api/admin/agents",
+    "/api/admin/cron", "/api/admin/usage", "/api/admin/prompts", "/api/admin/memory", "/api/admin/roles",
 ])
 def test_admin_pages_load(admin_client, path):
     assert admin_client.get(path).status_code == 200, path
@@ -185,18 +186,18 @@ def test_meta_does_not_expose_the_brain_inbox(admin_client):
     assert len(admin_client.get("/api/admin/inbox").json()["files"]) == 1
 
 
-def test_agent_sampling_keeps_integer_top_k_and_rejects_non_numbers(admin_client, pristine_config):
-    agents = admin_client.get("/api/admin/agents").json()["agents"]
-    saved = admin_client.put("/api/admin/agents", json={"agents": agents | {"chat": agents["chat"] | {"sampling": {"top_k": 40, "temperature": 0.7}}}})
+def test_role_sampling_keeps_integer_top_k_and_rejects_non_numbers(admin_client, pristine_config):
+    models = admin_client.get("/api/admin/roles").json()["models"]
+    saved = admin_client.put("/api/admin/roles", json={"models": models | {"main": models["main"] | {"sampling": {"top_k": 40, "temperature": 0.7}}}})
     assert saved.status_code == 200
-    top_k = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["agents"]["chat"]["sampling"]["top_k"]
-    assert type(top_k) is int and type(load_config().agents["chat"].sampling["top_k"]) is int
+    top_k = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["models"]["main"]["sampling"]["top_k"]
+    assert type(top_k) is int and type(load_config().models["main"].sampling["top_k"]) is int
     for bad in ({"temperature": True}, {"temperature": "0.7"}, {"top_k": 40.5}, {"top_k": 40.0}, {"temperature": float("nan")}, {"top_p": float("inf")}):
         # json.dumps writes NaN/Infinity tokens, which the server's JSON parser accepts.
-        body = json.dumps({"agents": agents | {"chat": agents["chat"] | {"sampling": bad}}})
-        rejected = admin_client.put("/api/admin/agents", content=body, headers={"Content-Type": "application/json"})
+        body = json.dumps({"models": models | {"main": models["main"] | {"sampling": bad}}})
+        rejected = admin_client.put("/api/admin/roles", content=body, headers={"Content-Type": "application/json"})
         assert rejected.status_code == 400, bad
-    assert load_config().agents["chat"].sampling == {"top_k": 40, "temperature": 0.7}
+    assert load_config().models["main"].sampling == {"top_k": 40, "temperature": 0.7}
 
 
 def test_telegram_has_no_stale_topic_setting_and_ignores_a_leftover_one(admin_client, pristine_config):
@@ -285,6 +286,7 @@ def test_retry_command_supports_new_text_and_preserves_attachments(admin):
         load_config(),
         "retry",
         '"edited prompt"',
+        source="web",
         chat_key=f"web:{admin.id}",
         active_conversation_id=cid,
         actor=users.actor_for_user(admin),
@@ -376,6 +378,8 @@ def test_telegram_edited_message_rewinds_and_reruns(admin, monkeypatch):
             **cfg.__dict__,
             "telegram": types.SimpleNamespace(bot_token="123456:TESTTOKEN", home_channel=111, topics=False),
             "decision": None,
+            # No decision model, so no channel option asks one.
+            "channels": {name: dataclasses.replace(ch, efforts=None, abliterate=None) for name, ch in cfg.channels.items()},
         }
     )
     monkeypatch.setattr(tg_bot, "load_config", lambda: cfg_with_tg)

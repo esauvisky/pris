@@ -11,7 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from pris.channels.telegram.format import send_admin_notices, send_answer
-from pris.core import status, users
+from pris.core import decision, status, users
 from pris.core.config import Config, load_config
 from pris.core.runtime import Started, collect_turn_output, start_or_steer
 
@@ -93,6 +93,8 @@ async def webhook_post(name: str, request: Request, authorization: str | None = 
     if user is None:
         raise RuntimeError(f"webhook hook {name!r} names unknown user {hook.user!r}")
     conv_id = str(uuid.uuid4())
+    # A webhook has no /model or /effort: only the channel's options choose.
+    effort, abliterated = await decision.turn_verdicts(cfg, "webhook", None, prompt, model=None, effort=None)
     started = await start_or_steer(
         cfg,
         conv_id,
@@ -101,10 +103,10 @@ async def webhook_post(name: str, request: Request, authorization: str | None = 
         prompt=prompt,
         images=[],
         user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
-        # No override: a webhook has no /model or /effort, the turn runs on the chat agent profile.
         model=None,
-        effort=None,
+        effort=effort,
         title=f"hook {name}",
+        abliterated=abliterated,
     )
     task = asyncio.create_task(_deliver(cfg, started, hook.announce_to_telegram))
     _tasks.add(task)

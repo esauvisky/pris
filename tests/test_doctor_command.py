@@ -11,7 +11,7 @@ def _actor(user, is_admin):
 
 def _run(actor):
     return asyncio.run(commands.execute_command(
-        load_config(), "doctor", "", chat_key="web:doctor", active_conversation_id=None, actor=actor,
+        load_config(), "doctor", "", source="web", chat_key="web:doctor", active_conversation_id=None, actor=actor,
     ))
 
 

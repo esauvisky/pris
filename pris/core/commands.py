@@ -98,13 +98,16 @@ async def execute_command(
     cmd: str,
     args: str,
     *,
+    source: str,
     chat_key: str,
     active_conversation_id: str | None,
     actor: Actor,
 ) -> CommandResult:
-    """Executes a slash command shared across integrations (Telegram, Web UI, etc.)."""
-    # Slash commands exist only on web and Telegram, and both run the chat agent.
-    profile = cfg.agents["chat"]
+    """Executes a slash command shared across integrations (Telegram, Web UI, etc.). `source` is the channel it
+    was typed in, whose main role and effort a chat without an override runs on."""
+    channel = cfg.channels[source]
+    default_model = cfg.models[channel.main.role].model
+    default_effort = channel.main.effort
 
     # A command this person may not run is refused before it does anything. A /model or /effort override
     # stored while the person was an admin keeps applying.
@@ -237,9 +240,9 @@ async def execute_command(
         models = await fetch_models(cfg)
         if not args:
             st = db.get_chat_state(chat_key)
-            # chat_state.model is NULL until /model sets it; such a chat follows the chat profile.
+            # chat_state.model is NULL until /model sets it; such a chat follows its channel's main role.
             no_override = st is None or st["model"] is None
-            cur = profile.model if no_override else st["model"]
+            cur = default_model if no_override else st["model"]
             choices = tuple(
                 Choice(("✓ " if not no_override and m == cur else "") + m, f"/model {m}")
                 for m in models
@@ -247,7 +250,7 @@ async def execute_command(
             return CommandResult(reply=f"model: {cur}", choices=choices)
         if args.lower() == "default":
             db.clear_chat_override(chat_key, "model")
-            return CommandResult(reply=f"model: {profile.model} (default)")
+            return CommandResult(reply=f"model: {default_model} (default)")
         db.set_chat_state(chat_key, model=args)
         # The proxy can serve ids omitted from /v1/models, so an unlisted id is stored and the user is notified.
         if args in models:
@@ -259,16 +262,16 @@ async def execute_command(
     if cmd == "effort":
         st = db.get_chat_state(chat_key)
         # An effort the chat's model does not accept runs as the nearest one above: the pills and replies say so.
-        model = profile.model if st is None or st["model"] is None else st["model"]
+        model = default_model if st is None or st["model"] is None else st["model"]
         accepted = accepted_efforts(await model_efforts(cfg), model)
 
         def runs_as(e: str) -> str:
             return e if e in accepted else f"{e} → {snap_effort(e, accepted)}"
 
         if not args:
-            # chat_state.effort is NULL until /effort sets it; such a chat follows the chat profile.
+            # chat_state.effort is NULL until /effort sets it; such a chat follows its channel's.
             no_override = st is None or st["effort"] is None
-            cur = profile.effort if no_override else st["effort"]
+            cur = default_effort if no_override else st["effort"]
             choices = tuple(
                 Choice(("✓ " if not no_override and e == cur else "") + runs_as(e), f"/effort {e}")
                 for e in EFFORTS
@@ -277,7 +280,7 @@ async def execute_command(
         value = args.lower()
         if value == "default":
             db.clear_chat_override(chat_key, "effort")
-            return CommandResult(reply=f"effort: {runs_as(profile.effort)} on {model} (default)")
+            return CommandResult(reply=f"effort: {runs_as(default_effort)} on {model} (default)")
         if value not in EFFORTS:
             return CommandResult(
                 reply=f"unknown effort: {args}\navailable: {', '.join(EFFORTS)}",
@@ -312,8 +315,8 @@ async def execute_command(
 
     if cmd == "status":
         st = db.get_chat_state(chat_key)
-        cur_model = profile.model if st is None or st["model"] is None else st["model"]
-        cur_effort = profile.effort if st is None or st["effort"] is None else st["effort"]
+        cur_model = default_model if st is None or st["model"] is None else st["model"]
+        cur_effort = default_effort if st is None or st["effort"] is None else st["effort"]
         running = active_conversation_id is not None and is_running(active_conversation_id)
         if active_conversation_id is None:
             sess_label = "(new)"

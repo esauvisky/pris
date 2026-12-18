@@ -4,7 +4,7 @@ import asyncio
 from claude_agent_sdk import ResultMessage, SystemMessage
 
 from pris.core import agent
-from pris.core.config import CONVERSATIONS_DIR, load_config
+from pris.core.config import CONVERSATIONS_DIR, SubagentProfile, TurnProfile, load_config
 from pris.core.users import Actor
 
 
@@ -53,7 +53,9 @@ def _turn(monkeypatch):
     conversation = CONVERSATIONS_DIR / "bg-test"
     conversation.mkdir(parents=True, exist_ok=True)
     turn = agent.Turn(
-        cfg, "bg-test", "s", None, Actor("u", "Ana", True, None), "telegram", cfg.agents["chat"], "go", [], conversation,
+        cfg, "bg-test", "s", None, Actor("u", "Ana", True, None), "telegram",
+        TurnProfile(model="m", effort="high", subagent=SubagentProfile(model="s", effort="low"), sampling=None),
+        "go", [], conversation,
     )
     return turn, clients
 

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
-from pris.core import db, status
+from pris.core import db, decision, status
 from pris.core.commands import RESUME_EFFORT, commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
@@ -228,6 +228,15 @@ async def edit_message(
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
+    actor = ident.actor
+    chat_key = f"web:{actor.user_id}"
+    st = db.get_chat_state(chat_key)
+    # Asked before anything is removed: a failing decision call leaves the conversation as it was.
+    effort, abliterated = await decision.turn_verdicts(
+        cfg, "web", conversation_id, new_text,
+        model=None if st is None else st["model"],
+        effort=None if st is None else st["effort"],
+    )
     await stop_and_wait(conversation_id)
     try:
         rewound = rewind_conversation(conversation_id, body.seq)
@@ -255,9 +264,6 @@ async def edit_message(
     if rewound.is_first_turn:
         db.set_conversation_title(conversation_id, new_text[:120])
 
-    actor = ident.actor
-    chat_key = f"web:{actor.user_id}"
-    st = db.get_chat_state(chat_key)
     started = await start_or_steer(
         cfg,
         conversation_id,
@@ -273,7 +279,8 @@ async def edit_message(
             "at": time.time(),
         },
         model=None if st is None else st["model"],
-        effort=None if st is None else st["effort"],
+        effort=effort,
+        abliterated=abliterated,
     )
     db.ensure_chat_session(chat_key, conversation_id)
 
@@ -326,6 +333,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                 cfg,
                 cmd,
                 args,
+                source="web",
                 chat_key=chat_key,
                 active_conversation_id=body.conversation_id,
                 actor=actor,
@@ -365,9 +373,21 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                 return _sse(resume_events())
 
             if res.turn is not None:
-                # No chat_state row until the first command; None means follow the chat agent profile.
+                # No chat_state row until the first command; None means follow the web channel's roles.
                 st = db.get_chat_state(chat_key)
                 turn = res.turn
+                model = None if st is None else st["model"]
+                effort = None if st is None else st["effort"]
+                abliterated = False
+                if not is_running(turn.conversation_id):
+                    history_conv = None if turn.new_session else turn.conversation_id
+                    if not turn.undone or turn.edited:
+                        effort, abliterated = await decision.turn_verdicts(
+                            cfg, "web", history_conv, turn.prompt, model=model, effort=effort
+                        )
+                    else:
+                        # A plain /retry keeps the chat's effort and asks only which model runs it.
+                        abliterated = await decision.wants_abliterated(cfg, "web", history_conv, turn.prompt, model)
                 started = await start_or_steer(
                     cfg,
                     turn.conversation_id,
@@ -376,8 +396,9 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                     prompt=turn.prompt,
                     images=turn.images,
                     user_event=turn.user_event,
-                    model=None if st is None else st["model"],
-                    effort=None if st is None else st["effort"],
+                    model=model,
+                    effort=effort,
+                    abliterated=abliterated,
                 )
                 db.ensure_chat_session(chat_key, turn.conversation_id)
                 db.set_chat_state(chat_key, active_conversation_id=turn.conversation_id)
@@ -466,8 +487,16 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
         )
 
     # No chat_state row until the first command; model and effort are NULL until /model and /effort set them.
-    # None means no override: the turn runs on the chat agent profile's value.
+    # None means no override: the turn runs on the web channel's roles.
     st = db.get_chat_state(chat_key)
+    model = None if st is None else st["model"]
+    effort = None if st is None else st["effort"]
+    abliterated = False
+    # A message steered into a running turn keeps that turn's model and effort.
+    if not is_running(conversation_id):
+        effort, abliterated = await decision.turn_verdicts(
+            cfg, "web", body.conversation_id, body.message, model=model, effort=effort
+        )
 
     started = await start_or_steer(
         cfg,
@@ -477,8 +506,9 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
         prompt=prompt,
         images=[image.model_dump() for image in body.images],
         user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},
-        model=None if st is None else st["model"],
-        effort=None if st is None else st["effort"],
+        model=model,
+        effort=effort,
+        abliterated=abliterated,
     )
     db.ensure_chat_session(chat_key, conversation_id)
 

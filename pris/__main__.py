@@ -15,7 +15,7 @@ async def main() -> None:
 
     from pris.channels.cron import reflection_loop
     from pris.core import brain, db, restart, skills, status, users
-    from pris.core.config import CHANNEL_AGENT, load_config
+    from pris.core.config import CHANNELS, load_config
     from pris.core.runtime import RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -292,7 +292,7 @@ async def main() -> None:
                 )
                 return
             cur_cfg = load_config()
-            if source not in CHANNEL_AGENT:
+            if source not in CHANNELS:
                 log.error("Post-restart continuation skipped: unknown source %r", source)
                 return
             started = await start_or_steer(
