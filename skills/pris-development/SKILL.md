@@ -27,17 +27,17 @@ Python package `pris/`:
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
 - `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
-- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications.
-- `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [# [prompt]]`, `/stop`, `/retry`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
+- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications, prompt rewind (`check_rewind`, `rewind_conversation`, `stop_and_wait`, `load_event_images`), `follow` (stored events with their `seq`).
+- `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [# [prompt]]`, `/stop`, `/retry [new text]`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
 - `pris/core/brain.py`: brain git versioning, disallowed-edit revert, skill categories (`SKILL_CATEGORY_DIRS`, `skill_dirs`), skill CRUD/enable-disable, prompt override helpers.
 - `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`) and skill origins.
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
 - `pris/core/speech.py`: STT and TTS HTTP clients.
 - `pris/core/decision.py`: decision model HTTP client (`choose`) and its access token refresh.
-- `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py` and `commands.py`, imports nothing from them.
+- `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py`, `runtime.py` and `channels/voice.py`, imports nothing from them.
 - `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
 - `pris/core/websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, redeeming a code (attach the session to the sender's account), wrong-code throttle per Telegram id.
-- `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`; every chat route takes the caller's session (`require_session`) and serves only that person's conversations.
+- `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`; `POST /api/conversations/{id}/edit` (rewind to an earlier user prompt and resend); every chat route takes the caller's session (`require_session`) and serves only that person's conversations.
 - `pris/channels/web/auth.py`: `/admin` and `/api/admin/*` session auth middleware (linked `pris_session` of an admin), `/admin/logout`, `/api/admin/me`, `require_admin`.
 - `pris/channels/web/identity.py`: `pris_session` cookie, `require_session` (session plus actor of every chat route), `/api/me`, `/api/session`, `/api/link-code`, `/api/browser`.
 - `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).

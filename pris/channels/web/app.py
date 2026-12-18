@@ -20,11 +20,15 @@ from pris.core import brain, db, status
 from pris.core.commands import commands_for, execute_command, parse_command
 from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
+    check_rewind,
     ensure_conv_dirs,
     follow,
     is_running,
+    load_event_images,
     notify_conversation,
+    rewind_conversation,
     start_or_steer,
+    stop_and_wait,
     stop_turn,
 )
 
@@ -52,6 +56,11 @@ class ChatIn(BaseModel):
 
 class AnswerIn(BaseModel):
     answer: str
+
+
+class EditIn(BaseModel):
+    seq: int = Field(ge=1)
+    message: str
 
 
 def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
@@ -151,7 +160,8 @@ def conversations(source: str | None = None, ident: WebIdentity = Depends(requir
 def conversation(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> Response:
     _owned(conversation_id, ident)
     # json.dumps escapes a lone surrogate (tool output can carry one); FastAPI's UTF-8 serialiser raises on it.
-    body = {"events": db.conversation_events(conversation_id), "running": is_running(conversation_id)}
+    events = [ev | {"seq": seq} for seq, ev in db.conversation_events_with_seq(conversation_id)]
+    body = {"events": events, "running": is_running(conversation_id)}
     return Response(json.dumps(body), media_type="application/json")
 
 
@@ -197,6 +207,82 @@ async def stop(conversation_id: str, ident: WebIdentity = Depends(require_sessio
     _owned(conversation_id, ident)
     if not await stop_turn(conversation_id):
         raise HTTPException(409, "nothing is running in this conversation")
+
+
+@web_app.post("/api/conversations/{conversation_id}/edit")
+async def edit_message(
+    conversation_id: str,
+    body: EditIn,
+    ident: WebIdentity = Depends(require_session),
+) -> StreamingResponse:
+    cfg = load_config()
+    if cfg.web is None:
+        raise RuntimeError("web is not configured")
+    _owned(conversation_id, ident)
+    new_text = body.message.strip()
+    if not new_text:
+        raise HTTPException(400, "message must not be empty")
+    try:
+        check_rewind(conversation_id, body.seq)
+    except KeyError as e:
+        raise HTTPException(404, e.args[0]) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    await stop_and_wait(conversation_id)
+    try:
+        rewound = rewind_conversation(conversation_id, body.seq)
+    except KeyError as e:
+        raise HTTPException(404, e.args[0]) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    ev = rewound.user_event
+    images = load_event_images(conversation_id, ev["images"])
+    files = list(ev["files"])
+    prompt = new_text
+    if files:
+        uploads = ensure_conv_dirs(conversation_id) / "uploads"
+        prompt = load_prompt(
+            "attached-files",
+            text=prompt,
+            files="\n".join(
+                load_prompt("attached-file", path=str(uploads / f["stored"]), name=f["name"]) for f in files
+            ),
+        )
+    if rewound.is_first_turn:
+        db.set_conversation_title(conversation_id, new_text[:120])
+
+    actor = ident.actor
+    chat_key = f"web:{actor.user_id}"
+    st = db.get_chat_state(chat_key)
+    started = await start_or_steer(
+        cfg,
+        conversation_id,
+        source="web",
+        actor=actor,
+        prompt=prompt,
+        images=images,
+        user_event={
+            "type": "user",
+            "text": new_text,
+            "images": list(ev["images"]),
+            "files": files,
+            "at": time.time(),
+        },
+        model=None if st is None else st["model"],
+        effort=None if st is None else st["effort"],
+    )
+    db.ensure_chat_session(chat_key, conversation_id)
+
+    async def events():
+        if rewound.note:
+            yield {"type": "notice", "text": rewound.note}
+        yield {"type": "conversation", "id": conversation_id}
+        async for event in follow(conversation_id, started.after, heartbeat=30):
+            yield event
+
+    return _sse(events())
 
 
 @web_app.post("/api/questions/{question_id}/answer")

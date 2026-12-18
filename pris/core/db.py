@@ -370,10 +370,10 @@ def conversation_events(conversation_id: str, after: int = 0) -> list[dict]:
     return [json.loads(r["event"]) for r in rows]
 
 
-def conversation_events_with_seq(conversation_id: str) -> list[tuple[int, dict]]:
+def conversation_events_with_seq(conversation_id: str, after: int = 0) -> list[tuple[int, dict]]:
     rows = _conn.execute(
-        "SELECT seq, event FROM events WHERE conversation_id = ? ORDER BY seq",
-        (conversation_id,),
+        "SELECT seq, event FROM events WHERE conversation_id = ? AND seq > ? ORDER BY seq",
+        (conversation_id, after),
     ).fetchall()
     return [(r["seq"], json.loads(r["event"])) for r in rows]
 
@@ -1131,6 +1131,16 @@ def telegram_message_conversation(chat_key: str, message_id: int) -> str | None:
         (chat_key, message_id),
     ).fetchone()
     return None if row is None else row["conversation_id"]
+
+
+def telegram_message_owner(chat_id: int, message_id: int) -> tuple[str, str] | None:
+    """(chat_key, conversation_id) the Telegram message was recorded under in chat_id, any of its topics included,
+    or None for a message no conversation was recorded for. A message id is unique within a chat."""
+    row = _conn.execute(
+        "SELECT chat_key, conversation_id FROM telegram_messages WHERE message_id = ? AND (chat_key = ? OR chat_key LIKE ?)",
+        (message_id, str(chat_id), f"{chat_id}:%"),
+    ).fetchone()
+    return None if row is None else (row["chat_key"], row["conversation_id"])
 
 
 def chat_key_for_conversation(conversation_id: str) -> str | None:

@@ -218,6 +218,7 @@ def test_a_message_in_all_opens_a_named_topic_and_topics_keep_their_session(admi
         # The opening message is recorded under the topic, so a restart or an edit of it goes there.
         assert db.telegram_message_conversation(f"{uid}:9100", 11) == cid1
         assert db.telegram_message_conversation(str(uid), 11) is None
+        assert db.telegram_message_owner(uid, 11) == (f"{uid}:9100", cid1)
 
         # 2. Inside the topic, 48 h later: the same session, no new topic, no new title.
         db._conn.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (time.time() - 48 * 3600, cid1))

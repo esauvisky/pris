@@ -192,6 +192,35 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .q { flex: 1; font-weight: 600; font-size: 1.05rem; line-height: 1.45; color: var(--ink); transition: color .15s; overflow-wrap: anywhere; }
 .turn:not([open]) .q { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .when { flex: none; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.edit-btn {
+  flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px;
+  display: grid; place-items: center; align-self: center;
+  background: transparent; color: var(--muted);
+  transition: opacity .15s var(--ease-out), background-color .15s var(--ease-out), color .15s var(--ease-out);
+}
+.edit-btn svg { width: 15px; height: 15px; }
+.turn.editing > summary, body.readonly .edit-btn { display: none; }
+.edit-form { padding: 16px 20px 14px; display: grid; gap: 8px; }
+.edit-input {
+  width: 100%; min-height: 54px; max-height: 40vh; resize: vertical;
+  padding: 9px 12px; border-radius: 8px; border: 1px solid var(--accent);
+  background: var(--code-bg); color: var(--ink); font: 400 .98rem/1.5 var(--sans); outline: none;
+}
+.edit-input:focus { box-shadow: 0 0 0 3px var(--focus-ring); }
+.edit-err { margin: 0; font-size: .84rem; color: #f08a84; }
+.edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.edit-hint { margin-right: auto; font-size: .8rem; color: var(--muted); }
+.edit-cancel {
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 7px;
+  background: transparent; color: var(--ink-soft); font-size: .86rem;
+  transition: border-color .15s var(--ease-out), color .15s var(--ease-out);
+}
+.edit-save {
+  padding: 6px 14px; border: 0; border-radius: 7px;
+  background: var(--accent); color: var(--band); font-size: .86rem; font-weight: 600;
+  transition: background-color .15s var(--ease-out), opacity .15s;
+}
+.edit-save:disabled, .edit-cancel:disabled { opacity: .45; cursor: default; }
 .chev { flex: none; width: 16px; height: 16px; color: var(--muted); align-self: center; transition: transform .25s var(--ease-out); }
 .turn[open] .chev { transform: rotate(180deg); }
 .turn[open] .when { display: none; }
@@ -466,6 +495,11 @@ body.drawer-open #drawer { transform: none; visibility: visible; transition: tra
   #stop:hover { background: var(--line); }
   #stop.escalate:hover { background: rgba(235, 107, 100, .30); }
   .question-send:hover:not(:disabled) { background: var(--accent-press); }
+  .edit-btn { opacity: 0; }
+  .turn > summary:hover .edit-btn, .turn > summary:focus-within .edit-btn, .edit-btn:focus-visible { opacity: 1; }
+  .edit-btn:hover { background: var(--band-deep); color: var(--accent); }
+  .edit-cancel:hover:not(:disabled) { border-color: var(--accent); color: var(--ink); }
+  .edit-save:hover:not(:disabled) { background: var(--accent-press); }
   .attached button:hover { background: var(--accent); }
   .shots a:hover img { box-shadow: 0 0 0 1px var(--accent); }
   #commands li[aria-selected="false"]:hover { background: var(--band-deep); }
@@ -487,11 +521,15 @@ body.drawer-open #drawer { transform: none; visibility: visible; transition: tra
   #thread { padding-top: 70px; }
   .turn > summary { padding: 14px 16px; }
   .turn[open] > summary { padding-bottom: 4px; }
+  .edit-form { padding: 14px 16px 12px; }
+  .edit-hint { flex: 1 0 100%; }
   .turn-body { padding: 0 16px 16px; }
   .when { display: none; }
 }
 @media (pointer: coarse) {
   .corner, #attach, #send, #stop { width: 44px; height: 44px; }
+  .edit-btn { width: 38px; height: 38px; opacity: .75; }
+  .edit-cancel, .edit-save { min-height: 44px; }
   #share-btn { right: calc(max(14px, env(safe-area-inset-right)) + 44px + 6px); }
   #identity {
     left: calc(max(14px, env(safe-area-inset-left)) + 44px + 6px);

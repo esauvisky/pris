@@ -1,8 +1,16 @@
+import asyncio
+import json
+import time
+import types
+import uuid
+
 import pytest
 
 from conftest import append, write
-from pris.core import brain, skills, users, websessions
-from pris.core.config import BRAIN_DIR, SKILLS_DIR, WORKSPACE_SKILLS_DIR
+from pris.channels.telegram import bot as tg_bot
+from pris.channels.web import app as web_app_mod
+from pris.core import brain, commands, db, runtime, skills, users, websessions
+from pris.core.config import BRAIN_DIR, CONVERSATIONS_DIR, SKILLS_DIR, WORKSPACE_SKILLS_DIR, load_config
 
 
 def test_first_visit_has_no_session():
@@ -122,3 +130,223 @@ def test_skills_are_categorized_and_editable(admin_client):
 def test_reflection_run_needs_the_loop(admin_client):
     assert admin_client.get("/api/admin/reflection").json() == {"running": False}
     assert admin_client.post("/api/admin/reflection/run").status_code == 409
+
+
+def _seed_conversation(user_id: str, turns: list[tuple[str, str | None, list[str]]], source: str = "web") -> tuple[str, list[int]]:
+    """Seeds a conversation with (user_text, assistant_msg_id, side_effect_tools) turns. Returns (cid, user_seqs)."""
+    cid = str(uuid.uuid4())
+    db.create_conversation(cid, source, user_id, turns[0][0][:120], "m")
+    for text, msg_id, tools in turns:
+        db.append_event(cid, {"type": "user", "text": text, "images": [], "files": [], "at": time.time()})
+        for name in tools:
+            db.append_event(cid, {"type": "tool_use", "agent": None, "id": uuid.uuid4().hex[:8], "name": name, "input": {}})
+        if msg_id is not None:
+            db.append_event(cid, {"type": "text", "agent": None, "text": f"reply to {text}", "msg_id": msg_id})
+        db.append_event(cid, {"type": "result", "subtype": "success", "is_error": False, "errors": None, "result": "", "duration_ms": 1, "num_turns": 1, "interrupted": False})
+    user_seqs = [seq for seq, ev in db.conversation_events_with_seq(cid) if ev["type"] == "user"]
+    return cid, user_seqs
+
+
+def test_rewind_conversation_any_turn_and_rejections(admin):
+    cid, seqs = _seed_conversation(admin.id, [
+        ("first", "msg-1", []),
+        ("second", "msg-2", ["Bash"]),
+        ("third", "msg-3", ["Edit"]),
+    ])
+    orig_session = db.get_conversation(cid)["session_id"]
+
+    # Non-user seq and unknown seq fail loudly.
+    with pytest.raises(ValueError, match="not a user message"):
+        runtime.rewind_conversation(cid, seqs[0] + 1)
+    with pytest.raises(KeyError):
+        runtime.rewind_conversation(cid, 9999)
+
+    # Rewind to turn 2 discards turns 2 and 3 and sets resume_at to turn 1's msg_id.
+    rewound = runtime.rewind_conversation(cid, seqs[1])
+    assert rewound.from_seq == seqs[1] and rewound.user_event["text"] == "second" and not rewound.is_first_turn
+    assert "turns did" in rewound.note and "Bash" in rewound.note and "Edit" in rewound.note
+    conv = db.get_conversation(cid)
+    assert conv["session_id"] == orig_session and conv["resume_at"] == "msg-1"
+    assert [ev["type"] for ev in db.conversation_events(cid)] == ["user", "text", "result"]
+
+    # Rewind to turn 1 rotates session_id and clears resume_at.
+    rewound1 = runtime.rewind_conversation(cid, seqs[0])
+    assert rewound1.is_first_turn and rewound1.note == ""
+    conv1 = db.get_conversation(cid)
+    assert conv1["session_id"] != orig_session and conv1["resume_at"] is None
+    assert db.conversation_events(cid) == []
+
+    # Earlier turn without msg_id is rejected.
+    cid2, seqs2 = _seed_conversation(admin.id, [("first", None, []), ("second", "msg-2", [])])
+    with pytest.raises(ValueError, match="no message id"):
+        runtime.rewind_conversation(cid2, seqs2[1])
+
+
+def test_retry_command_supports_new_text_and_preserves_attachments(admin):
+    cid, _ = _seed_conversation(admin.id, [("old prompt", "msg-1", [])])
+    uploads = runtime.ensure_conv_dirs(cid) / "uploads"
+    (uploads / "pic.png").write_bytes(b"PNGDATA")
+    (uploads / "doc.txt").write_text("hello", encoding="utf-8")
+    # Replace the seeded user event with one carrying an image and a file.
+    db.delete_events_from(cid, 1)
+    db.append_event(cid, {
+        "type": "user",
+        "text": "old prompt",
+        "images": ["pic.png"],
+        "files": [{"name": "notes.txt", "stored": "doc.txt"}],
+        "at": time.time(),
+    })
+    db.append_event(cid, {"type": "text", "agent": None, "text": "ans", "msg_id": "msg-1"})
+
+    res = asyncio.run(commands.execute_command(
+        load_config(),
+        "retry",
+        '"edited prompt"',
+        chat_key=f"web:{admin.id}",
+        active_conversation_id=cid,
+        actor=users.actor_for_user(admin),
+    ))
+    assert res.ok and res.turn is not None
+    assert res.turn.undone and res.turn.edited
+    assert res.turn.user_event["text"] == "edited prompt"
+    assert res.turn.user_event["images"] == ["pic.png"]
+    assert res.turn.user_event["files"] == [{"name": "notes.txt", "stored": "doc.txt"}]
+    assert len(res.turn.images) == 1 and res.turn.images[0]["media_type"] == "image/png"
+    assert "edited prompt" in res.turn.prompt and "notes.txt" in res.turn.prompt
+    assert db.get_conversation(cid)["title"] == "edited prompt"
+
+
+def test_web_edit_endpoint_rewinds_streams_and_enforces_auth(admin, member, admin_client, member_client, unlinked_client, monkeypatch):
+    cid, seqs = _seed_conversation(admin.id, [
+        ("turn one", "msg-1", []),
+        ("turn two", "msg-2", ["Bash"]),
+    ])
+
+    # Conversation GET returns seq on every event.
+    fetched = admin_client.get(f"/api/conversations/{cid}").json()
+    assert [ev["seq"] for ev in fetched["events"]] == list(range(1, len(fetched["events"]) + 1))
+
+    # Auth and validation rejections.
+    assert unlinked_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0], "message": "x"}).status_code == 403
+    assert member_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0], "message": "x"}).status_code == 404
+    assert admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0], "message": "   "}).status_code == 400
+    assert admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0] + 1, "message": "x"}).status_code == 400
+    assert admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": 999, "message": "x"}).status_code == 404
+
+    captured: list[dict] = []
+
+    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None, abliterated=False):
+        after = db.event_count(conversation_id)
+        db.append_event(conversation_id, user_event)
+        db.append_event(conversation_id, {"type": "text", "agent": None, "text": f"new reply to {prompt}", "msg_id": "msg-new"})
+        db.append_event(conversation_id, {"type": "result", "subtype": "success", "is_error": False, "errors": None, "result": "", "duration_ms": 1, "num_turns": 1, "interrupted": False})
+        captured.append({"prompt": prompt, "images": images, "user_event": user_event})
+        return runtime.Started(conversation_id, after, False, {}, "m", "high")
+
+    monkeypatch.setattr(web_app_mod, "start_or_steer", fake_start_or_steer)
+
+    # Edit turn 2 -> keeps turn 1, emits side-effect notice and new events with seq.
+    resp = admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[1], "message": "turn two fixed"})
+    assert resp.status_code == 200
+    frames = [json.loads(line.removeprefix("data: ")) for line in resp.text.splitlines() if line.startswith("data: ")]
+    types_seen = [f["type"] for f in frames]
+    assert types_seen == ["notice", "conversation", "user", "text", "result"]
+    assert "Bash" in frames[0]["text"]
+    assert frames[2]["text"] == "turn two fixed" and frames[2]["seq"] == seqs[1]
+    assert db.get_conversation(cid)["title"] == "turn one"
+
+    # Edit turn 1 -> updates conversation title and drops turn 2.
+    resp1 = admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0], "message": "brand new first"})
+    assert resp1.status_code == 200
+    assert db.get_conversation(cid)["title"] == "brand new first"
+    stored_users = [ev["text"] for ev in db.conversation_events(cid) if ev["type"] == "user"]
+    assert stored_users == ["brand new first"]
+
+
+def test_web_edit_stops_running_turn_first(admin, admin_client, monkeypatch):
+    cid, seqs = _seed_conversation(admin.id, [("first", "msg-1", [])])
+    stopped = []
+
+    async def fake_stop_and_wait(conversation_id: str) -> None:
+        stopped.append(conversation_id)
+        runtime.RUNS.pop(conversation_id, None)
+
+    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None, abliterated=False):
+        after = db.event_count(conversation_id)
+        db.append_event(conversation_id, user_event)
+        db.append_event(conversation_id, {"type": "result", "subtype": "success", "is_error": False, "errors": None, "result": "", "duration_ms": 1, "num_turns": 1, "interrupted": False})
+        return runtime.Started(conversation_id, after, False, {}, "m", "high")
+
+    runtime.RUNS[cid] = types.SimpleNamespace(turn=types.SimpleNamespace(channel="web", finished=False))
+    monkeypatch.setattr(web_app_mod, "stop_and_wait", fake_stop_and_wait)
+    monkeypatch.setattr(web_app_mod, "start_or_steer", fake_start_or_steer)
+
+    resp = admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0], "message": "fixed while running"})
+    assert resp.status_code == 200 and stopped == [cid]
+    assert [ev["text"] for ev in db.conversation_events(cid) if ev["type"] == "user"] == ["fixed while running"]
+
+
+def test_telegram_edited_message_rewinds_and_reruns(admin, monkeypatch):
+    cfg = load_config()
+    cfg_with_tg = types.SimpleNamespace(
+        **{
+            **cfg.__dict__,
+            "telegram": types.SimpleNamespace(bot_token="123456:TESTTOKEN", home_channel=111, topics=False),
+            "decision": None,
+        }
+    )
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg_with_tg)
+    _, dp = tg_bot.build_telegram_bot(cfg_with_tg)
+
+    cid = str(uuid.uuid4())
+    db.create_conversation(cid, "telegram", admin.id, "orig tg", "m")
+    db.append_event(cid, {"type": "user", "text": "orig tg", "images": [], "files": [], "at": time.time(), "tg_message_id": 501})
+    db.append_event(cid, {"type": "text", "agent": None, "text": "ans 1", "msg_id": "tg-msg-1"})
+    db.append_event(cid, {"type": "user", "text": "second tg", "images": [], "files": [], "at": time.time(), "tg_message_id": 502})
+    db.append_event(cid, {"type": "text", "agent": None, "text": "ans 2", "msg_id": "tg-msg-2"})
+    db.add_telegram_message("111", 501, cid)
+    db.add_telegram_message("111", 502, cid)
+
+    delivered: list[dict] = []
+
+    async def fake_start_or_steer(cur_cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None, abliterated=False):
+        after = db.event_count(conversation_id)
+        db.append_event(conversation_id, user_event)
+        return runtime.Started(conversation_id, after, False, {}, "m", "high")
+
+    async def fake_deliver(bot, cur_cfg, chat_id, topic_id, started, *, reply_to, session_number, new_session, switched_session):
+        delivered.append({"reply_to": reply_to, "switched_session": switched_session, "cid": started.conversation_id})
+
+    monkeypatch.setattr(tg_bot, "start_or_steer", fake_start_or_steer)
+    monkeypatch.setattr(tg_bot, "deliver_turn_to_chat", fake_deliver)
+
+    edited_handler = dp.edited_message.handlers[0].callback
+    msg = types.SimpleNamespace(
+        message_id=501,
+        text="edited tg",
+        caption=None,
+        from_user=types.SimpleNamespace(id=int(admin.telegram_id)),
+        chat=types.SimpleNamespace(id=111, type="private"),
+        is_topic_message=False,
+        message_thread_id=None,
+        quote=None,
+        reply_to_message=None,
+        voice=None,
+        audio=None,
+    )
+    asyncio.run(edited_handler(msg))
+
+    assert len(delivered) == 1 and delivered[0] == {"reply_to": 501, "switched_session": True, "cid": cid}
+    assert db.get_conversation(cid)["title"] == "edited tg"
+    events = db.conversation_events(cid)
+    assert len(events) == 1 and events[0]["text"] == "edited tg" and events[0]["tg_message_id"] == 501
+
+    # Editing again with identical text is ignored.
+    asyncio.run(edited_handler(msg))
+    assert len(delivered) == 1
+
+    # Editing an untracked message id is ignored.
+    msg.message_id = 999
+    msg.text = "something else"
+    asyncio.run(edited_handler(msg))
+    assert len(delivered) == 1

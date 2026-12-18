@@ -29,6 +29,7 @@ const behindDrawer = [document.querySelector("main"), historyBtn, document.getEl
 let current = null;   // conversation id
 let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
+let editingTurn = null; // Turn whose inline prompt editor is open; null otherwise
 let attachments = []; // waiting in the composer: {kind: "image", media_type, data (base64), url} or {kind: "file", name, data}
 let commands = [];    // slash commands, {name, description}; empty until /api/commands has answered
 let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
@@ -218,9 +219,44 @@ class Turn {
     this.stopping = false;
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
     this.started = started;
+    this.text = question;
+    this.seq = null;               // event seq of this turn's stored user event; null for commands/unsent
     this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
     this.done = false;
     this.$(".steps-toggle").onclick = () => this.toggleSteps();
+    const editBtn = this.$(".edit-btn");
+    const editForm = this.$(".edit-form");
+    const editInput = this.$(".edit-input");
+    const editSave = this.$(".edit-save");
+    editBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.startEdit();
+    };
+    this.$(".edit-cancel").onclick = () => {
+      this.cancelEdit();
+      editBtn.focus();
+    };
+    editInput.oninput = () => {
+      this.fitEditInput();
+      editSave.disabled = !editInput.value.trim();
+    };
+    editInput.onkeydown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this.cancelEdit();
+        editBtn.focus();
+      } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        editForm.requestSubmit();
+      }
+    };
+    editForm.onsubmit = (e) => {
+      e.preventDefault();
+      const next = editInput.value.trim();
+      if (!next) return;
+      editTurn(this, next);
+    };
     const thought = this.$(".thought");
     const expand = () => thought.setAttribute("aria-expanded", String(thought.classList.toggle("full")));
     thought.onclick = expand;
@@ -257,10 +293,51 @@ class Turn {
     t.classList.add("swap");
   }
 
+  fitEditInput() {
+    const ta = this.$(".edit-input");
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight}px`;
+  }
+
+  startEdit() {
+    if (this.seq === null || current === null) return;
+    if (editingTurn !== null && editingTurn !== this) editingTurn.cancelEdit();
+    editingTurn = this;
+    this.el.open = true;
+    this.el.classList.add("editing");
+    const formEl = this.$(".edit-form");
+    const ta = this.$(".edit-input");
+    const err = this.$(".edit-err");
+    const hint = this.$(".edit-hint");
+    ta.value = this.text;
+    ta.disabled = false;
+    this.$(".edit-cancel").disabled = false;
+    this.$(".edit-save").disabled = !this.text.trim();
+    err.textContent = "";
+    err.hidden = true;
+    hint.hidden = this.el.nextElementSibling === null;
+    formEl.hidden = false;
+    this.fitEditInput();
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
+  cancelEdit() {
+    this.el.classList.remove("editing");
+    this.$(".edit-form").hidden = true;
+    const err = this.$(".edit-err");
+    err.textContent = "";
+    err.hidden = true;
+    if (editingTurn === this) editingTurn = null;
+  }
+
   // ev is a user event: the turn's own, shown with what was attached to it.
   attachments(ev) {
     this.asked = true;
+    this.text = ev.text;
+    this.seq = ev.seq;
     this.$(".q").textContent = ev.text;
+    this.$(".edit-btn").hidden = false;
     delete this.el.dataset.command;
     const box = this.$(".shots");
     for (const name of ev.images) {
@@ -1141,12 +1218,61 @@ async function stopTurn() {
   if (!r.ok) throw new Error(`stop: HTTP ${r.status} ${await r.text()}`);
 }
 
+async function editTurn(turn, message) {
+  const ta = turn.$(".edit-input");
+  const save = turn.$(".edit-save");
+  const cancel = turn.$(".edit-cancel");
+  const err = turn.$(".edit-err");
+  ta.disabled = true;
+  save.disabled = true;
+  cancel.disabled = true;
+  err.textContent = "";
+  err.hidden = true;
+  const controller = new AbortController();
+  let r;
+  try {
+    r = await call(`/api/conversations/${encodeURIComponent(current)}/edit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seq: turn.seq, message }),
+      signal: controller.signal,
+    });
+  } catch (e) {
+    ta.disabled = false;
+    save.disabled = !ta.value.trim();
+    cancel.disabled = false;
+    err.textContent = String(e);
+    err.hidden = false;
+    throw e;
+  }
+  if (!r.ok) {
+    ta.disabled = false;
+    save.disabled = !ta.value.trim();
+    cancel.disabled = false;
+    const detail = await errorDetail(r);
+    err.textContent = detail !== "" ? detail : `HTTP ${r.status}`;
+    err.hidden = false;
+    return;
+  }
+  detach();
+  editingTurn = null;
+  while (turn.el.nextElementSibling !== null) turn.el.nextElementSibling.remove();
+  turn.el.remove();
+  setBusy(true);
+  stopBtn.hidden = false;
+  collapseAll();
+  const nextTurn = new Turn(message, Date.now());
+  nextTurn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+  await watch(r, nextTurn, controller);
+}
+
 async function openConversation(id) {
   const r = await call(`/api/conversations/${id}`);
   // 404: not this person's conversation (a link from somebody else, or one from before a sign-out).
   if (r.status === 404) { reset(); return; }
   if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
   const { events, running } = await r.json();
+  editingTurn = null;
   detach();
   setConversation(id);
   thread.replaceChildren();
@@ -1172,12 +1298,14 @@ async function openConversation(id) {
   setBusy(true);
   stopBtn.hidden = false;
   const controller = new AbortController();
-  const tail = await call(`/api/conversations/${id}/events?after=${events.length}`, { signal: controller.signal });
+  const lastSeq = events.length > 0 ? events[events.length - 1].seq : 0;
+  const tail = await call(`/api/conversations/${id}/events?after=${lastSeq}`, { signal: controller.signal });
   if (!tail.ok) throw new Error(`conversation ${id} events: HTTP ${tail.status}`);
   await watch(tail, turn, controller);
 }
 
 function reset() {
+  editingTurn = null;
   detach();
   setConversation(null);
   setBusy(false);

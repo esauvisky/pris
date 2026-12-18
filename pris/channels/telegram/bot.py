@@ -60,11 +60,15 @@ from pris.core.config import Config, load_config, load_prompt
 from pris.core.users import Actor, User
 from pris.core.runtime import (
     Started,
+    check_rewind,
     collect_turn_output,
     ensure_conv_dirs,
     is_running,
+    load_event_images,
     notify_conversation,
+    rewind_conversation,
     start_or_steer,
+    stop_and_wait,
 )
 from pris.core.speech import transcribe_groq
 
@@ -269,6 +273,43 @@ def _allowed_user(tg_user: TgUser | None) -> User | None:
     if tg_user is None:
         return None
     return users.user_by_telegram_id(tg_user.id)
+
+
+def _quoted(msg: Message) -> str:
+    """The text the message replies to or quotes; empty when it replies to nothing."""
+    # Telegram fills quote / reply_to_message only when the user replied to something. In a forum
+    # topic every message replies to the topic's service message, which has no text.
+    if msg.quote is not None:
+        return msg.quote.text
+    if msg.reply_to_message is not None:
+        if msg.reply_to_message.text is not None:
+            return msg.reply_to_message.text
+        if msg.reply_to_message.caption is not None:
+            return msg.reply_to_message.caption
+    return ""
+
+
+def _wrap_telegram_prompt(
+    chat_type: str,
+    user: User,
+    text: str,
+    attached_files: list[tuple[str, Path]],
+    quoted: str,
+) -> str:
+    prompt = text
+    if attached_files:
+        prompt = load_prompt(
+            "attached-files",
+            text=prompt,
+            files="\n".join(load_prompt("attached-file", path=str(path), name=name) for name, path in attached_files),
+        )
+    if quoted:
+        prompt = load_prompt("reply-context", quoted=quoted, text=prompt)
+    # A group has several speakers, and a message steered into a running turn does not change
+    # the speaker named in that turn's system prompt.
+    if chat_type != "private":
+        prompt = load_prompt("telegram-sender", user_name=user.name, text=prompt)
+    return prompt
 
 
 async def deliver_turn_to_chat(
@@ -531,6 +572,11 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             if _allowed_user(msg.from_user) is None:
                 return
             await reply_plain(bot, msg, f"error: {type(event.exception).__name__}: {event.exception}")
+        elif event.update.edited_message is not None:
+            msg = event.update.edited_message
+            if _allowed_user(msg.from_user) is None:
+                return
+            await reply_plain(bot, msg, f"error: {type(event.exception).__name__}: {event.exception}")
         elif event.update.callback_query is not None:
             cb = event.update.callback_query
             if _allowed_user(cb.from_user) is None:
@@ -631,13 +677,22 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
                     model = None if st is None else st["model"]
                     effort = None if st is None else st["effort"]
-                    # A /retry keeps the chat's effort.
-                    if not is_running(turn.conversation_id) and not turn.undone:
+                    # A plain /retry keeps the chat's effort.
+                    if not is_running(turn.conversation_id) and (not turn.undone or turn.edited):
                         effort = await _turn_effort(
                             cur_cfg, None if turn.new_session else turn.conversation_id, turn.prompt, effort=effort
                         )
                     prompt = turn.prompt
-                    if not turn.undone and msg.chat.type != "private":
+                    if turn.edited:
+                        uploads_dir = ensure_conv_dirs(turn.conversation_id) / "uploads"
+                        ev = turn.user_event
+                        attached = [(name, uploads_dir / name) for name in ev["images"]] + [
+                            (f["name"], uploads_dir / f["stored"]) for f in ev["files"]
+                        ]
+                        # A quote is stored only for a message that replied to something.
+                        quoted = ev["quoted"] if "quoted" in ev else ""
+                        prompt = _wrap_telegram_prompt(msg.chat.type, user, ev["text"], attached, quoted)
+                    elif not turn.undone and msg.chat.type != "private":
                         prompt = load_prompt("telegram-sender", user_name=user.name, text=prompt)
                     started = await start_or_steer(
                         cur_cfg,
@@ -948,29 +1003,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     cur_cfg, None if new_session else conversation_id, said if said else text, effort=effort
                 )
 
-            prompt = text
-            if attached_files:
-                prompt = load_prompt(
-                    "attached-files",
-                    text=prompt,
-                    files="\n".join(load_prompt("attached-file", path=str(path), name=name) for name, path in attached_files),
-                )
-            # Telegram fills quote / reply_to_message only when the user replied to something. In a forum
-            # topic every message replies to the topic's service message, which has no text.
-            quoted = ""
-            if msg.quote is not None:
-                quoted = msg.quote.text
-            elif msg.reply_to_message is not None:
-                if msg.reply_to_message.text is not None:
-                    quoted = msg.reply_to_message.text
-                elif msg.reply_to_message.caption is not None:
-                    quoted = msg.reply_to_message.caption
-            if quoted:
-                prompt = load_prompt("reply-context", quoted=quoted, text=prompt)
-            # A group has several speakers, and a message steered into a running turn does not change
-            # the speaker named in that turn's system prompt.
-            if msg.chat.type != "private":
-                prompt = load_prompt("telegram-sender", user_name=user.name, text=prompt)
+            quoted = _quoted(msg)
+            prompt = _wrap_telegram_prompt(msg.chat.type, user, text, attached_files, quoted)
             explicit_title = topic_row["name"][:120] if topic_row is not None and topic_row["name"] else None
             # A message typed in "All" opens a topic: the turn and its answer go there, and the message is recorded
             # under the topic's key, so a restart or an edit of it finds the topic. Only All's overrides are cleared.
@@ -994,7 +1028,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     "files": event_files,
                     "at": time.time(),
                     "tg_message_id": msg.message_id,
-                },
+                } | ({"quoted": quoted} if quoted else {}),
                 model=model,
                 effort=effort,
                 title=explicit_title,
@@ -1023,6 +1057,116 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             session_number=session_number,
             new_session=new_session,
             switched_session=switched_session,
+        )
+
+    @dp.edited_message(F.text | F.caption | F.photo | F.document)
+    async def handle_edited_message(msg: Message) -> None:
+        cur_cfg = load_config()
+        user = _allowed_user(msg.from_user)
+        if user is None:
+            return
+        # The message may be recorded under another key than where it sits: a message typed in "All" that opened a
+        # topic belongs to that topic.
+        owner = db.telegram_message_owner(msg.chat.id, msg.message_id)
+        if owner is None:
+            return
+        ck, conversation_id = owner
+        tid = int(ck.split(":")[1]) if ":" in ck else None
+        if msg.voice is not None or msg.audio is not None:
+            # The stored text is the transcript, which a caption edit cannot rebuild.
+            await reply_plain(bot, msg, "cannot edit a voice or audio message.")
+            return
+        raw_text = msg.text.strip() if msg.text is not None else (msg.caption.strip() if msg.caption is not None else "")
+        started: Started | None = None
+        session_number = 0
+        async with chat_locks.setdefault(ck, asyncio.Lock()):
+            if tid is not None:
+                db.upsert_telegram_topic(msg.chat.id, tid)
+            match_seq: int | None = None
+            match_ev: dict | None = None
+            earlier_user = False
+            for seq, ev in db.conversation_events_with_seq(conversation_id):
+                if ev["type"] != "user":
+                    continue
+                if "tg_message_id" in ev and ev["tg_message_id"] == msg.message_id:
+                    match_seq = seq
+                    match_ev = ev
+                    break
+                earlier_user = True
+            if match_seq is None or match_ev is None:
+                return
+
+            if raw_text:
+                new_text = raw_text
+            elif match_ev["images"]:
+                new_text = load_prompt("photo-no-caption")
+            elif match_ev["files"]:
+                new_text = load_prompt("file-no-caption", name=match_ev["files"][0]["name"])
+            else:
+                return
+
+            if new_text == match_ev["text"]:
+                return
+
+            try:
+                check_rewind(conversation_id, match_seq)
+            except ValueError as e:
+                await reply_plain(bot, msg, f"cannot edit: {e}.")
+                return
+
+            st = db.get_chat_state(ck)
+            model = None if st is None else st["model"]
+            effort = None if st is None else st["effort"]
+            # Asked before anything is removed: a failing decision model then leaves the conversation as it was.
+            effort = await _turn_effort(cur_cfg, conversation_id if earlier_user else None, new_text, effort=effort)
+
+            await stop_and_wait(conversation_id)
+            rewound = rewind_conversation(conversation_id, match_seq)
+            if rewound.note:
+                await reply_plain(bot, msg, rewound.note)
+
+            ev = rewound.user_event
+            uploads_dir = ensure_conv_dirs(conversation_id) / "uploads"
+            images = load_event_images(conversation_id, ev["images"])
+            attached_files = [(name, uploads_dir / name) for name in ev["images"]] + [
+                (f["name"], uploads_dir / f["stored"]) for f in ev["files"]
+            ]
+            quoted = _quoted(msg)
+            prompt = _wrap_telegram_prompt(msg.chat.type, user, new_text, attached_files, quoted)
+            # A topic's name owns its conversation's title.
+            if rewound.is_first_turn and tid is None:
+                db.set_conversation_title(conversation_id, new_text[:120])
+
+            started = await start_or_steer(
+                cur_cfg,
+                conversation_id,
+                source="telegram",
+                actor=users.actor_for_user(user),
+                prompt=prompt,
+                images=images,
+                user_event={
+                    "type": "user",
+                    "text": new_text,
+                    "images": list(ev["images"]),
+                    "files": list(ev["files"]),
+                    "at": time.time(),
+                    "tg_message_id": msg.message_id,
+                } | ({"quoted": quoted} if quoted else {}),
+                model=model,
+                effort=effort,
+            )
+            session_number = db.ensure_chat_session(ck, conversation_id)
+            db.set_chat_state(ck, active_conversation_id=conversation_id)
+            _collecting[conversation_id] += 1
+
+        await _deliver_turn(
+            cur_cfg,
+            msg,
+            tid,
+            started,
+            session_number=session_number,
+            new_session=False,
+            switched_session=True,
         )
 
     return bot, dp

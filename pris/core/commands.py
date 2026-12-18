@@ -1,4 +1,3 @@
-import base64
 import re
 import time
 import uuid
@@ -6,9 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pris.core import db, restart, users
-from pris.core.config import CONVERSATIONS_DIR, EFFORTS, Config, fetch_models
-from pris.core.runtime import RUNS, is_running, stop_turn
-from pris.core.speculation import READ_ONLY_TOOLS
+from pris.core.config import CONVERSATIONS_DIR, EFFORTS, Config, fetch_models, load_prompt
+from pris.core.runtime import RUNS, is_running, load_event_images, rewind_conversation, stop_turn
 from pris.core.users import Actor
 
 # Matches "/cmd", "/cmd@bot", "/cmd args" without matching filesystem paths like "/root/pris/config.json".
@@ -18,7 +16,7 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("new", "New session"),
     ("resume", "Resume a session"),
     ("stop", "Stop current run"),
-    ("retry", "Retry last turn"),
+    ("retry", "Retry or edit last turn"),
     ("model", "Show or switch model"),
     ("effort", "Show or switch effort"),
     ("cron", "List scheduled jobs"),
@@ -49,6 +47,7 @@ class CommandTurn:
     images: list[dict]
     user_event: dict  # fresh {"type": "user", "text", "images", "files", "at"}
     undone: bool = False  # True for /retry (web UI removes the replaced turn)
+    edited: bool = False  # True for /retry <new text> (prompt text was replaced)
     new_session: bool = False  # True for /new <prompt>
     switched_session: bool = False  # True for /resume <#> <prompt> targeting another session
 
@@ -63,66 +62,6 @@ class CommandResult:
     choices: tuple[Choice, ...] = ()
     # Set by /retry, /new <prompt>, and /resume <#> <prompt>: channel starts or steers this turn.
     turn: CommandTurn | None = None
-
-
-@dataclass(frozen=True)
-class _RewoundTurn:
-    user_event: dict
-    note: str
-
-
-def _rewind_last_turn(active_conversation_id: str | None) -> _RewoundTurn | CommandResult:
-    """Removes the last turn from the conversation and rewinds the CLI session to before it. What the turn did
-    (brain edits included) stays done."""
-    if active_conversation_id is None:
-        return CommandResult(reply="nothing to retry.", ok=False)
-    # Reject while the turn is running or still disconnecting after a failure so _drive() cannot write onto removed history.
-    run = RUNS.get(active_conversation_id)
-    if run is not None and not run.turn.finished:
-        return CommandResult(reply="cannot retry while a turn is running; /stop first.", ok=False)
-    conv = db.get_conversation(active_conversation_id)
-    if conv is None:
-        return CommandResult(reply="nothing to retry.", ok=False)
-
-    rows = db.conversation_events_with_seq(active_conversation_id)
-    last_user_idx: int | None = None
-    for idx in range(len(rows) - 1, -1, -1):
-        if rows[idx][1]["type"] == "user":
-            last_user_idx = idx
-            break
-    if last_user_idx is None:
-        return CommandResult(reply="nothing to retry.", ok=False)
-
-    kept = rows[:last_user_idx]
-    tail = rows[last_user_idx:]
-    from_seq, undone_user = rows[last_user_idx]
-
-    if kept:
-        target_msg_id: str | None = None
-        for _, ev in reversed(kept):
-            # Only top-level AssistantMessage/UserMessage events carry msg_id.
-            if "msg_id" in ev and ev["msg_id"] is not None:
-                target_msg_id = ev["msg_id"]
-                break
-        if target_msg_id is None:
-            return CommandResult(reply="cannot retry: earlier turn has no message id.", ok=False)
-        new_session_id = conv["session_id"]
-        new_resume_at: str | None = target_msg_id
-    else:
-        # Removing turn 1 leaves no kept exchange: rotate session_id so the next turn starts a fresh CLI session.
-        new_session_id = str(uuid.uuid4())
-        new_resume_at = None
-
-    side_effects: list[str] = []
-    for _, ev in tail:
-        if ev["type"] == "tool_use" and ev["name"] not in READ_ONLY_TOOLS and ev["name"] not in side_effects:
-            side_effects.append(ev["name"])
-
-    db.delete_events_from(active_conversation_id, from_seq)
-    db.set_conversation_session(active_conversation_id, new_session_id, resume_at=new_resume_at)
-
-    note = f"note: what the removed turn did was not undone ({', '.join(side_effects)})" if side_effects else ""
-    return _RewoundTurn(user_event=undone_user, note=note)
 
 
 def parse_command(text: str) -> tuple[str, str] | None:
@@ -226,36 +165,62 @@ async def execute_command(
         return CommandResult(reply="stopped.")
 
     if cmd == "retry":
-        undone = _rewind_last_turn(active_conversation_id)
-        if isinstance(undone, CommandResult):
-            return undone
-        ev = undone.user_event
-        # "prompt" is stored only when wrapped differently from "text".
-        prompt = ev["prompt"] if "prompt" in ev else ev["text"]
-        uploads_dir = CONVERSATIONS_DIR / active_conversation_id / "uploads"
-        images: list[dict] = []
-        for name in ev["images"]:
-            path = uploads_dir / name
-            media_type = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
-            images.append({
-                "media_type": media_type,
-                "data": base64.b64encode(path.read_bytes()).decode("ascii"),
-            })
-        user_event = {
+        if active_conversation_id is None:
+            return CommandResult(reply="nothing to retry.", ok=False)
+        new_text = _strip_prompt_quotes(args) if args else None
+        if args and not new_text:
+            return CommandResult(reply="prompt must not be empty.", ok=False)
+        try:
+            rewound = rewind_conversation(active_conversation_id)
+        except RuntimeError:
+            return CommandResult(reply="cannot retry while a turn is running; /stop first.", ok=False)
+        except ValueError as e:
+            return CommandResult(reply=f"cannot retry: {e}.", ok=False)
+
+        ev = rewound.user_event
+        images = load_event_images(active_conversation_id, ev["images"])
+        files = list(ev["files"])
+        if new_text is None:
+            text = ev["text"]
+            # "prompt" is stored only when wrapped differently from "text".
+            prompt = ev["prompt"] if "prompt" in ev else ev["text"]
+        else:
+            text = new_text
+            prompt = new_text
+            if files:
+                uploads_dir = CONVERSATIONS_DIR / active_conversation_id / "uploads"
+                prompt = load_prompt(
+                    "attached-files",
+                    text=prompt,
+                    files="\n".join(
+                        load_prompt("attached-file", path=str(uploads_dir / f["stored"]), name=f["name"]) for f in files
+                    ),
+                )
+            if rewound.is_first_turn:
+                db.set_conversation_title(active_conversation_id, text[:120])
+
+        user_event: dict = {
             "type": "user",
-            "text": ev["text"],
+            "text": text,
             "images": list(ev["images"]),
-            "files": list(ev["files"]),
+            "files": files,
             "at": time.time(),
         }
+        if new_text is None and "tg_message_id" in ev:
+            user_event["tg_message_id"] = ev["tg_message_id"]
+        # A Telegram prompt that replied to something keeps that quote.
+        if "quoted" in ev:
+            user_event["quoted"] = ev["quoted"]
+
         return CommandResult(
-            reply=undone.note,
+            reply=rewound.note,
             turn=CommandTurn(
                 conversation_id=active_conversation_id,
                 prompt=prompt,
                 images=images,
                 user_event=user_event,
                 undone=True,
+                edited=new_text is not None,
             ),
         )
 

@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import contextlib
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 from pris.core import brain, db, restart, skills
 from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import BRAIN_DIR, CHANNEL_AGENT, CONVERSATIONS_DIR, Config
+from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.users import Actor
 
 log = logging.getLogger("pris.runtime")
@@ -63,6 +66,14 @@ class TurnOutput:
     error: str | None  # failure message; None = the turn did not fail
     interrupted: bool  # the last result seen was ended by a stop or by shutdown
     notices: list[str]  # text of every {"type": "notice", "text": ...} event from this turn
+
+
+@dataclass(frozen=True)
+class RewoundTurn:
+    from_seq: int
+    user_event: dict
+    note: str
+    is_first_turn: bool
 
 
 RUNS: dict[str, Run] = {}
@@ -252,6 +263,103 @@ async def stop_turn(conversation_id: str) -> bool:
         run.cancel()
         await asyncio.wait({run.task}, timeout=2.0)
     return True
+
+
+async def stop_and_wait(conversation_id: str) -> None:
+    """Stops any running turn in conversation_id and waits until teardown removes it from RUNS."""
+    while (run := RUNS.get(conversation_id)) is not None:
+        if not run.turn.finished and run.turn.failed is None:
+            await stop_turn(conversation_id)
+        if not run.task.done():
+            await asyncio.wait({run.task})
+    # Yield once so followers of the stopped run observe its end before callers modify stored events.
+    await asyncio.sleep(0)
+
+
+def _locate_rewind(conversation_id: str, user_seq: int | None) -> tuple[dict, list[tuple[int, dict]], int]:
+    conv = db.get_conversation(conversation_id)
+    if conv is None:
+        raise KeyError(conversation_id)
+    rows = db.conversation_events_with_seq(conversation_id)
+    target_idx: int | None = None
+    if user_seq is None:
+        for idx in range(len(rows) - 1, -1, -1):
+            if rows[idx][1]["type"] == "user":
+                target_idx = idx
+                break
+        if target_idx is None:
+            raise ValueError("nothing to rewind")
+    else:
+        for idx, (seq, ev) in enumerate(rows):
+            if seq == user_seq:
+                if ev["type"] != "user":
+                    raise ValueError(f"event {user_seq} is not a user message")
+                target_idx = idx
+                break
+        if target_idx is None:
+            raise KeyError(f"user event {user_seq} not found")
+
+    kept = rows[:target_idx]
+    if kept and not any("msg_id" in ev and ev["msg_id"] is not None for _, ev in kept):
+        raise ValueError("earlier turn has no message id")
+    return conv, rows, target_idx
+
+
+def check_rewind(conversation_id: str, user_seq: int | None = None) -> None:
+    """Raises KeyError/ValueError unless conversation_id can be rewound to user_seq (or its last user event)."""
+    _locate_rewind(conversation_id, user_seq)
+
+
+def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> RewoundTurn:
+    """Removes the targeted user event and everything after it, rewinding the CLI session to before it.
+    What the removed turns did (brain edits included) stays done. Raises RuntimeError if a turn is still running."""
+    run = RUNS.get(conversation_id)
+    if run is not None and not run.turn.finished:
+        raise RuntimeError("cannot rewind while a turn is running")
+    conv, rows, target_idx = _locate_rewind(conversation_id, user_seq)
+    kept = rows[:target_idx]
+    tail = rows[target_idx:]
+    from_seq, undone_user = rows[target_idx]
+
+    if kept:
+        target_msg_id = next(
+            ev["msg_id"] for _, ev in reversed(kept) if "msg_id" in ev and ev["msg_id"] is not None
+        )
+        new_session_id = conv["session_id"]
+        new_resume_at: str | None = target_msg_id
+    else:
+        # Removing turn 1 leaves no kept exchange: rotate session_id so the next turn starts a fresh CLI session.
+        new_session_id = str(uuid.uuid4())
+        new_resume_at = None
+
+    side_effects: list[str] = []
+    removed_turns = 0
+    for _, ev in tail:
+        if ev["type"] == "user":
+            removed_turns += 1
+        elif ev["type"] == "tool_use" and ev["name"] not in READ_ONLY_TOOLS and ev["name"] not in side_effects:
+            side_effects.append(ev["name"])
+
+    db.delete_events_from(conversation_id, from_seq)
+    db.set_conversation_session(conversation_id, new_session_id, resume_at=new_resume_at)
+
+    turns_word = "turns" if removed_turns > 1 else "turn"
+    note = f"note: what the removed {turns_word} did was not undone ({', '.join(side_effects)})" if side_effects else ""
+    return RewoundTurn(from_seq=from_seq, user_event=undone_user, note=note, is_first_turn=not kept)
+
+
+def load_event_images(conversation_id: str, image_names: list[str]) -> list[dict]:
+    """Reads stored upload images back into base64 payloads for retrying or editing a turn."""
+    uploads_dir = CONVERSATIONS_DIR / conversation_id / "uploads"
+    images: list[dict] = []
+    for name in image_names:
+        path = uploads_dir / name
+        media_type = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+        images.append({
+            "media_type": media_type,
+            "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+        })
+    return images
 
 
 # Per conversation: (client, usage totals, cost total) at its last result. A client keeps running totals across
@@ -538,18 +646,19 @@ async def start_or_steer(
 
 
 async def follow(conversation_id: str, after: int, heartbeat: float | None = None) -> AsyncIterator[dict]:
-    """Yields the stored events with seq > after as they arrive and ends after the last one of the running
-    turn. With a heartbeat, yields {"type": "ping"} after that many seconds without an event."""
+    """Yields the stored events with seq > after (each with its 'seq') as they arrive and ends after the
+    last one of the running turn. With a heartbeat, yields {"type": "ping"} after that many seconds without an event."""
     seen = after
+    pinned_run = RUNS.get(conversation_id)
     while True:
         # Sampled before the read: an event stored after the read sets this signal, so it is not missed.
         # Keep waiting while a failing turn is still disconnecting so _drive's pending/error events are seen.
-        run = RUNS.get(conversation_id)
-        running = run is not None and not run.turn.finished
-        changed = run.changed if running else None
-        for event in db.conversation_events(conversation_id, seen):
-            seen += 1
-            yield event
+        # Pinning to pinned_run ensures a stopped turn's follower exits instead of latching onto a replacement run.
+        running = pinned_run is not None and RUNS.get(conversation_id) is pinned_run and not pinned_run.turn.finished
+        changed = pinned_run.changed if running else None
+        for seq, event in db.conversation_events_with_seq(conversation_id, seen):
+            seen = seq
+            yield event | {"seq": seq}
         if not running:
             return
         try:
