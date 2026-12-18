@@ -34,7 +34,9 @@ Pris is a self-hosted assistant harness: one agent with a persona, memory and sk
 
 ## Brand Commitments
 
-- Name Pris, mark ✦, dark interface with an amber accent, shared with the web chat (`static/style.css`).
+- Name Pris, mark ✦.
+- The web chat is dark with an amber accent (`static/style.css`).
+- The admin panel has its own look, chosen by the owner: the nautical chart world recorded in DESIGN.md. It is light. Its one overprint colour, magenta, marks only what needs the admin.
 
 ## Product Principles
 
