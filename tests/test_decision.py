@@ -481,7 +481,7 @@ def test_a_refused_token_alerts_the_admins_once_and_raises(monkeypatch):
             asyncio.run(decision.choose("state", {"A": "only"}))
     # One alert, to the one admin with a Telegram id, linking the config page of the public URL.
     assert len(sent) == 1 and sent[0]["chat_id"] == 111
-    assert "access token refused" in sent[0]["text"] and sent[0]["text"].endswith("https://pris.example.com/admin#config")
+    assert "access token refused" in sent[0]["text"] and sent[0]["text"].endswith("https://pris.example.com/admin#models")
 
 
 def test_a_refused_refresh_token_is_a_sign_out(monkeypatch):

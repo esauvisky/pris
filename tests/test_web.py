@@ -57,8 +57,8 @@ def test_a_member_chats_but_has_no_admin_panel(member_client):
 
 @pytest.mark.parametrize("path", [
     "/admin", "/api/admin/me", "/api/admin/status", "/api/admin/users", "/api/admin/sessions", "/api/admin/user-names",
-    "/api/admin/skills", "/api/admin/inbox", "/api/admin/brain/commits", "/api/admin/config", "/api/admin/browser",
-    "/api/admin/cron", "/api/admin/usage", "/api/admin/prompts", "/api/admin/memory", "/api/admin/roles",
+    "/api/admin/skills", "/api/admin/inbox", "/api/admin/config", "/api/admin/browser",
+    "/api/admin/cron", "/api/admin/usage", "/api/admin/prompts", "/api/admin/roles",
 ])
 def test_admin_pages_load(admin_client, path):
     assert admin_client.get(path).status_code == 200, path
@@ -66,6 +66,8 @@ def test_admin_pages_load(admin_client, path):
 
 def test_removed_routes_are_gone(admin_client):
     assert admin_client.get("/api/admin/permissions").status_code == 404
+    for path in ("/api/admin/memory", "/api/admin/memory/MEMORY.md", "/api/admin/brain/commits"):
+        assert admin_client.get(path).status_code == 404, path
     for path in ("/api/admin/skills/x/approve", "/api/admin/skills/x/archive", "/api/admin/skills/x/proposal/accept"):
         assert admin_client.post(path).status_code in (404, 405), path
 
@@ -107,12 +109,12 @@ def test_inbox_flow(admin_client):
 
 def test_an_editor_save_commits_only_its_own_file(admin_client):
     append("SOUL.md", "\npending from a turn\n")
-    memory = admin_client.get("/api/admin/memory/MEMORY.md").json()["content"]
-    assert admin_client.put("/api/admin/memory/MEMORY.md", json={"content": memory + "\n- saved in the editor\n"}).status_code in (200, 204)
+    memory = admin_client.get("/api/admin/persona/MEMORY.md").json()["content"]
+    saved = admin_client.put("/api/admin/persona/MEMORY.md", json={"content": memory + "\n- saved in the editor\n"})
+    assert saved.status_code == 200 and saved.json()["commit"] == brain.head(BRAIN_DIR)
     assert [f["path"] for f in admin_client.get("/api/admin/inbox").json()["files"]] == ["SOUL.md"]
-    sha = brain.head(BRAIN_DIR)
-    assert admin_client.post(f"/api/admin/brain/commits/{sha}/revert").json()["commit"]
-    assert [f["path"] for f in admin_client.get("/api/admin/inbox").json()["files"]] == ["SOUL.md"]
+    assert len(admin_client.get("/api/admin/file-history", params={"kind": "persona", "name": "MEMORY.md"}).json()["entries"]) >= 1
+    assert admin_client.get("/api/admin/file-history", params={"kind": "memory", "name": "MEMORY.md"}).status_code == 400
 
 
 def test_skills_are_categorized_and_editable(admin_client):
@@ -123,6 +125,10 @@ def test_skills_are_categorized_and_editable(admin_client):
     assert (WORKSPACE_SKILLS_DIR / "probe").resolve() == (SKILLS_DIR / "actions" / "probe").resolve()
     listed = {s["name"]: s for s in admin_client.get("/api/admin/skills").json()["skills"]}
     assert listed["probe"]["origin"] is not None and listed["pris-development"]["shipped"] and "tier" not in listed["probe"]
+    assert listed["probe"]["category"] == "actions" and listed["pris-development"]["category"] == "actions"
+    write("skills/knowledge/lore/SKILL.md", "---\nname: lore\ndescription: Facts.\n---\n")
+    assert admin_client.get("/api/admin/skills/lore").json()["category"] == "knowledge"
+    (SKILLS_DIR / "knowledge" / "lore" / "SKILL.md").unlink()
     assert admin_client.put("/api/admin/skills/probe", json={"content": "---\nname: probe\ndescription: Edited.\n---\n"}).status_code == 200
     assert admin_client.post("/api/admin/skills/probe/enabled", json={"enabled": False}).json()["skill"]["enabled"] is False
     assert (SKILLS_DIR / "actions" / "probe" / "SKILL.md.disabled").is_file()
@@ -198,6 +204,39 @@ def test_role_sampling_keeps_integer_top_k_and_rejects_non_numbers(admin_client,
         rejected = admin_client.put("/api/admin/roles", content=body, headers={"Content-Type": "application/json"})
         assert rejected.status_code == 400, bad
     assert load_config().models["main"].sampling == {"top_k": 40, "temperature": 0.7}
+
+
+def test_a_page_saves_its_channel_and_its_section_in_one_write(admin_client, pristine_config):
+    before = admin_client.get("/api/admin/roles").json()
+    web = before["channels"]["web"] | {"main": {"role": "fast", "effort": "low"}}
+    section = admin_client.get("/api/admin/config").json()["web"] | {"title": "Renamed"}
+    saved = admin_client.put("/api/admin/config", json={"web": section, "channels": {"web": web}})
+    assert saved.status_code == 200 and saved.json()["web"]["title"] == "Renamed"
+    after = admin_client.get("/api/admin/roles").json()
+    assert after["channels"]["web"]["main"] == {"role": "fast", "effort": "low"}
+    assert {k: v for k, v in after["channels"].items() if k != "web"} == {k: v for k, v in before["channels"].items() if k != "web"}
+    # A refused channel leaves the section of the same save unwritten.
+    refused = admin_client.put("/api/admin/config", json={"web": section | {"title": "Again"}, "channels": {"web": web | {"main": {"role": "nope", "effort": "low"}}}})
+    assert refused.status_code == 400 and load_config().web.title == "Renamed"
+    assert admin_client.put("/api/admin/config", json={"channels": {"fax": web}}).status_code == 400
+    models = before["models"] | {"spare": {"model": "spare-1", "sampling": None}}
+    assert admin_client.put("/api/admin/config", json={"models": models}).status_code == 200
+    assert load_config().models["spare"].model == "spare-1"
+
+
+def test_voice_working_webhook_is_shown_masked_and_saved(admin_client, pristine_config):
+    hook = {"url": "http://ha.test/working", "headers": {"Authorization": "Bearer secret"}, "body": {"state": "{{message}}"}}
+    voice = {"enabled": True, "host": "127.0.0.1", "port": 8645, "api_key": "k", "wait_seconds": 12, "openers": ["Sure."], "working": hook}
+    saved = admin_client.put("/api/admin/config", json={"voice": voice})
+    assert saved.status_code == 200, saved.text
+    view = saved.json()["voice"]
+    assert view["working"]["url"] == hook["url"] and "secret" not in json.dumps(view)
+    assert load_config().voice.working.headers == hook["headers"]
+    # The mask keeps the stored header; a save without the hook removes it.
+    assert admin_client.put("/api/admin/config", json={"voice": view}).status_code == 200
+    assert load_config().voice.working.headers == hook["headers"]
+    assert admin_client.put("/api/admin/config", json={"voice": view | {"working": None}}).status_code == 200
+    assert load_config().voice.working is None
 
 
 def test_telegram_has_no_stale_topic_setting_and_ignores_a_leftover_one(admin_client, pristine_config):

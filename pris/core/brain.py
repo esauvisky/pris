@@ -31,10 +31,6 @@ SKILL_CATEGORY_DIRS: tuple[str, ...] = ("actions", "knowledge")
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 
 
-class BrainRevertError(RuntimeError):
-    """Raised when git revert fails (e.g. conflict with later changes). brain_dir is left clean."""
-
-
 @dataclass(frozen=True)
 class BrainCommit:
     commit: str  # full 40-char git commit SHA
@@ -50,25 +46,6 @@ class BrainChange:
 
     def to_event(self) -> dict:
         return {"type": "brain", "files": list(self.files), "diff": self.diff}
-
-
-@dataclass(frozen=True)
-class BrainLogEntry:
-    commit: str           # 40-char SHA
-    short: str            # 7-char SHA
-    subject: str
-    timestamp: int        # unix seconds
-    files: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class BrainCommitDetail:
-    commit: str
-    short: str
-    subject: str
-    timestamp: int
-    files: tuple[str, ...]
-    diff: str
 
 
 @dataclass(frozen=True)
@@ -319,85 +296,6 @@ def discard(brain_dir: Path, paths: Sequence[str], archive_dir: Path) -> Path:
         return patch_path
 
 
-def revert_commits(brain_dir: Path, commits: Sequence[str]) -> BrainCommit | None:
-    """Reverts commits (newest first) in one commit 'admin: revert <short1>, <short2>, ...'. Uncommitted changes
-    to other files stay as they are. None when commits is empty or the revert has no net diff. BrainRevertError
-    when git refuses: a conflict with later commits, or an uncommitted change to a file the revert touches."""
-    if not commits:
-        return None
-    with lock:
-        git(brain_dir, "reset", "--mixed", "HEAD")
-        res = _run_git(brain_dir, "revert", "--no-commit", *reversed(commits))
-        if res.returncode != 0:
-            # Nothing to abort when git refused before it started (a dirty file in the way).
-            if (brain_dir / ".git" / "REVERT_HEAD").exists() or (brain_dir / ".git" / "sequencer").exists():
-                git(brain_dir, "revert", "--abort")
-            raise BrainRevertError(_git_output(res))
-        if not has_staged(brain_dir):
-            # The reverts cancel each other out: git still waits for a commit.
-            git(brain_dir, "revert", "--quit")
-            return None
-        shorts = ", ".join(sha[:7] for sha in commits)
-        git(brain_dir, "commit", "-m", f"admin: revert {shorts}")
-        return _own_commit(brain_dir)
-
-
-def log_commits(brain_dir: Path, limit: int = 50, offset: int = 0) -> list[BrainLogEntry]:
-    """Reads `git log --root --skip=<offset> -n <limit>` with ASCII RS/US separators and --name-only."""
-    if limit < 0:
-        raise ValueError(f"limit must be >= 0, found {limit}")
-    if offset < 0:
-        raise ValueError(f"offset must be >= 0, found {offset}")
-    if limit == 0:
-        return []
-    out = git(
-        brain_dir,
-        "log",
-        "--root",
-        f"--skip={offset}",
-        "-n",
-        str(limit),
-        "--format=%x1e%H%x1f%s%x1f%ct%x1f",
-        "--name-only",
-    )
-    entries: list[BrainLogEntry] = []
-    for chunk in out.split("\x1e")[1:]:
-        sha, subject, ts_str, rest = chunk.split("\x1f", 3)
-        files = tuple(line for line in rest.splitlines() if line)
-        entries.append(
-            BrainLogEntry(
-                commit=sha,
-                short=sha[:7],
-                subject=subject,
-                timestamp=int(ts_str),
-                files=files,
-            )
-        )
-    return entries
-
-
-def show_commit(brain_dir: Path, sha: str) -> BrainCommitDetail:
-    """Validates sha matches ^[0-9a-fA-F]{4,40}$ (ValueError), resolves via
-    `git rev-parse --verify <sha>^{commit}` (KeyError if unknown), returns BrainCommitDetail."""
-    if not isinstance(sha, str) or _SHA_RE.fullmatch(sha) is None:
-        raise ValueError(f"invalid commit sha: {sha!r}")
-    res = _run_git(brain_dir, "rev-parse", "--verify", f"{sha}^{{commit}}")
-    if res.returncode != 0:
-        raise KeyError(sha)
-    full_sha = res.stdout.strip()
-    meta = git(brain_dir, "show", "-s", "--format=%s%x1f%ct", full_sha).rstrip("\n")
-    subject, _, ts_str = meta.partition("\x1f")
-    bc = _read_commit(brain_dir, full_sha)
-    return BrainCommitDetail(
-        commit=full_sha,
-        short=full_sha[:7],
-        subject=subject,
-        timestamp=int(ts_str),
-        files=bc.files,
-        diff=bc.diff,
-    )
-
-
 def history_paths(kind: str, name: str) -> tuple[str, ...]:
     """Brain-relative paths whose commits are the history of one admin-editable file. kind is "persona", "prompt"
     or "skill"; a skill has SKILL.md and SKILL.md.disabled (disabling renames its file) under every directory it can
@@ -513,10 +411,41 @@ def _prompt_paths(name: str) -> dict[str, Path]:
     }
 
 
+# What the decision model is asked, one family of prompts per question: name prefix -> family.
+PROMPT_DECISION_FAMILIES: tuple[tuple[str, str], ...] = (
+    ("abliterate-", "abliterate"),
+    ("effort-", "effort"),
+    ("session-route", "voice-session"),
+    ("topic-close-", "topic-close"),
+    ("voice-delay-", "voice-delay"),
+    ("voice-duration-", "voice-duration"),
+    ("voice-follow-up-", "voice-follow-up"),
+)
+# Text put around what a person sent, before the model reads it.
+PROMPT_WRAPPERS: frozenset[str] = frozenset({
+    "attached-file", "attached-files", "audio-transcript", "file-no-caption", "photo-no-caption",
+    "telegram-reply", "telegram-sender",
+})
+
+
+def prompt_group(name: str) -> tuple[str, str | None]:
+    """(group, family) of a prompt, for the admin list: "tools" (an MCP tool description), "decision" with its
+    family (criteria of one decision model question), "wrappers" (text around an incoming message) or "system"
+    (what a turn is told: the harness, a channel, a turn the harness starts). family is None outside "decision"."""
+    if name.startswith("tool-"):
+        return "tools", None
+    for prefix, family in PROMPT_DECISION_FAMILIES:
+        if name.startswith(prefix):
+            return "decision", family
+    if name in PROMPT_WRAPPERS:
+        return "wrappers", None
+    return "system", None
+
+
 def list_prompts() -> list[dict]:
     """Every prompt once, by base name: the shipped *.md stems and the brain's override stems (an extra is not a
-    prompt of its own), sorted. Each item: {'name', 'has_shipped', 'has_override', 'has_extra', 'has_command',
-    'placeholders'}."""
+    prompt of its own), sorted. Each item: {'name', 'group', 'family', 'has_shipped', 'has_override', 'has_extra',
+    'has_command', 'placeholders'}."""
     from pris.core.config import PROMPTS_DIR, SHIPPED_PROMPTS_DIR
 
     names: set[str] = set()
@@ -532,8 +461,11 @@ def list_prompts() -> list[dict]:
     for name in sorted(names):
         paths = _prompt_paths(name)
         ref_path = paths["shipped"] if paths["shipped"].is_file() else paths["override"]
+        group, family = prompt_group(name)
         out.append({
             "name": name,
+            "group": group,
+            "family": family,
             "has_shipped": paths["shipped"].is_file(),
             "has_override": paths["override"].is_file(),
             "has_extra": paths["extra"].is_file(),
@@ -814,9 +746,16 @@ def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
     return matches[0]
 
 
+def skill_category(skill_dir: Path, shipped: bool) -> str:
+    """The category of a skill in effect: its directory's one under brain/skills/. A shipped skill is an action:
+    its override is saved under skills/actions/."""
+    return "actions" if shipped else skill_dir.parent.name
+
+
 def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
     """Lists the skills in effect sorted by name. Each item:
-    {'name': str, 'description': str | None, 'model': str | None, 'effort': str | None, 'enabled': bool,
+    {'name': str, 'category': one of SKILL_CATEGORY_DIRS, 'description': str | None, 'model': str | None,
+     'effort': str | None, 'enabled': bool,
      'shipped': bool (served from src/skills/), 'override': bool (a brain copy of a shipped skill),
      'last_used_at': float | None, 'use_count': int}."""
     shipped_names = shipped_skill_names()
@@ -832,6 +771,7 @@ def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
         used = usage[name] if usage is not None and name in usage else None
         out.append({
             "name": name,
+            "category": skill_category(entry, is_shipped),
             "description": meta["description"],
             "model": meta["model"],
             "effort": meta["effort"],
@@ -850,7 +790,7 @@ def get_skill(name: str, usage: dict[str, dict] | None = None) -> dict:
     or overridden skill, None for a brain-only skill."""
     from pris.core.config import SHIPPED_SKILLS_DIR
 
-    _, file_path, enabled, shipped = _resolve_skill_file(name)
+    skill_dir, file_path, enabled, shipped = _resolve_skill_file(name)
     has_shipped = name in shipped_skill_names()
     content = file_path.read_text(encoding="utf-8")
     meta = _parse_skill_frontmatter(content)
@@ -858,6 +798,7 @@ def get_skill(name: str, usage: dict[str, dict] | None = None) -> dict:
     used = usage[name] if usage is not None and name in usage else None
     return {
         "name": name,
+        "category": skill_category(skill_dir, shipped),
         "description": meta["description"],
         "model": meta["model"],
         "effort": meta["effort"],

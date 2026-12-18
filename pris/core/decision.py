@@ -53,7 +53,7 @@ async def _signed_out(dec: DecisionConfig, reason: str) -> SignedOut:
         # Telegram is optional by design: without it the error is the only report.
         if current and cfg.telegram is not None and _alerted_token != dec.access_token:
             # web.url is optional by design: without a public URL the alert names the page instead of linking it.
-            where = "the admin panel, Config" if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#config"
+            where = "the admin panel, Models" if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#models"
             text = f"Decision model signed out ({reason}). Every message and voice request fails until you sign in again: {where}"
             token = cfg.telegram.bot_token
             # Sent once it reached any admin: one that cannot be reached must not repeat it to the others.

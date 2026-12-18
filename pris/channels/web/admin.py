@@ -1,6 +1,4 @@
 import json
-import os
-import tempfile
 import time
 import uuid
 from dataclasses import asdict
@@ -15,7 +13,6 @@ from pydantic import BaseModel
 from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin
 from pris.core import brain, db, decision, restart, runtime, skills, status, users, websessions
-from pris.core.brain import BrainRevertError
 from pris.core.config import (
     BRAIN_ARCHIVE_DIR,
     BRAIN_DIR,
@@ -38,23 +35,6 @@ from pris.core.config import (
 from pris.core.users import User
 
 STATIC_ADMIN = Path(__file__).parent / "static" / "admin"
-
-_MEMORY_ROOT_FILES = ("MEMORY.md",)
-
-
-def _memory_path(name: str) -> Path:
-    if name not in _MEMORY_ROOT_FILES:
-        raise HTTPException(400, f"invalid memory file name: {name!r}")
-    path = BRAIN_DIR / name
-    if path.is_symlink():
-        raise HTTPException(400, f"memory file is a symlink: {name}")
-    return path
-
-
-def _memory_entry(path: Path) -> dict:
-    st = path.stat()
-    return {"name": path.relative_to(BRAIN_DIR).as_posix(), "size": st.st_size, "mtime": st.st_mtime}
-
 
 class UserCreateIn(BaseModel):
     name: str
@@ -177,7 +157,7 @@ def _channel_view(name: str, ch: ChannelConfig) -> dict:
 
 
 def _roles_view(cfg: Config) -> dict:
-    """Models by role and what each channel does with them, as the #models and #channels tabs edit them."""
+    """Models by role and what each channel does with them, as #models and the channel pages edit them."""
     return {
         "required_roles": list(REQUIRED_ROLES),
         "efforts": list(EFFORTS),
@@ -281,36 +261,6 @@ def install_admin_routes(app: FastAPI) -> None:
         if browser is None:
             return {"configured": False}
         return {"configured": True, "url": browser.novnc_url, "password": browser.vnc_password}
-
-    @app.get("/api/admin/memory")
-    def admin_memory_list(admin: User = Depends(require_admin)) -> dict:
-        files = [BRAIN_DIR / n for n in _MEMORY_ROOT_FILES if (BRAIN_DIR / n).is_file()]
-        return {"files": [_memory_entry(p) for p in files]}
-
-    @app.get("/api/admin/memory/{name}")
-    def admin_memory_get(name: str, admin: User = Depends(require_admin)) -> dict:
-        path = _memory_path(name)
-        if not path.is_file():
-            raise HTTPException(404, f"memory file not found: {name}")
-        return {"name": name, "content": path.read_text(encoding="utf-8")}
-
-    @app.put("/api/admin/memory/{name}")
-    def admin_memory_put(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
-        path = _memory_path(name)
-        with brain.lock:
-            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".part")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(body.content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, path)
-            except BaseException:
-                os.unlink(tmp)
-                raise
-            committed = brain.commit_admin(BRAIN_DIR, f"update {name}", paths=(name,))
-            size = path.stat().st_size
-        return {"name": name, "size": size, "commit": None if committed is None else committed.commit}
 
     @app.post("/api/admin/restart", status_code=202)
     async def admin_restart(admin: User = Depends(require_admin)) -> dict:
@@ -527,9 +477,6 @@ def install_admin_routes(app: FastAPI) -> None:
 
     def _history_paths(kind: str, name: str) -> tuple[str, ...]:
         # The client names a page and a file; the path inside the brain is derived here.
-        if kind == "memory":
-            _memory_path(name)
-            return (name,)
         # A profile is named by its user's id.
         if kind == "profile":
             return (_profile_user(name).profile_path,)
@@ -791,64 +738,6 @@ def install_admin_routes(app: FastAPI) -> None:
         if not db.delete_cron_job(job_id):
             raise HTTPException(404, "cron job not found")
         return {"deleted": job_id}
-
-    @app.get("/api/admin/brain/commits")
-    def admin_brain_commits(
-        limit: int = 50,
-        offset: int = 0,
-        admin: User = Depends(require_admin),
-    ) -> dict:
-        if limit < 1 or offset < 0:
-            raise HTTPException(400, "invalid limit or offset")
-        entries = brain.log_commits(BRAIN_DIR, limit=limit, offset=offset)
-        return {
-            "commits": [
-                {
-                    "commit": entry.commit,
-                    "short": entry.short,
-                    "subject": entry.subject,
-                    "timestamp": entry.timestamp,
-                    "files": list(entry.files),
-                }
-                for entry in entries
-            ]
-        }
-
-    @app.get("/api/admin/brain/commits/{sha}")
-    def admin_brain_commit(sha: str, admin: User = Depends(require_admin)) -> dict:
-        try:
-            detail = brain.show_commit(BRAIN_DIR, sha)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        except KeyError as e:
-            raise HTTPException(404, _key_detail(e)) from e
-        return {
-            "commit": detail.commit,
-            "short": detail.short,
-            "subject": detail.subject,
-            "timestamp": detail.timestamp,
-            "files": list(detail.files),
-            "diff": detail.diff,
-        }
-
-    @app.post("/api/admin/brain/commits/{sha}/revert")
-    def admin_brain_revert(sha: str, admin: User = Depends(require_admin)) -> dict:
-        try:
-            detail = brain.show_commit(BRAIN_DIR, sha)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        except KeyError as e:
-            raise HTTPException(404, _key_detail(e)) from e
-        try:
-            reverted = brain.revert_commits(BRAIN_DIR, [detail.commit])
-        except BrainRevertError as e:
-            raise HTTPException(409, str(e)) from e
-        return {
-            "reverted": detail.commit,
-            "commit": None if reverted is None else reverted.commit,
-            "files": [] if reverted is None else list(reverted.files),
-            "diff": "" if reverted is None else reverted.diff,
-        }
 
     @app.get("/api/admin/inbox")
     def admin_inbox(admin: User = Depends(require_admin)) -> dict:

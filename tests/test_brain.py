@@ -85,25 +85,6 @@ def test_discard_restores_and_archives_a_patch_that_reapplies():
     assert (BRAIN_DIR / "scripts/blob.bin").read_bytes() == b"\x00\x01\xff" * 8 and not (BRAIN_DIR / "IDENTITY.md").exists()
 
 
-def test_revert_leaves_other_uncommitted_changes_alone():
-    append("MEMORY.md", "\n- to be reverted\n")
-    committed = brain.approve(BRAIN_DIR, ["MEMORY.md"])
-    append("SOUL.md", "\npending\n")
-    reverted = brain.revert_commits(BRAIN_DIR, [committed.commit])
-    assert reverted is not None and "to be reverted" not in (BRAIN_DIR / "MEMORY.md").read_text()
-    assert pending() == {"SOUL.md": "modified"}
-
-
-def test_revert_refuses_over_an_uncommitted_change_and_keeps_it():
-    append("SOUL.md", "\nfirst\n")
-    committed = brain.approve(BRAIN_DIR, ["SOUL.md"])
-    append("SOUL.md", "\nsecond, uncommitted\n")
-    with pytest.raises(brain.BrainRevertError):
-        brain.revert_commits(BRAIN_DIR, [committed.commit])
-    assert "second, uncommitted" in (BRAIN_DIR / "SOUL.md").read_text()
-    assert not (BRAIN_DIR / ".git" / "REVERT_HEAD").exists()
-
-
 @pytest.mark.parametrize("path,allowed", [
     ("MEMORY.md", True), ("memory/topic.md", False), ("users/Bia.md", True), ("skills/actions/new-skill/SKILL.md", True),
     ("skills/knowledge/new-skill/scripts/run.py", True), ("skills/knowledge/pris-development/SKILL.md", False),

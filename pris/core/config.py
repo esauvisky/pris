@@ -1035,6 +1035,7 @@ def masked_config_view(cfg: Config) -> dict:
             "merge_seconds": cfg.voice.merge_seconds,
             "confirm_seconds": cfg.voice.confirm_seconds,
             "follow_up": webhook_view(cfg.voice.follow_up),
+            "working": webhook_view(cfg.voice.working),
         }
     webhook_section = (
         {"enabled": False}
@@ -1129,7 +1130,10 @@ def masked_config_view(cfg: Config) -> dict:
 
 
 _PATCHABLE_SECTIONS = frozenset(
-    {"timezone", "session_reset", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection", "speech", "decision", "mcp_servers"}
+    {
+        "timezone", "session_reset", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection",
+        "speech", "decision", "mcp_servers", "models", "channels",
+    }
 )
 
 
@@ -1192,9 +1196,11 @@ def _resolve_voice_webhook(hook, old: VoiceAnnounceConfig | None, path: str) -> 
 
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
-    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers'}
+    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers', 'models', 'channels'}
     to a copy of cfg.raw, preserves unknown sidecar sections, resolves
-    SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config."""
+    SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config.
+    'models' replaces every role; 'channels' replaces the channels it names and keeps the others, so one admin
+    page saves its channel together with that channel's section in one write."""
     with _config_lock:
         return _update_config_sections(patch)
 
@@ -1352,15 +1358,10 @@ def _update_config_sections(patch: dict) -> Config:
                 if not stripped:
                     raise ValueError("voice.openers must contain at least one non-empty opener")
                 new_voice["openers"] = stripped
-            old_announce = None if cfg.voice is None else cfg.voice.announce
-            old_follow_up = None if cfg.voice is None else cfg.voice.follow_up
-            if "announce" in voice and voice["announce"] is not None:
-                new_voice["announce"] = _resolve_voice_webhook(voice["announce"], old_announce, "voice.announce")
-            if "follow_up" in voice and voice["follow_up"] is not None:
-                new_voice["follow_up"] = _resolve_voice_webhook(voice["follow_up"], old_follow_up, "voice.follow_up")
-            # The admin form has no field for working, so a save carries the stored one over.
-            if cfg.voice is not None and cfg.voice.working is not None:
-                new_voice["working"] = raw["voice"]["working"]
+            for hook in ("announce", "follow_up", "working"):
+                old_hook = None if cfg.voice is None else getattr(cfg.voice, hook)
+                if hook in voice and voice[hook] is not None:
+                    new_voice[hook] = _resolve_voice_webhook(voice[hook], old_hook, f"voice.{hook}")
             raw["voice"] = new_voice
 
     if "webhook" in patch:
@@ -1598,6 +1599,14 @@ def _update_config_sections(patch: dict) -> Config:
                 resolved[field] = new_map
             new_mcp[sname] = resolved
         raw["mcp_servers"] = new_mcp
+
+    if "models" in patch:
+        raw["models"] = copy.deepcopy(patch["models"])
+
+    if "channels" in patch:
+        if not isinstance(patch["channels"], dict):
+            raise ValueError("channels must be an object")
+        raw["channels"] = raw["channels"] | copy.deepcopy(patch["channels"])
 
     return save_config(raw)
 

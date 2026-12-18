@@ -44,6 +44,11 @@ def test_admin_lists_each_prompt_once_and_edits_its_extras(admin_client):
     assert names.count("voice") == 1 and not any("." in n for n in names)
     voice = next(p for p in admin_client.get("/api/admin/prompts").json()["prompts"] if p["name"] == "voice")
     assert voice["has_extra"] and not voice["has_command"]
+    groups = {p["name"]: (p["group"], p["family"]) for p in admin_client.get("/api/admin/prompts").json()["prompts"]}
+    assert groups["voice"] == ("system", None) and groups["tool-classify"] == ("tools", None)
+    assert groups["telegram-reply"] == ("wrappers", None)
+    assert groups["effort-high"] == ("decision", "effort") and groups["session-route-new"] == ("decision", "voice-session")
+    assert groups["voice-follow-up-yes"] == ("decision", "voice-follow-up")
 
     saved = admin_client.put("/api/admin/prompts/voice/command", json={"content": "echo hi\n"})
     assert saved.status_code == 200 and saved.json()["prompt"]["command"] == "echo hi\n" and saved.json()["commit"]
