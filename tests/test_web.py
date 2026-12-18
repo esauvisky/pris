@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import json
+import re
 import time
 import types
 import uuid
@@ -62,6 +63,15 @@ def test_a_member_chats_but_has_no_admin_panel(member_client):
 ])
 def test_admin_pages_load(admin_client, path):
     assert admin_client.get(path).status_code == 200, path
+
+
+def test_admin_page_loads_its_files_under_versioned_names(admin_client):
+    page = admin_client.get("/admin")
+    assert page.headers["cache-control"] == "no-store"
+    for name in ("/style.css", "/admin/admin.css", "/admin/admin.js"):
+        versioned = re.search(rf'"({re.escape(name)}\?v=\d+)"', page.text).group(1)
+        assert admin_client.get(versioned).status_code == 200, versioned
+        assert f'"{name}"' not in page.text
 
 
 def test_removed_routes_are_gone(admin_client):

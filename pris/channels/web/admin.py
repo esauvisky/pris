@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from pris.channels import cron as cron_channel
@@ -203,8 +203,20 @@ def install_admin_routes(app: FastAPI) -> None:
     status.install_log_buffer()
 
     @app.get("/admin")
-    def admin_index() -> FileResponse:
-        return FileResponse(STATIC_ADMIN / "index.html", headers={"Cache-Control": "no-store"})
+    def admin_index() -> HTMLResponse:
+        # The page names its stylesheets and script by their modification time. A browser keeps a file it was
+        # served without a lifetime for a share of the file's age, which is days for a stylesheet last changed
+        # weeks ago: under a fixed name a new page would then run on the old copy.
+        html = (STATIC_ADMIN / "index.html").read_text(encoding="utf-8")
+        for url, path in (
+            ("/style.css", STATIC_ADMIN.parent / "style.css"),
+            ("/admin/admin.css", STATIC_ADMIN / "admin.css"),
+            ("/admin/admin.js", STATIC_ADMIN / "admin.js"),
+        ):
+            if f'"{url}"' not in html:
+                raise RuntimeError(f"admin index.html does not load {url}")
+            html = html.replace(f'"{url}"', f'"{url}?v={path.stat().st_mtime_ns}"')
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     @app.get("/admin/admin.css")
     def admin_stylesheet() -> FileResponse:
