@@ -17,7 +17,7 @@ from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
 from pris.core import db, status
-from pris.core.commands import commands_for, execute_command, parse_command
+from pris.core.commands import RESUME_EFFORT, commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     check_rewind,
@@ -333,6 +333,37 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
             if not res.ok:
                 raise HTTPException(400, res.reply)
 
+            if res.turn is not None and res.turn.resume_search:
+                turn = res.turn
+                # A throwaway turn, not a session of this chat: it never becomes the conversation on screen. Its
+                # events show under the /resume line; the picked session then replaces the thread.
+                started = await start_or_steer(
+                    cfg,
+                    turn.conversation_id,
+                    source="web",
+                    actor=actor,
+                    prompt=turn.prompt,
+                    images=turn.images,
+                    user_event=turn.user_event,
+                    model=None,
+                    effort=RESUME_EFFORT,
+                )
+                db.start_resume_search(turn.conversation_id)
+
+                async def resume_events():
+                    async for event in follow(turn.conversation_id, started.after, heartbeat=30):
+                        # Its user event would make the /resume line an editable turn of the conversation on screen.
+                        if event["type"] == "user":
+                            continue
+                        yield event
+                    target = db.finish_resume_search(turn.conversation_id)
+                    if target is not None:
+                        db.move_chat_session(chat_key, target)
+                        db.set_chat_state(chat_key, active_conversation_id=target)
+                        yield {"type": "conversation", "id": target}
+
+                return _sse(resume_events())
+
             if res.turn is not None:
                 # No chat_state row until the first command; None means follow the chat agent profile.
                 st = db.get_chat_state(chat_key)
@@ -365,8 +396,6 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
             async def cmd_events():
                 if res.reset_conversation:
                     yield {"type": "conversation", "id": None}
-                elif res.conversation_id is not None:
-                    yield {"type": "conversation", "id": res.conversation_id}
                 yield {"type": "text", "agent": None, "text": res.reply}
                 if res.choices:
                     yield {

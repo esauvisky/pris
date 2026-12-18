@@ -816,7 +816,7 @@ def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_his
     asyncio.run(run_merge_then_busy())
 
 
-def test_chat_sessions_numbering_and_recent_window():
+def test_chat_sessions_numbering_and_moving():
     chat_key = f"tg-{uuid.uuid4().hex[:8]}"
     other_chat = f"tg-{uuid.uuid4().hex[:8]}"
     cids = [str(uuid.uuid4()) for _ in range(4)]
@@ -828,12 +828,11 @@ def test_chat_sessions_numbering_and_recent_window():
     assert db.ensure_chat_session(chat_key, cids[1]) == 2
     assert db.ensure_chat_session(other_chat, cids[3]) == 1
     assert db.chat_session_number(cids[1]) == 2
-    assert db.chat_session_by_number(chat_key, 2)["conversation_id"] == cids[1]
-    assert db.chat_session_by_number(chat_key, 99) is None
-    # Newest activity first; session 1 is the oldest.
-    db._conn.execute("UPDATE conversations SET last_activity_at = last_activity_at - 90000 WHERE id = ?", (cids[0],))
-    assert [r["seq"] for r in db.recent_chat_sessions(chat_key, limit=5)][-1] == 1
-    assert len(db.recent_chat_sessions(chat_key, limit=2)) == 2
+    # /resume moves a session into the chat it continues in, numbered next there; moving it again in place keeps it.
+    assert db.move_chat_session(other_chat, cids[1]) == 2
+    assert db.chat_key_for_conversation(cids[1]) == other_chat
+    assert db.move_chat_session(other_chat, cids[1]) == 2
+    assert db.ensure_chat_session(chat_key, cids[2]) == 3
 
 
 def test_new_and_resume_commands_keep_running_turns_and_launch_or_switch(admin, fake_run, monkeypatch):
@@ -863,35 +862,54 @@ def test_new_and_resume_commands_keep_running_turns_and_launch_or_switch(admin, 
     assert res.ok and res.turn is not None and res.turn.new_session and res.turn.prompt == "fresh prompt"
     assert res.turn.conversation_id not in (c1, c2) and not stopped
 
-    # /resume with no args lists choices, marking running c1 with ● and active c2 with ✓.
+    # /resume starts a throwaway search turn, not a turn of any session: its prompt carries the query and the
+    # person's recent sessions as candidates, and the chat's active session is left alone.
+    res = asyncio.run(commands.execute_command(cfg, "resume", '"pool pump"', chat_key=chat_key, active_conversation_id=c2, actor=actor))
+    assert res.ok and res.turn is not None and res.turn.resume_search and not res.turn.new_session
+    assert res.turn.conversation_id not in (c1, c2) and not stopped
+    assert "Query: pool pump" in res.turn.prompt and c2 in res.turn.prompt and "resume-session" in res.turn.prompt
+    assert res.turn.user_event["text"] == "/resume pool pump"
+    assert db.get_chat_state(chat_key)["active_conversation_id"] is None
     res = asyncio.run(commands.execute_command(cfg, "resume", "", chat_key=chat_key, active_conversation_id=c2, actor=actor))
-    assert res.ok and len(res.choices) == 2
-    labels = {c.command: c.label for c in res.choices}
-    assert labels[f"/resume {s1}"].startswith("● #1") and labels[f"/resume {s2}"].startswith("✓ #2")
-
-    # /resume # switches active session without launching a turn.
-    res = asyncio.run(commands.execute_command(cfg, "resume", f"#{s1}", chat_key=chat_key, active_conversation_id=c2, actor=actor))
-    assert res.ok and res.turn is None and res.conversation_id == c1
-    assert db.get_chat_state(chat_key)["active_conversation_id"] == c1
-
-    # /resume # "prompt" launches/steers a turn in that session and flags switched_session.
-    res = asyncio.run(commands.execute_command(cfg, "resume", f'{s2} "follow up"', chat_key=chat_key, active_conversation_id=c1, actor=actor))
-    assert res.ok and res.turn is not None and res.turn.conversation_id == c2 and res.turn.prompt == "follow up"
-    assert res.turn.switched_session and not res.turn.new_session
-
-    # Bad syntax and unknown number fail cleanly.
-    assert not asyncio.run(commands.execute_command(cfg, "resume", "abc", chat_key=chat_key, active_conversation_id=c1, actor=actor)).ok
-    assert not asyncio.run(commands.execute_command(cfg, "resume", "999", chat_key=chat_key, active_conversation_id=c1, actor=actor)).ok
+    assert res.turn.resume_search and "Query: (none" in res.turn.prompt and res.turn.user_event["text"] == "/resume"
 
 
-def test_web_resume_command_switches_conversation(admin_client, admin):
+def test_web_resume_search_switches_to_the_picked_session(admin_client, admin, monkeypatch):
+    from pris.channels.web import app as web_app_mod
+    from pris.core import runtime
+
     chat_key = f"web:{admin.id}"
-    c1 = str(uuid.uuid4())
-    db.create_conversation(c1, "web", admin.id, "web topic", "m")
-    seq = db.ensure_chat_session(chat_key, c1)
-    r = admin_client.post("/api/chat", json={"message": f"/resume {seq}"})
+    picked = str(uuid.uuid4())
+    db.create_conversation(picked, "telegram", admin.id, "pool pump", "m")
+    searches = []
+
+    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None, abliterated=False):
+        db.create_conversation(conversation_id, source, actor.user_id, user_event["text"], "m")
+        db.append_event(conversation_id, user_event)
+        db.append_event(conversation_id, {"type": "text", "agent": None, "text": "resumed pool pump", "msg_id": "m1"})
+        searches.append((conversation_id, effort))
+        return runtime.Started(conversation_id, 0, False, {}, "m", effort)
+
+    async def fake_follow(conversation_id, after, heartbeat=None):
+        # The search turn's resume_session tool records the pick while the turn runs.
+        db.set_resume_pick(conversation_id, picked)
+        for seq, event in db.conversation_events_with_seq(conversation_id, after):
+            yield event | {"seq": seq}
+
+    monkeypatch.setattr(web_app_mod, "start_or_steer", fake_start_or_steer)
+    monkeypatch.setattr(web_app_mod, "follow", fake_follow)
+    r = admin_client.post("/api/chat", json={"message": "/resume pool"})
     assert r.status_code == 200
-    assert f'"type": "conversation", "id": "{c1}"' in r.text and f"resumed session {seq}" in r.text
+    frames = [json.loads(line.removeprefix("data: ")) for line in r.text.splitlines() if line.startswith("data: ")]
+    search_id, effort = searches[0]
+    assert effort == "low"
+    # The search's own user event is left out, and the stream ends by switching to the picked session.
+    assert [f["type"] for f in frames] == ["text", "conversation"] and frames[-1]["id"] == picked
+    assert db.get_chat_state(chat_key)["active_conversation_id"] == picked
+    assert db.chat_key_for_conversation(picked) == chat_key and db.chat_key_for_conversation(search_id) is None
+    # The throwaway search stays out of the conversation lists and of session search.
+    assert search_id not in [c["id"] for c in db.list_conversations(user_id=admin.id)]
+    assert db.search_sessions("resumed", limit=5, user_id=None, exclude_conversation_id=picked) == []
 
 
 def test_voice_checks_new_session_on_idle_and_skips_when_busy(monkeypatch):

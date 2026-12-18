@@ -19,18 +19,18 @@ Top-level under `$PRIS_ROOT/src`:
 - `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`) and standalone restart/rollback helper (`pris-restart`).
 - `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `non-admin.md`, `worker*.md`, `tool-*.md`, message wrappers).
 - `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `MEMORY.md`) for `pris init`.
-- `skills/`: shipped read-only skills (`pris-development/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
+- `skills/`: shipped read-only skills (such as `pris-development/SKILL.md` and `resume-session/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
 
 Python package `pris/`:
-- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|user> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation, Telegram stale-topic cleanup loop).
+- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|user> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
 - `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
 - `pris/passwd.py`: account CLI (`python -m pris useradd ...`).
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
-- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `usage` (per-turn tokens and cost), `users` (accounts and the built-ins `voice` and `guest`), search and window queries.
+- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `resume_searches` (/resume search turns and the session picked), `usage` (per-turn tokens and cost), `users` (accounts; system actors such as `voice` have no row), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications, prompt rewind (`check_rewind`, `rewind_conversation`, `stop_and_wait`, `load_event_images`), `follow` (stored events with their `seq`).
-- `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [# [prompt]]`, `/stop`, `/retry [new text]`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
+- `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [words]` (a throwaway search turn that lets the person pick an earlier session, with the shipped `resume-session` skill), `/stop`, `/retry [new text]`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
 - `pris/core/brain.py`: brain git versioning, disallowed-edit revert, skill categories (`SKILL_CATEGORY_DIRS`, `skill_dirs`), skill CRUD/enable-disable, prompt override helpers.
 - `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`) and skill origins.
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
@@ -46,7 +46,7 @@ Python package `pris/`:
 - `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).
 - `pris/channels/web/static/admin/`: admin panel hash-routed SPA (tabs include `#usage`, `#memory`, `#inbox`; `index.html`, `admin.css`, `admin.js`).
 - `pris/channels/telegram/bot.py`: aiogram bot, user auth, commands, inline keyboards, turn delivery (`deliver_turn_to_chat`, `run_continuation`), DM threaded-mode topics (`_open_topic`: a message in "All" opens a named topic).
-- `pris/channels/telegram/topics.py`: topic titles from the `chat` subagent model (`generate_topic_title`, `prompts/topic-title.md`) and `topic_cleanup_loop` (an hourly `DeleteForumTopic` of DM topics idle past `telegram.stale_topic_days`; transcripts stay in SQLite).
+- `pris/channels/telegram/topics.py`: topic titles from the `chat` subagent model (`generate_topic_title`, `prompts/topic-title.md`).
 - `pris/channels/telegram/format.py`: answers as Telegram Rich Markdown, chunking, admin notices.
 - `pris/channels/telegram/progress.py`: the live step view of a turn (a draft in a private chat, an edited message elsewhere) and the folded trail under its answer.
 - `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`), late-reply webhook announcer, `voice.follow_up` webhook for replies that end with a question, and request merging (`voice.merge_seconds`, `voice.confirm_seconds`); every voice turn runs as the system user `voice`.
@@ -54,12 +54,12 @@ Python package `pris/`:
 - `pris/channels/cron.py`: cron job scheduler loop, transcript formatter, `run_reflection`, `start_reflection_now`, `reflection_loop`.
 - `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_IS_ADMIN` and `PRIS_CHANNEL`.
 - `pris/tools/interaction.py`: `ask_user` tool (`mcp__pris__ask_user`, interactive channels `web` and `telegram` only).
-- `pris/tools/sessions.py`: `session_search` tool (every conversation with `search_all`, the caller's own with `search_own`).
-- `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools (the caller owns what it creates and sees only its own jobs without `reminders_all`).
+- `pris/tools/sessions.py`: `session_search` tool (every conversation for an admin, the caller's own otherwise; never the searching conversation or /resume searches) and `resume_session` (registered only in a /resume search turn).
+- `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools (the caller owns what it creates; an admin sees every job, anybody else only their own).
 - `pris/tools/telegram.py`: `send_telegram` tool.
 - `pris/tools/speech.py`: `speak_tts` tool.
 - `pris/tools/system.py`: `restart_when_idle` tool (admins only).
-- `pris/tools/purchases.py`: `request_purchase_approval` tool (people with a purchase limit; Telegram buttons to admins, blocks like `ask_user`).
+- `pris/tools/purchases.py`: `request_purchase_approval` tool (non-admins, when Telegram is configured; Telegram buttons to admins, blocks like `ask_user`).
 
 ## Rules and Verification Checks
 

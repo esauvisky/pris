@@ -344,3 +344,86 @@ def test_long_lived_topic_conversation_still_feeds_nightly_reflection(admin):
     assert "Persistent Topic" in md
     assert "new lesson learned today" in md
     assert "old turn from 3 days ago" not in md
+
+
+def _resume_fakes(monkeypatch, bot, picked: str | None):
+    """Like _fakes, plus a delivery that plays the search turn: its resume_session tool records `picked`."""
+    rec = _fakes(monkeypatch, bot, titles=[])
+
+    async def fake_deliver(b, cur_cfg, chat_id, topic_id, started, *, reply_to, session_number, new_session, switched_session):
+        rec.delivered.append((chat_id, topic_id, started.conversation_id, session_number))
+        if picked is not None:
+            db.set_resume_pick(started.conversation_id, picked)
+
+    monkeypatch.setattr(tg_bot, "deliver_turn_to_chat", fake_deliver)
+    return rec
+
+
+def test_resume_in_a_plain_chat_switches_it_to_the_picked_session(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    cfg.telegram.topics = False
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    uid = int(admin.telegram_id)
+    picked = str(uuid.uuid4())
+    db.create_conversation(picked, "web", admin.id, "pool pump", "m")
+    rec = _resume_fakes(monkeypatch, bot, picked)
+    cmd_handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_command")
+    db.set_chat_state(str(uid), clear_conversation=True)
+
+    async def play():
+        await cmd_handler(_tg_msg(uid, message_id=500, text="/resume pool"))
+        search = rec.started[0][0]
+        # The search runs in the chat it was typed in, as a throwaway turn that is not a session of it.
+        assert rec.delivered == [(uid, None, search, None)] and db.chat_key_for_conversation(search) is None
+        assert db.get_chat_state(str(uid))["active_conversation_id"] == picked
+        assert db.chat_key_for_conversation(picked) == str(uid)
+        assert rec.sent[-1].text.startswith("resumed session ") and rec.sent[-1].text.endswith(": pool pump")
+
+    asyncio.run(play())
+
+
+def test_resume_in_topics_mode_opens_the_picked_sessions_topic(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    uid = int(admin.telegram_id)
+    picked = str(uuid.uuid4())
+    db.create_conversation(picked, "telegram", admin.id, "Garage Door Sensor", "m")
+    rec = _resume_fakes(monkeypatch, bot, picked)
+    cmd_handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_command")
+    all_state = db.get_chat_state(str(uid))
+
+    async def play():
+        # Typed in All: All is not refused; a session without a live topic gets one, named after it.
+        await cmd_handler(_tg_msg(uid, message_id=510, text="/resume garage"))
+        tid = rec.created[0][2]
+        assert rec.created == [(uid, "Garage Door Sensor", tid)]
+        assert db.get_chat_state(f"{uid}:{tid}")["active_conversation_id"] == picked
+        assert db.chat_key_for_conversation(picked) == f"{uid}:{tid}"
+        assert f"https://t.me/pris_test_bot/{tid}" in rec.sent[-1].text
+        assert db.get_chat_state(str(uid)) == all_state
+
+        # Resumed again: its live topic is linked, no second one is opened.
+        await cmd_handler(_tg_msg(uid, message_id=511, text="/resume garage"))
+        assert len(rec.created) == 1 and f"https://t.me/pris_test_bot/{tid}" in rec.sent[-1].text
+
+    asyncio.run(play())
+
+
+def test_resume_without_a_pick_changes_nothing(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    cfg.telegram.topics = False
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    uid = int(admin.telegram_id)
+    rec = _resume_fakes(monkeypatch, bot, None)
+    cmd_handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_command")
+    before = db.get_chat_state(str(uid))
+
+    async def play():
+        await cmd_handler(_tg_msg(uid, message_id=520, text="/resume nothing like this"))
+        assert len(rec.delivered) == 1 and not rec.sent and not rec.created
+        assert db.get_chat_state(str(uid)) == before
+
+    asyncio.run(play())

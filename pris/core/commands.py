@@ -14,7 +14,7 @@ COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]+)(?:@\S+)?(?:\s+(.*))?$", re.DOTALL)
 
 KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("new", "New session"),
-    ("resume", "Resume a session"),
+    ("resume", "Find and resume a session"),
     ("stop", "Stop current run"),
     ("retry", "Retry or edit last turn"),
     ("model", "Show or switch model"),
@@ -24,6 +24,9 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("restart", "Restart the gateway"),
 )
 ADMIN_COMMANDS: frozenset[str] = frozenset({"model", "effort", "restart"})
+RESUME_RECENT_SESSIONS = 12
+# A /resume search only reads its candidates and asks: it needs little thinking.
+RESUME_EFFORT = "low"
 
 
 def _strip_prompt_quotes(text: str) -> str:
@@ -49,7 +52,8 @@ class CommandTurn:
     undone: bool = False  # True for /retry (web UI removes the replaced turn)
     edited: bool = False  # True for /retry <new text> (prompt text was replaced)
     new_session: bool = False  # True for /new <prompt>
-    switched_session: bool = False  # True for /resume <#> <prompt> targeting another session
+    # True for /resume: a throwaway turn that searches the earlier sessions; the channel switches to the one picked.
+    resume_search: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,10 +61,8 @@ class CommandResult:
     reply: str
     ok: bool = True
     reset_conversation: bool = False
-    # Set by /resume <#> without a prompt: the chat switches to this conversation.
-    conversation_id: str | None = None
     choices: tuple[Choice, ...] = ()
-    # Set by /retry, /new <prompt>, and /resume <#> <prompt>: channel starts or steers this turn.
+    # Set by /retry, /new <prompt>, and /resume: channel starts or steers this turn.
     turn: CommandTurn | None = None
 
 
@@ -119,43 +121,27 @@ async def execute_command(
         )
 
     if cmd == "resume":
-        if not args:
-            sessions = db.recent_chat_sessions(chat_key, limit=10)
-            if not sessions:
-                return CommandResult(reply="no sessions to resume.")
-            choices = tuple(
-                Choice(
-                    ("✓ " if s["conversation_id"] == active_conversation_id else "")
-                    + ("● " if is_running(s["conversation_id"]) else "")
-                    + f"#{s['seq']} · {s['title'][:36]}",
-                    f"/resume {s['seq']}",
-                )
-                for s in sessions
-            )
-            return CommandResult(reply="sessions:", choices=choices)
-        match = re.fullmatch(r"#?(\d+)(?:\s+(.*))?", args, re.DOTALL)
-        if match is None or int(match.group(1)) < 1:
-            return CommandResult(reply="usage: /resume <number> [prompt]", ok=False)
-        seq = int(match.group(1))
-        prompt = _strip_prompt_quotes("" if match.group(2) is None else match.group(2))
-        row = db.chat_session_by_number(chat_key, seq)
-        if row is None:
-            return CommandResult(reply=f"session {seq} not found.", ok=False)
-        target_id = row["conversation_id"]
-        db.set_chat_state(chat_key, active_conversation_id=target_id)
-        if not prompt:
-            return CommandResult(
-                reply=f"resumed session {seq}: {row['title']}",
-                conversation_id=target_id,
-            )
+        query = _strip_prompt_quotes(args)
+        recent = db.list_conversations(limit=RESUME_RECENT_SESSIONS, user_id=actor.user_id)
+        sessions = "\n".join(
+            f"- {c['id']} | {c['title']} | {datetime.fromtimestamp(c['last_activity_at'], tz=cfg.timezone).strftime('%d/%m %H:%M')}"
+            for c in recent
+        )
+        prompt = load_prompt(
+            "resume-search",
+            query=query,
+            query_or_none=query if query else "(none: offer the most recent sessions)",
+            sessions=sessions if sessions else "(none)",
+        )
+        text = f"/resume {query}".rstrip()
         return CommandResult(
             reply="",
             turn=CommandTurn(
-                conversation_id=target_id,
+                conversation_id=str(uuid.uuid4()),
                 prompt=prompt,
                 images=[],
-                user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
-                switched_session=target_id != active_conversation_id,
+                user_event={"type": "user", "text": text, "images": [], "files": [], "at": time.time()},
+                resume_search=True,
             ),
         )
 

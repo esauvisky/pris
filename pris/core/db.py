@@ -176,6 +176,12 @@ CREATE TABLE IF NOT EXISTS telegram_topics (
     PRIMARY KEY (chat_id, topic_id)
 );
 CREATE INDEX IF NOT EXISTS telegram_topics_active ON telegram_topics (deleted_at, last_activity_at);
+-- A /resume turn: a throwaway conversation that searches the earlier sessions and records the one picked.
+-- Kept for usage and audit, left out of session search and the conversation lists.
+CREATE TABLE IF NOT EXISTS resume_searches (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
+    target_id       TEXT REFERENCES conversations (id)  -- NULL until the person picks a session
+);
 """
 
 class _ThreadLocalConn:
@@ -268,7 +274,8 @@ def list_conversations(
     if user_id is not None:
         clauses.append("user_id = ?")
         params.append(user_id)
-    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    clauses.append("id NOT IN (SELECT conversation_id FROM resume_searches)")
+    where = f"WHERE {' AND '.join(clauses)} "
     params.extend((limit, offset))
     rows = _conn.execute(
         "SELECT id, source, user_id, title, model, created_at, last_activity_at "
@@ -302,7 +309,7 @@ def search_conversations(
     if limit <= 0:
         return []
     match = "text : (" + " ".join('"' + t.replace('"', '""') + '"' for t in terms) + ")"
-    clauses = ["events_fts MATCH ?"]
+    clauses = ["events_fts MATCH ?", "c.id NOT IN (SELECT conversation_id FROM resume_searches)"]
     params: list = [match]
     if source is not None:
         clauses.append("c.source = ?")
@@ -412,12 +419,14 @@ def delete_events_from(conversation_id: str, from_seq: int) -> None:
         raise
 
 
-def search_sessions(query: str, limit: int = 15, user_id: str | None = None) -> list[dict]:
+def search_sessions(query: str, *, limit: int, user_id: str | None, exclude_conversation_id: str) -> list[dict]:
+    """Past conversation text matching every word of `query`, newest first. `exclude_conversation_id` is the
+    searching conversation itself; /resume search turns are left out too."""
     # Raw text is not valid FTS5 syntax ("wi-fi" parses as column "fi"), so each word is matched as a quoted phrase.
     match = "text : (" + " ".join('"' + t.replace('"', '""') + '"' for t in query.split()) + ")"
     # user_id is None for search_all (all conversations) and set for search_own (caller's own only).
     user_filter = "" if user_id is None else "AND c.user_id = ?"
-    params = (match, limit) if user_id is None else (match, user_id, limit)
+    params = (match, exclude_conversation_id, limit) if user_id is None else (match, exclude_conversation_id, user_id, limit)
     rows = _conn.execute(
         f"""
         SELECT events_fts.conversation_id, c.source, c.user_id, c.title, events_fts.role,
@@ -425,7 +434,8 @@ def search_sessions(query: str, limit: int = 15, user_id: str | None = None) -> 
                events_fts.ts
         FROM events_fts
         JOIN conversations c ON c.id = events_fts.conversation_id
-        WHERE events_fts MATCH ? {user_filter}
+        WHERE events_fts MATCH ? AND c.id != ?
+          AND c.id NOT IN (SELECT conversation_id FROM resume_searches) {user_filter}
         ORDER BY events_fts.ts DESC
         LIMIT ?
         """,
@@ -1260,35 +1270,8 @@ def chat_session_number(conversation_id: str) -> int | None:
     return None if row is None else row["seq"]
 
 
-def chat_session_by_number(chat_key: str, seq: int) -> dict | None:
-    """The numbered session `{seq, conversation_id, title, last_activity_at}` of `chat_key`, or None."""
-    row = _conn.execute(
-        """
-        SELECT cs.seq, cs.conversation_id, c.title, c.last_activity_at
-        FROM chat_sessions cs
-        JOIN conversations c ON c.id = cs.conversation_id
-        WHERE cs.chat_key = ? AND cs.seq = ?
-        """,
-        (chat_key, seq),
-    ).fetchone()
-    return None if row is None else dict(row)
 
 
-def recent_chat_sessions(chat_key: str, *, limit: int) -> list[dict]:
-    """Newest numbered sessions of `chat_key` as `{seq, conversation_id, title, last_activity_at}`,
-    ordered by `last_activity_at DESC`."""
-    rows = _conn.execute(
-        """
-        SELECT cs.seq, cs.conversation_id, c.title, c.last_activity_at
-        FROM chat_sessions cs
-        JOIN conversations c ON c.id = cs.conversation_id
-        WHERE cs.chat_key = ?
-        ORDER BY c.last_activity_at DESC
-        LIMIT ?
-        """,
-        (chat_key, limit),
-    ).fetchall()
-    return [dict(r) for r in rows]
 
 
 def recent_messages(conversation_id: str, limit: int) -> list[tuple[str, str]]:
@@ -1468,3 +1451,57 @@ def take_link_code(code: str) -> str | None:
     if row is None or row["expires_at"] <= time.time():
         return None
     return row["session_id"]
+
+
+def start_resume_search(conversation_id: str) -> None:
+    """Marks `conversation_id` as a /resume search turn. Its row must exist (start_or_steer creates it)."""
+    _conn.execute("INSERT INTO resume_searches (conversation_id) VALUES (?)", (conversation_id,))
+
+
+def is_resume_search(conversation_id: str) -> bool:
+    row = _conn.execute("SELECT 1 FROM resume_searches WHERE conversation_id = ?", (conversation_id,)).fetchone()
+    return row is not None
+
+
+def set_resume_pick(conversation_id: str, target_id: str) -> None:
+    cur = _conn.execute(
+        "UPDATE resume_searches SET target_id = ? WHERE conversation_id = ?", (target_id, conversation_id)
+    )
+    if cur.rowcount == 0:
+        raise KeyError(conversation_id)
+
+
+def finish_resume_search(conversation_id: str) -> str | None:
+    """Ends /resume search `conversation_id` once its turn is over: returns the session picked, or None when none
+    was. Its Telegram messages are forgotten, so a reply to one of them is a new message, not a turn of the search."""
+    row = _conn.execute("SELECT target_id FROM resume_searches WHERE conversation_id = ?", (conversation_id,)).fetchone()
+    if row is None:
+        raise KeyError(conversation_id)
+    _conn.execute("DELETE FROM telegram_messages WHERE conversation_id = ?", (conversation_id,))
+    return row["target_id"]
+
+
+def move_chat_session(chat_key: str, conversation_id: str) -> int:
+    """Makes `conversation_id` a numbered session of `chat_key`, where /resume continues it, and returns its number
+    there: its own when it already is one, else the next one (it leaves the chat it was numbered in, if any)."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute(
+            "SELECT chat_key, seq FROM chat_sessions WHERE conversation_id = ?", (conversation_id,)
+        ).fetchone()
+        if row is not None and row["chat_key"] == chat_key:
+            _conn.execute("COMMIT")
+            return row["seq"]
+        next_seq = _conn.execute(
+            "SELECT coalesce(max(seq), 0) + 1 FROM chat_sessions WHERE chat_key = ?", (chat_key,)
+        ).fetchone()[0]
+        _conn.execute("DELETE FROM chat_sessions WHERE conversation_id = ?", (conversation_id,))
+        _conn.execute(
+            "INSERT INTO chat_sessions (chat_key, seq, conversation_id) VALUES (?, ?, ?)",
+            (chat_key, next_seq, conversation_id),
+        )
+        _conn.execute("COMMIT")
+        return next_seq
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise

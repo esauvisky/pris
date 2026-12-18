@@ -51,6 +51,7 @@ from pris.core import db, decision, users, websessions
 from pris.core.commands import (
     COMMAND_RE,
     KNOWN_COMMANDS,
+    RESUME_EFFORT,
     Choice,
     CommandResult,
     execute_command,
@@ -149,11 +150,9 @@ def _clear_overrides(chat_key: str) -> None:
 
 def _all_refusal(topics_on: bool, msg: Message, cmd: str) -> str | None:
     """The reply to a command that acts on a session, typed in "All": there every message opens a topic, so All has
-    no session of its own to resume, stop or retry. None for any other command or place."""
+    no session of its own to stop or retry. None for any other command or place."""
     if not _opens_topic(topics_on, msg):
         return None
-    if cmd == "resume":
-        return "sessions are topics here: open the topic to continue it."
     if cmd in ("stop", "retry"):
         return f"turns run in topics here: send /{cmd} in the topic."
     return None
@@ -550,6 +549,39 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
+    async def _resume_session(cur_cfg: Config, msg: Message, ck: str, target: str) -> None:
+        """Switches the chat msg came from to `target`, the session picked by a /resume search. In topics mode a
+        session lives in a topic: the reply links to its topic, opened now when it has none."""
+        title = db.get_conversation(target)["title"]
+        if msg.chat.type != "private" or not topics_on:
+            seq = db.move_chat_session(ck, target)
+            db.set_chat_state(ck, active_conversation_id=target)
+            await reply_plain(bot, msg, f"resumed session {seq}: {title}")
+            return
+        topic = db.live_dm_topic_of_conversation(target)
+        if topic is not None and topic["chat_id"] == msg.chat.id:
+            new_tid = topic["topic_id"]
+        else:
+            created = await send_api(bot, CreateForumTopic(chat_id=msg.chat.id, name=title[:128]))
+            new_tid = created.message_thread_id
+            db.upsert_telegram_topic(msg.chat.id, new_tid, name=title[:128])
+            new_ck = _key(msg.chat.id, new_tid)
+            db.move_chat_session(new_ck, target)
+            db.set_chat_state(new_ck, active_conversation_id=target)
+        me = await bot.me()
+        link = f"https://t.me/{me.username}/{new_tid}"
+        await send_api(
+            bot,
+            SendMessage(
+                chat_id=msg.chat.id,
+                message_thread_id=_topic_id(msg),
+                text=f'resumed in <a href="{link}">{html.escape(title)}</a>',
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+                reply_parameters=ReplyParameters(message_id=msg.message_id, allow_sending_without_reply=True),
+            ),
+        )
+
     async def _exec_command(cur_cfg: Config, ck: str, cmd: str, args: str, actor: Actor) -> CommandResult:
         st = db.get_chat_state(ck)
         conv_id = None if st is None else st["active_conversation_id"]
@@ -634,6 +666,41 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         if refusal is not None:
             await reply_plain(bot, msg, refusal)
             return
+        if cmd == "resume":
+            actor = users.actor_for_user(user)
+            turn = (await _exec_command(cur_cfg, ck, cmd, args, actor)).turn
+            # A throwaway turn, not a session of this chat: it is never numbered or made the chat's active one.
+            started = await start_or_steer(
+                cur_cfg,
+                turn.conversation_id,
+                source="telegram",
+                actor=actor,
+                prompt=turn.prompt,
+                images=turn.images,
+                user_event=turn.user_event,
+                model=None,
+                effort=RESUME_EFFORT,
+            )
+            db.start_resume_search(turn.conversation_id)
+            _collecting[turn.conversation_id] += 1
+            try:
+                await deliver_turn_to_chat(
+                    bot,
+                    cur_cfg,
+                    msg.chat.id,
+                    tid,
+                    started,
+                    reply_to=msg.message_id,
+                    session_number=None,
+                    new_session=False,
+                    switched_session=True,
+                )
+            finally:
+                _collecting[turn.conversation_id] -= 1
+            target = db.finish_resume_search(turn.conversation_id)
+            if target is not None:
+                await _resume_session(cur_cfg, msg, ck, target)
+            return
         if cmd == "new" and msg.chat.type == "private" and topics_on:
             s = args.strip()
             prompt = s[1:-1].strip() if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1] else s
@@ -681,11 +748,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             finally:
                 _collecting[started.conversation_id] -= 1
             return
-        if cmd in ("new", "resume", "retry"):
+        if cmd in ("new", "retry"):
             started: Started | None = None
             session_number = 0
             turn_new = False
-            turn_switched = False
             async with chat_locks.setdefault(ck, asyncio.Lock()):
                 res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
                 if res.turn is not None:
@@ -737,7 +803,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         return
                     _collecting[turn.conversation_id] += 1
                     turn_new = turn.new_session
-                    turn_switched = turn.new_session or turn.switched_session
             if started is not None:
                 await _deliver_turn(
                     cur_cfg,
@@ -746,7 +811,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     started,
                     session_number=session_number,
                     new_session=turn_new,
-                    switched_session=turn_switched,
+                    switched_session=turn_new,
                 )
                 return
         else:
@@ -846,7 +911,11 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             await callback.answer(refusal, show_alert=True)
             return
         ck = _chat_key(msg)
-        if cmd in ("new", "resume", "retry"):
+        if cmd == "resume":
+            # Only buttons of the old numbered /resume list carry it; the search runs from a typed /resume.
+            await callback.answer("send /resume <words> to search your sessions.", show_alert=True)
+            return
+        if cmd in ("new", "retry"):
             async with chat_locks.setdefault(ck, asyncio.Lock()):
                 res = await _exec_command(cur_cfg, ck, cmd, args, users.actor_for_user(user))
         else:

@@ -3,6 +3,7 @@ import os
 
 from mcp.server.mcpserver import MCPServer
 
+from pris.core import db
 from pris.core.config import INTERACTIVE_CHANNELS, load_config
 from pris.tools import classify, cron, interaction, purchases, sessions, speech, system, telegram, topics
 
@@ -18,10 +19,14 @@ def build_server() -> MCPServer:
     is_admin = {"1": True, "0": False}[os.environ["PRIS_IS_ADMIN"]]
     cfg = load_config()
     # An admin searches every conversation, anybody else their own.
-    sessions.register(mcp, cfg, user_id=None if is_admin else user_id)
+    sessions.register(mcp, cfg, own_conversation_id=conversation_id, user_id=None if is_admin else user_id)
     # Clarifying questions exist on interactive channels only, for everyone.
     if channel in INTERACTIVE_CHANNELS:
         interaction.register(mcp, cfg, conversation_id=conversation_id)
+        if db.is_resume_search(conversation_id):
+            sessions.register_resume(
+                mcp, cfg, own_conversation_id=conversation_id, user_id=None if is_admin else user_id
+            )
     if is_admin:
         system.register(mcp, cfg, conversation_id=conversation_id, user_name=user_name)
     # Each tool module below also needs its config section.

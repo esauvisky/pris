@@ -85,3 +85,17 @@ def test_tool_server_tools_by_role(admin, member, is_admin, has, lacks):
     assert has in result.stdout and lacks not in result.stdout
     for everyone in ("session_search", "cron_add", "send_telegram", "ask_user"):
         assert everyone in result.stdout
+    assert "resume_session" not in result.stdout
+
+
+def test_only_a_resume_search_turn_gets_resume_session(admin):
+    from pris.core import db
+
+    options, _ = options_for(users.actor_for_user(admin), "telegram")
+    env = pris_env(options)
+    db.create_conversation(env["PRIS_CONVERSATION_ID"], "telegram", admin.id, "/resume pool", "m")
+    db.start_resume_search(env["PRIS_CONVERSATION_ID"])
+    code = "import asyncio; from pris.tools.server import build_server; print(sorted(t.name for t in asyncio.run(build_server().list_tools())))"
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-800:]
+    assert "resume_session" in result.stdout and "ask_user" in result.stdout
