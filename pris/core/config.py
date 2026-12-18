@@ -1351,10 +1351,14 @@ def _update_config_sections(patch: dict) -> Config:
                 api_key = cfg.voice.api_key
             elif not isinstance(api_key, str) or not api_key:
                 raise ValueError("voice.api_key must not be empty")
+            admin = voice["admin"] if "admin" in voice else False
+            if not isinstance(admin, bool):
+                raise ValueError("voice.admin must be a boolean")
             new_voice: dict = {
                 "host": _require_nonempty_str(voice["host"], "voice.host"),
                 "port": _require_port(voice["port"], "voice.port"),
                 "api_key": api_key,
+                "admin": admin,
             }
             _optional_seconds(voice, "wait_seconds", "voice", new_voice)
             _optional_seconds(voice, "merge_seconds", "voice", new_voice)
