@@ -5,13 +5,14 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
 from aiogram.types import FSInputFile
 
 from pris.channels.telegram.format import clip, one_line, send_admin_notices, send_answer
-from pris.core import brain, db, status, users
+from pris.core import brain, db, decision, status, users
 from pris.core.config import (
     BRAIN_DIR,
     SKILLS_DIR,
@@ -20,13 +21,16 @@ from pris.core.config import (
     load_prompt,
     scrub_secrets,
 )
-from pris.core.runtime import collect_turn_output, ensure_conv_dirs, start_or_steer
+from pris.core.runtime import collect_turn_output, ensure_conv_dirs, is_running, start_or_steer
 
 log = logging.getLogger("pris.cron")
 
 # A cron turn whose final answer is exactly this token sends no text. prompts/cron.md tells the model about it.
 SILENCE_TOKEN = "[SILENT]"
 REFLECT_REVERT_PREFIX = "reverted disallowed brain changes: "
+# What reflection sees of an open topic it may close.
+TOPIC_MESSAGES = 20
+TOPIC_MESSAGE_CHARS = 1000
 
 _TOOL_SUMMARY_KEYS = (
     "command",
@@ -336,6 +340,45 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
     return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections)
 
 
+async def topics_to_review(cfg: Config, work_dir: Path) -> str:
+    """The reflect-topics block that offers the live bot-DM topics for closing, their newest messages written
+    to `work_dir`/topics.md; "" when there is none to offer. With the decision model's close use on, only the
+    topics it scores at its threshold or above are offered."""
+    # Topics exist only in Telegram threaded mode, which is optional by design.
+    if cfg.telegram is None or not cfg.telegram.topics:
+        return ""
+    now = time.time()
+    topics = [t for t in db.live_dm_topics() if not is_running(t["conversation_id"])]
+    # The decision model and its close use are optional by design: without them every topic is offered.
+    threshold = None if cfg.decision is None else cfg.decision.close_topic_probability
+    scores: dict[str, float] = {}
+    if threshold is not None:
+        for topic in topics:
+            scores[topic["conversation_id"]] = await decision.topic_close_probability(cfg, topic, now)
+        topics = [t for t in topics if scores[t["conversation_id"]] >= threshold]
+    if not topics:
+        return ""
+    tz = cfg.timezone
+    sections: list[str] = []
+    for topic in topics:
+        cid = topic["conversation_id"]
+        started = datetime.fromtimestamp(topic["created_at"], tz).strftime("%Y-%m-%d")
+        last = datetime.fromtimestamp(topic["last_activity_at"], tz).strftime("%Y-%m-%d")
+        score = "" if threshold is None else f", CLOSE {scores[cid]:.2f}"
+        lines = [f"## {topic['name']} ({cid}) started {started}, last message {last}{score}"]
+        lines.extend(f"{role}: {one_line(text, TOPIC_MESSAGE_CHARS)}" for role, text in db.recent_messages(cid, TOPIC_MESSAGES))
+        sections.append("\n".join(lines))
+    path = work_dir / "topics.md"
+    path.write_text(scrub_secrets("\n\n".join(sections), cfg.secret_values()), encoding="utf-8")
+    log.info("Reflection offers %d open topics for closing", len(topics))
+    return "\n\n" + load_prompt(
+        "reflect-topics",
+        topics_path=str(path),
+        count=str(len(topics)),
+        filter="" if threshold is None else load_prompt("reflect-topics-filter", threshold=f"{threshold:.2f}"),
+    )
+
+
 async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> ReflectionResult:
     """Runs nightly reflection once (serialized by an internal asyncio.Lock)."""
     async with _reflect_lock:
@@ -379,7 +422,7 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             users=str(BRAIN_DIR / "users"),
             skills=str(SKILLS_DIR),
             shipped_skills=", ".join(shipped) if shipped else "none",
-        )
+        ) + await topics_to_review(cfg, conv_dir / "work")
         log.info("Running nightly reflection %s (%d conversations, %s)", label, count, conversation_id)
         started = await start_or_steer(
             cfg,

@@ -13,6 +13,7 @@ READ_ONLY_TOOLS = frozenset({
     "mcp__pris__session_search",
     "mcp__pris__cron_list",
     "mcp__pris__ask_user",
+    "mcp__pris__classify",
 })
 
 # conversation id -> (monotonic time of the latest request, request count)

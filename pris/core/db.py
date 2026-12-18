@@ -1184,6 +1184,40 @@ def upsert_telegram_topic(chat_id: int, topic_id: int, *, name: str | None = Non
     return dict(row)
 
 
+# A private chat's id is the user's id, always positive; a group forum's id is negative, and its topics belong to
+# the group. A live bot-DM topic always has its session in chat_state: the turn that opens it records it there.
+_LIVE_DM_TOPICS = """
+    SELECT t.chat_id, t.topic_id, t.name, cs.active_conversation_id AS conversation_id,
+           c.created_at, c.last_activity_at
+    FROM telegram_topics t
+    JOIN chat_state cs ON cs.chat_key = t.chat_id || ':' || t.topic_id
+    JOIN conversations c ON c.id = cs.active_conversation_id
+    WHERE t.chat_id > 0 AND t.deleted_at IS NULL
+"""
+
+
+def live_dm_topics() -> list[dict]:
+    """Live bot-DM topics as `{chat_id, topic_id, name, conversation_id, created_at, last_activity_at}` (the
+    times of the topic's session), oldest activity first."""
+    rows = _conn.execute(_LIVE_DM_TOPICS + " ORDER BY c.last_activity_at ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def live_dm_topic_of_conversation(conversation_id: str) -> dict | None:
+    """The live bot-DM topic whose session `conversation_id` is (fields as live_dm_topics), or None."""
+    row = _conn.execute(_LIVE_DM_TOPICS + " AND cs.active_conversation_id = ?", (conversation_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def mark_telegram_topic_deleted(chat_id: int, topic_id: int) -> None:
+    """Marks the topic deleted on Telegram and clears its session from chat_state; the transcript stays."""
+    _conn.execute(
+        "UPDATE telegram_topics SET deleted_at = ? WHERE chat_id = ? AND topic_id = ?",
+        (time.time(), chat_id, topic_id),
+    )
+    set_chat_state(f"{chat_id}:{topic_id}", clear_conversation=True)
+
+
 def ensure_chat_session(chat_key: str, conversation_id: str) -> int:
     """Returns the per-chat session number (1, 2, 3...) of `conversation_id`, assigning the next one for
     `chat_key` on first sight. The conversation row must already exist."""

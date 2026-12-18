@@ -4,7 +4,7 @@ import os
 from mcp.server.mcpserver import MCPServer
 
 from pris.core.config import INTERACTIVE_CHANNELS, load_config
-from pris.tools import cron, interaction, purchases, sessions, speech, system, telegram
+from pris.tools import classify, cron, interaction, purchases, sessions, speech, system, telegram, topics
 
 
 def build_server() -> MCPServer:
@@ -34,6 +34,11 @@ def build_server() -> MCPServer:
     # An admin never needs an approval; approvals are sent over Telegram.
     if cfg.telegram is not None and not is_admin:
         purchases.register(mcp, cfg, conversation_id=conversation_id, user_id=user_id, user_name=user_name)
+    if cfg.decision is not None:
+        classify.register(mcp, cfg)
+    # Closing deletes a topic from somebody's Telegram: nightly reflection (an admin) and admins only.
+    if cfg.telegram is not None and cfg.telegram.topics and is_admin:
+        topics.register(mcp, cfg)
     return mcp
 
 

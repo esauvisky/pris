@@ -4158,6 +4158,9 @@ async function renderConfig(seq) {
   const ablProb = probInput(decOn && cfg.decision.abliterate_probability !== null ? cfg.decision.abliterate_probability : 0.5);
   const useAbl = decUse("Telegram and voice: run on the profile's abliterated model when a refusal or a worse answer is likely (a chat's /model still wins; set the model in Agents)", decOn && cfg.decision.abliterate_probability !== null,
     [el("div", { className: "field" }, el("label", { textContent: "Abliterated at ABLITERATED probability" }), ablProb)]);
+  const closeProb = probInput(decOn && cfg.decision.close_topic_probability !== null ? cfg.decision.close_topic_probability : 0.8);
+  const useClose = decUse("Nightly reflection: offer only the Telegram topics likely finished for closing (otherwise every open topic is offered)", decOn && cfg.decision.close_topic_probability !== null,
+    [el("div", { className: "field" }, el("label", { textContent: "Offer at CLOSE probability" }), closeProb)]);
   const effortBoxes = cfg.efforts.map((e) => {
     const box = el("input", { type: "checkbox", checked: decOn && cfg.decision.efforts !== null ? cfg.decision.efforts.includes(e) : ["low", "medium", "high"].includes(e) });
     return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
@@ -4184,6 +4187,7 @@ async function renderConfig(seq) {
     useFu.node,
     useAbl.node,
     useEf.node,
+    useClose.node,
   );
   decEnabled.addEventListener("change", () => { decFields.hidden = !decEnabled.checked; });
   const decSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save decision model" });
@@ -4224,6 +4228,7 @@ async function renderConfig(seq) {
                 voice_follow_up_probability: useFu.box.checked ? Number(fuProb.value) : null,
                 abliterate_probability: useAbl.box.checked ? Number(ablProb.value) : null,
                 efforts: useEf.box.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
+                close_topic_probability: useClose.box.checked ? Number(closeProb.value) : null,
               }
             : { enabled: false };
           cfg = await api("/api/admin/config", { method: "PUT", body: { decision: patch } });

@@ -206,6 +206,9 @@ class DecisionConfig:
     abliterate_probability: float | None
     # The efforts a Telegram or voice turn may get, picked per message; a chat's /effort override still wins.
     efforts: tuple[str, ...] | None
+    # Nightly reflection offers a live bot-DM topic for closing at this CLOSE probability or above, instead of
+    # offering every one.
+    close_topic_probability: float | None
 
 
 _KNOWN_SECTIONS = frozenset(
@@ -673,6 +676,7 @@ def _parse_decision(raw_dec) -> DecisionConfig:
         voice_opener=None if raw_opener is None else _parse_voice_opener_decision(raw_opener),
         voice_follow_up_probability=_optional_probability(raw_dec, "voice_follow_up_probability"),
         abliterate_probability=_optional_probability(raw_dec, "abliterate_probability"),
+        close_topic_probability=_optional_probability(raw_dec, "close_topic_probability"),
         # Kept in EFFORTS order, lowest first, whatever order the config lists them in.
         efforts=None if raw_efforts is None else tuple(e for e in EFFORTS if e in raw_efforts),
         refresh=None if raw_refresh is None else DecisionRefreshConfig(
@@ -967,6 +971,7 @@ def masked_config_view(cfg: Config) -> dict:
             "voice_follow_up_probability": cfg.decision.voice_follow_up_probability,
             "abliterate_probability": cfg.decision.abliterate_probability,
             "efforts": None if cfg.decision.efforts is None else list(cfg.decision.efforts),
+            "close_topic_probability": cfg.decision.close_topic_probability,
             "refresh": None if refresh is None else {
                 "url": refresh.url,
                 "device_url": refresh.device_url,
@@ -1401,6 +1406,7 @@ def _update_config_sections(patch: dict) -> Config:
             fields = (
                 "url", "model", "access_token", "refresh", "voice_new_probability",
                 "voice_opener", "voice_follow_up_probability", "abliterate_probability", "efforts",
+                "close_topic_probability",
             )
             for field in fields:
                 if field not in dec:

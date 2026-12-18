@@ -1,0 +1,1 @@
+Close a finished Telegram topic: delete it from the person's Telegram DM. `conversation_id` is the topic's session. The transcript stays in the history and session search. Fails for a conversation that is not an open topic, or whose turn is running.

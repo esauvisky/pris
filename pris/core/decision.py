@@ -1,4 +1,5 @@
 import asyncio
+import fcntl
 import logging
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
@@ -6,7 +7,15 @@ from urllib.parse import urljoin
 import httpx
 
 from pris.core import db, users
-from pris.core.config import Config, DecisionConfig, load_config, load_prompt, scrub_secrets, store_decision_tokens
+from pris.core.config import (
+    DATA_DIR,
+    Config,
+    DecisionConfig,
+    load_config,
+    load_prompt,
+    scrub_secrets,
+    store_decision_tokens,
+)
 
 log = logging.getLogger("pris.decision")
 
@@ -18,6 +27,9 @@ HISTORY_ENTRY_CHARS = 300
 MESSAGE_CHARS = 1500
 
 _refresh_lock = asyncio.Lock()
+# The per-turn tool server (mcp__pris__classify) calls the model from its own process: this file lock keeps two
+# processes from spending the same refresh token.
+REFRESH_LOCK_PATH = DATA_DIR / "decision-refresh.lock"
 _alert_lock = asyncio.Lock()
 # The access token the last signed-out alert was sent for: one alert per login, not one per failing message.
 _alerted_token: str | None = None
@@ -67,30 +79,50 @@ async def _current() -> DecisionConfig:
     through the OAuth refresh grant, and the new pair is stored in config.json: the endpoint rotates the
     refresh token, so the old one is spent."""
     async with _refresh_lock:
-        # Read under the lock: a caller that waited here finds the pair the one before it stored.
-        dec = load_config().decision
-        if dec is None:
-            raise RuntimeError("decision is not configured")
-        refresh = dec.refresh
-        if refresh is None or refresh.expires_at - datetime.now(timezone.utc) > REFRESH_MARGIN:
+        dec = _decision()
+        if not _needs_refresh(dec):
             return dec
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            r = await client.post(
-                refresh.url,
-                json={
-                    "grant_type": "refresh_token",
-                    "refresh_token": refresh.refresh_token,
-                    "client_id": refresh.client_id,
-                },
-            )
-        # OAuth answers a refresh token it no longer accepts with invalid_grant: the login is over.
-        if r.status_code == 400 and r.json()["error"] == "invalid_grant":
-            raise await _signed_out(dec, "refresh token refused")
-        r.raise_for_status()
-        token = r.json()
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=token["expires_in"])
-        log.info("Decision access token refreshed, expires %s", expires_at.isoformat(timespec="seconds"))
-        return store_decision_tokens(token["access_token"], token["refresh_token"], expires_at).decision
+        with REFRESH_LOCK_PATH.open("a") as lock:
+            await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
+            # Read under the lock: a caller that waited here, in this process or another, finds the pair the
+            # one before it stored.
+            dec = _decision()
+            if not _needs_refresh(dec):
+                return dec
+            return await _refresh(dec)
+
+
+def _decision() -> DecisionConfig:
+    dec = load_config().decision
+    if dec is None:
+        raise RuntimeError("decision is not configured")
+    return dec
+
+
+def _needs_refresh(dec: DecisionConfig) -> bool:
+    return dec.refresh is not None and dec.refresh.expires_at - datetime.now(timezone.utc) <= REFRESH_MARGIN
+
+
+async def _refresh(dec: DecisionConfig) -> DecisionConfig:
+    """Replaces the access token through the OAuth refresh grant and stores the new pair."""
+    refresh = dec.refresh
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        r = await client.post(
+            refresh.url,
+            json={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh.refresh_token,
+                "client_id": refresh.client_id,
+            },
+        )
+    # OAuth answers a refresh token it no longer accepts with invalid_grant: the login is over.
+    if r.status_code == 400 and r.json()["error"] == "invalid_grant":
+        raise await _signed_out(dec, "refresh token refused")
+    r.raise_for_status()
+    token = r.json()
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=token["expires_in"])
+    log.info("Decision access token refreshed, expires %s", expires_at.isoformat(timespec="seconds"))
+    return store_decision_tokens(token["access_token"], token["refresh_token"], expires_at).decision
 
 
 async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
@@ -148,7 +180,9 @@ async def poll_login(dec: DecisionConfig, device_code: str) -> str:
     if "access_token" in body:
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=body["expires_in"])
         async with _refresh_lock:
-            store_decision_tokens(body["access_token"], body["refresh_token"], expires_at)
+            with REFRESH_LOCK_PATH.open("a") as lock:
+                await asyncio.to_thread(fcntl.flock, lock, fcntl.LOCK_EX)
+                store_decision_tokens(body["access_token"], body["refresh_token"], expires_at)
             async with _alert_lock:
                 _alerted_token = None
         log.info("Decision login approved, expires %s", expires_at.isoformat(timespec="seconds"))
@@ -220,3 +254,22 @@ async def pick_effort(cfg: Config, conversation_id: str | None, message: str) ->
     effort = max(probabilities, key=probabilities.__getitem__)
     log.info("Effort for conversation %s: %s %s", conversation_id, effort, probabilities)
     return effort
+
+
+async def topic_close_probability(cfg: Config, topic: dict, now: float) -> float:
+    """How likely the live bot-DM topic `topic` (a db.live_dm_topics row) is finished and can be closed, given
+    the date `now`: the CLOSE probability."""
+    tz = cfg.timezone
+    probabilities = await ask(
+        cfg,
+        "topic-close-route",
+        {"CLOSE": "topic-close-yes", "KEEP": "topic-close-no"},
+        today=datetime.fromtimestamp(now, tz).strftime("%Y-%m-%d %A"),
+        title=_line(topic["name"], HISTORY_ENTRY_CHARS),
+        created=datetime.fromtimestamp(topic["created_at"], tz).strftime("%Y-%m-%d"),
+        last_activity=datetime.fromtimestamp(topic["last_activity_at"], tz).strftime("%Y-%m-%d"),
+        idle_days=str(int((now - topic["last_activity_at"]) // 86400)),
+        history=_history(topic["conversation_id"]),
+    )
+    log.info("Topic close check of conversation %s: CLOSE %.2f", topic["conversation_id"], probabilities["CLOSE"])
+    return probabilities["CLOSE"]

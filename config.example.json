@@ -141,6 +141,7 @@
     "voice_follow_up_probability": 0.5,
     "abliterate_probability": 0.5,
     "efforts": ["low", "medium", "high"],
+    "close_topic_probability": 0.8,
     "refresh": {
       "url": "https://decision.example.com/auth/device/token",
       "device_url": "https://decision.example.com/auth/device/code",
