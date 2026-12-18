@@ -260,23 +260,23 @@ The chat is the same chart. Its rail holds New chat, the channel filters and the
 
 `theme.js` sets `data-theme` on `<html>` before anything is drawn: the device's setting decides until somebody picks Light or Dark in the switch (Auto clears the choice). `:root[data-theme="dark"]` in `theme.css` redefines every token; no rule elsewhere names a colour, so both schemes follow from the tokens.
 
-The meanings do not change at night: deeper blue is more optional, magenta waits for the person, green is running.
+The night ground is near black, and the depth tints are dark blue-greys that lighten and gain blue as they deepen. The meanings do not change at night: deeper blue is more optional, magenta waits for the person, green is running.
 
 | Token | Light | Dark |
 |---|---|---|
 | `ink` | `#14213d` | `#e6ebf5` |
 | `ink-soft` | `#33405a` | `#c2cadb` |
 | `muted` | `#525d74` | `#a3adc2` |
-| `water` (page) | `#fdfcf7` | `#0e1522` |
-| `white` (surface; text on ink) | `#ffffff` | `#111a2a` |
+| `water` (page) | `#fdfcf7` | `#0b0c0e` |
+| `white` (surface; text on ink) | `#ffffff` | `#121417` |
 | `coast` | `#f1dfa2` | `#29230f` |
 | `coast-ink` | `#5e5320` | `#cfbd7c` |
-| `d1` / `d2` / `d3` | `#e6f3fa` / `#cfe8f6` / `#b4dbf1` | `#13233b` / `#173156` / `#1b3f70` |
+| `d1` / `d2` / `d3` | `#e6f3fa` / `#cfe8f6` / `#b4dbf1` | `#161a20` / `#1b222c` / `#212b39` |
 | `magenta` | `#b0127b` | `#f472c4` |
 | `live` | `#2e7d4f` | `#3fae6f` |
 | `amber` | `#9a6700` | `#d9a441` |
 | `ctl-line` | `#7c879b` | `#7f8ba6` |
-| `knob` | `#ffffff` | `#0e1522` |
+| `knob` | `#ffffff` | `#0b0c0e` |
 
 Because `white` is both the surface and the text on ink, a control filled with ink (the primary button, the current rail row, the pressed segment) inverts by itself: navy with white text by day, pale with dark text at night.
 
