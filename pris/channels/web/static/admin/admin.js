@@ -2253,7 +2253,8 @@ async function renderPrompts(seq) {
   let listing = await api("/api/admin/prompts");
   if (seq !== renderSeq) return;
 
-  let selected = null; // { kind: "persona" | "prompt", name: string }
+  // part: which file of a prompt is open: its base ("override"), its "extra" text or its "command" script.
+  let selected = null; // { kind: "persona" | "prompt", name: string, part?: string }
   if (listing.persona.length > 0) selected = { kind: "persona", name: listing.persona[0].name };
   else if (listing.prompts.length > 0) selected = { kind: "prompt", name: listing.prompts[0].name };
 
@@ -2300,32 +2301,37 @@ async function renderPrompts(seq) {
             "aria-current": active ? "true" : "false",
             onClick: () => selectItem("prompt", pr.name),
           },
-          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: pr.name }), statusBadge),
+          el(
+            "div",
+            { className: "list-btn-top" },
+            el("span", { className: "list-btn-title mono", textContent: pr.name }),
+            el("span", { className: "badge-row" }, statusBadge, pr.has_extra ? badge("+extra", "accent") : null, pr.has_command ? badge("+command", "accent") : null),
+          ),
         ),
       );
     }
   }
 
-  async function selectItem(kind, name) {
+  async function selectItem(kind, name, part = "override") {
     if (!wb.confirmDiscard()) return;
     try {
-      await openItem(kind, name);
+      await openItem(kind, name, part);
     } catch (err) {
       showError(err);
     }
   }
 
-  async function openItem(kind, name) {
-    selected = { kind, name };
+  async function openItem(kind, name, part = "override") {
+    selected = { kind, name, part };
     drawList();
-    const doc = kind === "persona" ? await personaDoc(name) : await promptDoc(name);
+    const doc = kind === "persona" ? await personaDoc(name) : await promptDoc(name, part);
     if (seq !== renderSeq) return;
     await wb.open(doc);
   }
 
-  async function reload(kind, name) {
+  async function reload(kind, name, part = "override") {
     listing = await api("/api/admin/prompts");
-    await openItem(kind, name);
+    await openItem(kind, name, part);
   }
 
   async function personaDoc(name) {
@@ -2353,9 +2359,81 @@ async function renderPrompts(seq) {
     };
   }
 
-  async function promptDoc(name) {
+  // The three files of a prompt open one at a time; these buttons switch between them.
+  function promptPartTabs(name, part, pr) {
+    const parts = [
+      ["override", "Base"],
+      ["extra", pr.extra !== null ? "Extra" : "Extra (none)"],
+      ["command", pr.command !== null ? "Command" : "Command (none)"],
+    ];
+    return parts.map(([key, label]) => el("button", {
+      type: "button",
+      className: key === part ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm",
+      disabled: key === part,
+      textContent: label,
+      onClick: () => selectItem("prompt", name, key),
+    }));
+  }
+
+  // An extra is appended after the base on every load: .extra.md text (with the base's placeholders), or the output
+  // of the .extra.sh command, run each time (generated data that has to be current).
+  function promptAdditionDoc(name, part, pr, url) {
+    const partUrl = `${url}/${part}`;
+    const current = pr[part];
+    const deleteBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger",
+      disabled: current === null,
+      textContent: part === "extra" ? "Delete extra" : "Delete command",
+      onClick: () => {
+        if (!confirm(`Delete the ${part} of "${name}"?`)) return;
+        runAction(deleteBtn, async () => {
+          const res = await api(partUrl, { method: "DELETE" });
+          showOk(res.commit !== null ? `Deleted ${name} ${part} (${res.commit.slice(0, 7)}).` : `Deleted ${name} ${part}.`);
+          await reload("prompt", name, part);
+        });
+      },
+    });
+    const output = el("pre", { className: "mono", hidden: true, style: "max-height:240px;overflow:auto;white-space:pre-wrap" });
+    const runBtn = part === "command"
+      ? el("button", {
+          type: "button",
+          className: "btn",
+          disabled: current === null,
+          textContent: "Run now",
+          onClick: () => runAction(runBtn, async () => {
+            const res = await api(`${partUrl}/run`, { method: "POST" });
+            output.textContent = res.output === "" ? "(no output)" : res.output;
+            output.hidden = false;
+          }),
+        })
+      : null;
+    const note = part === "extra"
+      ? el("div", { className: "muted", textContent: "Appended after the base prompt on every load; takes the base's placeholders." })
+      : el("div", null, el("div", { className: "muted", textContent: "A shell script run on every load of this prompt; its output is appended as it is." }), output);
+    return {
+      title: `${pr.name} ${part}`,
+      badges: promptPartTabs(name, part, pr),
+      note,
+      content: current !== null ? current : "",
+      readOnly: false,
+      saveLabel: part === "extra" ? "Save extra" : "Save command",
+      actions: [runBtn, deleteBtn].filter((b) => b !== null),
+      history: { kind: "prompt", name },
+      historyEmptyText: "No changes recorded yet.",
+      base: { label: "Base prompt", content: pr.override !== null ? pr.override : pr.shipped },
+      save: async (content) => {
+        const res = await api(partUrl, { method: "PUT", body: { content } });
+        return res.commit !== null ? `Saved ${name} ${part} (${res.commit.slice(0, 7)}).` : `No changes in ${name} ${part}.`;
+      },
+      reload: () => reload("prompt", name, part),
+    };
+  }
+
+  async function promptDoc(name, part) {
     const url = `/api/admin/prompts/${encodeURIComponent(name)}`;
     const pr = await api(url);
+    if (part !== "override") return promptAdditionDoc(name, part, pr, url);
     const resetBtn = el("button", {
       type: "button",
       className: "btn btn-danger",
@@ -2380,7 +2458,7 @@ async function renderPrompts(seq) {
       : null;
     return {
       title: pr.name,
-      badges: [pr.has_override ? badge(pr.shipped !== null ? "override" : "custom", "accent") : badge("default", "muted")],
+      badges: [pr.has_override ? badge(pr.shipped !== null ? "override" : "custom", "accent") : badge("default", "muted"), ...promptPartTabs(name, part, pr)],
       note: placeholderRow,
       // Without an override the editor starts from the shipped default, so editing begins from it.
       content: pr.override !== null ? pr.override : (pr.shipped !== null ? pr.shipped : ""),

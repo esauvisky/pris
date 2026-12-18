@@ -592,6 +592,40 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, detail) from e
         return {"prompt": prompt, "commit": None if committed is None else committed.commit}
 
+    @app.put("/api/admin/prompts/{name}/{kind}")
+    def admin_save_prompt_addition(name: str, kind: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.save_prompt_addition(name, kind, body.content)
+            prompt = brain.get_prompt(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {"prompt": prompt, "commit": None if committed is None else committed.commit}
+
+    @app.delete("/api/admin/prompts/{name}/{kind}")
+    def admin_delete_prompt_addition(name: str, kind: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.delete_prompt_addition(name, kind)
+            prompt = brain.get_prompt(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except (KeyError, FileNotFoundError) as e:
+            detail = _key_detail(e) if isinstance(e, KeyError) else str(e)
+            raise HTTPException(404, detail) from e
+        return {"prompt": prompt, "commit": None if committed is None else committed.commit}
+
+    @app.post("/api/admin/prompts/{name}/command/run")
+    def admin_run_prompt_command(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return {"output": brain.prompt_command_output(name)}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except FileNotFoundError as e:
+            raise HTTPException(404, str(e)) from e
+        except RuntimeError as e:
+            raise HTTPException(502, str(e)) from e
+
     @app.get("/api/admin/persona/{name}")
     def admin_get_persona(name: str, admin: User = Depends(require_admin)) -> dict:
         try:

@@ -17,7 +17,7 @@ Top-level under `$PRIS_ROOT/src`:
 - `pyproject.toml`: package metadata, dependencies, and package data (`pris` static assets, `prompts`, `templates`, `skills`).
 - `config.example.json`: non-secret configuration template copied by `pris init`.
 - `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`), standalone restart/rollback helper (`pris-restart`) and the browser session script `pris-browser.service` runs (`browser-session.sh`).
-- `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `non-admin.md`, `worker*.md`, `tool-*.md`, message wrappers).
+- `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `non-admin.md`, `worker*.md`, `tool-*.md`, message wrappers); a deployment overrides one with `brain/prompts/<name>.md` and appends to it with `<name>.extra.md` or the output of `<name>.extra.sh` (`config.load_prompt`).
 - `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `MEMORY.md`) for `pris init`.
 - `skills/`: shipped skills, each overridable by a brain skill of the same name (such as `pris-development/SKILL.md` and `resume-session/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
 
@@ -25,7 +25,7 @@ Python package `pris/`:
 - `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|user> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
 - `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
 - `pris/passwd.py`: account CLI (`python -m pris useradd ...`).
-- `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
+- `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt` (base, then `.extra.md` and `.extra.sh` output), atomic `config.json`/`.env` saves, secret masking and scrubbing.
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
 - `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `cron_job_skills` (the skills a cron job loads), `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `resume_searches` (/resume search turns and the session picked), `usage` (per-turn tokens and cost), `users` (accounts; system actors such as `voice` have no row), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).

@@ -20,7 +20,7 @@ HISTORY = DATA_DIR / "prompt-doctor" / "budget.json"
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 # Files that are loaded into every turn of their channel; the skill descriptions are added separately.
 ALWAYS_LOADED = ("SOUL.md", "IDENTITY.md", "MEMORY.md")
-ALWAYS_LOADED_PROMPTS = ("harness", "harness-context", "voice", "voice-context", "cron", "non-admin", "worker")
+ALWAYS_LOADED_PROMPTS = ("harness", "voice", "cron", "non-admin", "worker")
 
 findings: list[dict] = []
 
@@ -91,7 +91,8 @@ def to_regex(node: ast.expr) -> re.Pattern:
 
 def check_prompts() -> None:
     shipped = {p.stem: p for p in SHIPPED_PROMPTS_DIR.glob("*.md")}
-    override = {p.stem: p for p in PROMPTS_DIR.glob("*.md")}
+    # <name>.extra.md is an addition to prompt <name>, not a prompt of its own.
+    override = {p.stem: p for p in PROMPTS_DIR.glob("*.md") if "." not in p.stem}
     code = sorted((SRC_DIR / "pris").rglob("*.py")) + sorted(SCRIPTS_DIR.rglob("*.py"))
     calls = name_patterns(code)
     for regex, kwargs, path, line in calls:
@@ -100,12 +101,13 @@ def check_prompts() -> None:
             add(3, "error", path, line, f"load_prompt({regex.pattern!r}) matches no prompt file")
         for name in names:
             effective = override.get(name, shipped.get(name))
-            for file in {effective, shipped.get(name)} - {None}:
+            extra = PROMPTS_DIR / f"{name}.extra.md"
+            for file in {effective, shipped.get(name), extra if extra.is_file() else None} - {None}:
                 keys = set(PLACEHOLDER.findall(file.read_text(encoding="utf-8")))
                 if kwargs is None:
                     continue
                 for key in sorted(keys - kwargs):
-                    severity = "error" if file == effective else "warn"
+                    severity = "error" if file in (effective, extra) else "warn"
                     add(1, severity, file, None, f"{{{{{key}}}}} has no value at {rel(path)}:{line} (KeyError at load)")
                 if file == effective:
                     for key in sorted(kwargs - keys):
@@ -204,6 +206,8 @@ def check_budget() -> dict:
     files = [BRAIN_DIR / n for n in ALWAYS_LOADED] + sorted((BRAIN_DIR / "users").glob("*.md"))
     files += [PROMPTS_DIR / f"{n}.md" if (PROMPTS_DIR / f"{n}.md").is_file() else SHIPPED_PROMPTS_DIR / f"{n}.md"
               for n in ALWAYS_LOADED_PROMPTS]
+    # A .extra.md is always loaded with its prompt; a .extra.sh's output is generated at load and not counted here.
+    files += [PROMPTS_DIR / f"{n}.extra.md" for n in ALWAYS_LOADED_PROMPTS]
     current = {rel(f): len(f.read_text(encoding="utf-8")) // 4 for f in files if f.is_file()}
     descriptions = 0
     for _, directory, _ in brain.skill_dirs():

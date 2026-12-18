@@ -60,11 +60,22 @@ def test_a_persons_profile_is_only_in_their_own_prompt(admin, member):
     assert "BIA-ONLY-FACT" in member_prompt and "ANA-ONLY-FACT" not in member_prompt
 
 
-def test_harness_context_is_appended_when_the_deployment_fills_it(admin):
+def test_harness_extra_is_appended_when_the_deployment_fills_it(admin):
     _, without = options_for(users.actor_for_user(admin), "telegram")
-    write("prompts/harness-context.md", "## This deployment\nDEPLOYMENT-FACT\n")
-    _, with_context = options_for(users.actor_for_user(admin), "telegram")
-    assert "DEPLOYMENT-FACT" not in without and "DEPLOYMENT-FACT" in with_context
+    write("prompts/harness.extra.md", "## This deployment\nDEPLOYMENT-FACT\n")
+    _, with_extra = options_for(users.actor_for_user(admin), "telegram")
+    assert "DEPLOYMENT-FACT" not in without and with_extra.count("DEPLOYMENT-FACT") == 1
+
+
+def test_voice_gets_its_command_extra_output_on_every_turn():
+    write("prompts/voice.extra.sh", "echo DEVICE-MAP-$(cat \"$PRIS_ROOT/brain/map-version\")\n")
+    write("map-version", "1")
+    _, first = options_for(users.system_actor("voice"), "voice")
+    write("map-version", "2")
+    _, second = options_for(users.system_actor("voice"), "voice")
+    assert first.count("DEVICE-MAP-1") == 1 and second.count("DEVICE-MAP-2") == 1
+    _, telegram = options_for(users.system_actor("voice"), "telegram")
+    assert "DEVICE-MAP" not in telegram
 
 
 def test_brain_git_guard_is_hooked_on_bash_for_every_channel(admin):

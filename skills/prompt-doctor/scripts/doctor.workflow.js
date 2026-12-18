@@ -68,7 +68,7 @@ const RULES = `Roots: brain = ${BRAIN}, shipped source = ${SRC}, database = ${S.
 const cross = [
   {
     key: 'layers',
-    prompt: `Read every always-loaded file: ${BRAIN}/SOUL.md, IDENTITY.md, MEMORY.md, ${BRAIN}/users/*.md, the effective prompts (a file in ${BRAIN}/prompts/ replaces ${SRC}/prompts/ of the same name) harness, harness-context, voice, voice-context, cron, non-admin, worker, and the SKILL.md frontmatter and first section of every skill listed below. Apply checks 11, 12, 13, 20 and 22 across them.`,
+    prompt: `Read every always-loaded file: ${BRAIN}/SOUL.md, IDENTITY.md, MEMORY.md, ${BRAIN}/users/*.md, the effective prompts (a file in ${BRAIN}/prompts/ replaces ${SRC}/prompts/ of the same name; <name>.extra.md in ${BRAIN}/prompts/ is appended to it, and so is the output of <name>.extra.sh, run on every load) harness, voice, cron, non-admin, worker with their extras, and the SKILL.md frontmatter and first section of every skill listed below. Apply checks 11, 12, 13, 20 and 22 across them.`,
   },
   {
     key: 'triggering',

@@ -4,6 +4,7 @@ import math
 import os
 import re
 import secrets
+import subprocess
 import threading
 import time
 from collections.abc import Sequence
@@ -1661,18 +1662,49 @@ def delete_env_var(key: str, path: Path = ENV_PATH) -> None:
     save_env_file(entries, path)
 
 
+# What a deployment adds to any prompt, after its base (the brain override, else the shipped file):
+# <name>.extra.md is text with the base's {{placeholders}}; <name>.extra.sh is a shell script run on every load,
+# whose output is added as it is (generated data, e.g. a device map that has to be current).
+PROMPT_EXTRA_SUFFIX = ".extra.md"
+PROMPT_COMMAND_SUFFIX = ".extra.sh"
+PROMPT_COMMAND_TIMEOUT_SECONDS = 10
+
+
+def run_prompt_command(path: Path) -> str:
+    """The output of a prompt's command extra. RuntimeError when it fails or runs too long."""
+    try:
+        r = subprocess.run(
+            ["/bin/sh", str(path)], capture_output=True, text=True, timeout=PROMPT_COMMAND_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"{path} ran longer than {PROMPT_COMMAND_TIMEOUT_SECONDS} s") from e
+    if r.returncode != 0:
+        raise RuntimeError(f"{path} exited {r.returncode}: {r.stderr.strip()[-500:]}")
+    return r.stdout.strip()
+
+
 def load_prompt(name: str, /, **values: str) -> str:
-    """Loads $PRIS_ROOT/brain/prompts/<name>.md if present (user override), else shipped prompts/<name>.md.
-    Read on every call so an edit applies to the next turn. Each {{key}} marker is replaced in one pass;
-    a marker without a value raises KeyError."""
+    """Loads prompt `name`: its base, $PRIS_ROOT/brain/prompts/<name>.md (an override) or else the shipped
+    prompts/<name>.md, then its extras from brain/prompts/ (<name>.extra.md, then the output of <name>.extra.sh),
+    joined by blank lines. Read on every call so an edit applies to the next turn. Each {{key}} marker of the base
+    and the .extra.md is replaced in one pass; a marker without a value raises KeyError. FileNotFoundError when
+    there is no base, extras or not."""
     override = PROMPTS_DIR / f"{name}.md"
     shipped = SHIPPED_PROMPTS_DIR / f"{name}.md"
+    extra = PROMPTS_DIR / f"{name}{PROMPT_EXTRA_SUFFIX}"
+    command = PROMPTS_DIR / f"{name}{PROMPT_COMMAND_SUFFIX}"
     # User override in brain/prompts/ takes precedence over shipped default when present.
     if override.is_file():
-        path = override
+        base = override
     elif shipped.is_file():
-        path = shipped
+        base = shipped
     else:
         raise FileNotFoundError(f"Prompt {name!r} not found in {PROMPTS_DIR} or {SHIPPED_PROMPTS_DIR}")
-    text = path.read_text(encoding="utf-8").strip()
-    return re.sub(r"\{\{(\w+)\}\}", lambda marker: values[marker.group(1)], text)
+    fill = lambda path: re.sub(r"\{\{(\w+)\}\}", lambda m: values[m.group(1)], path.read_text(encoding="utf-8").strip())
+    parts = [fill(base)]
+    # Both extras are optional by design: a deployment adds them only where it has something to add.
+    if extra.is_file():
+        parts.append(fill(extra))
+    if command.is_file():
+        parts.append(run_prompt_command(command))
+    return "\n\n".join(part for part in parts if part)

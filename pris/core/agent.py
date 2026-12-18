@@ -229,17 +229,8 @@ def _options(
         profile="none" if profile_file is None else str(profile_file),
         extra_tools=extra_tools,
     ))
-    # Empty as shipped: a deployment fills brain/prompts/harness-context.md with what is specific to its host
-    # (machine, services, extra tools), so it never has to override the whole harness prompt to say it.
-    harness_context = load_prompt("harness-context")
-    if harness_context:
-        parts.append(harness_context)
+    # What is specific to a deployment (its host, a device map for voice) comes in as the extras of these prompts.
     if channel == "voice":
-        # Empty as shipped: a deployment fills brain/prompts/voice-context.md with reference context for spoken
-        # requests, such as a generated device map, so the agent does not have to look it up on every turn.
-        voice_context = load_prompt("voice-context")
-        if voice_context:
-            parts.append(voice_context)
         parts.append(load_prompt("voice"))
     if not actor.is_admin:
         parts.append(load_prompt("non-admin", name=actor.name))

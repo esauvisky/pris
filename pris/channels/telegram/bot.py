@@ -295,7 +295,7 @@ def _wrap_telegram_prompt(
             files="\n".join(load_prompt("attached-file", path=str(path), name=name) for name, path in attached_files),
         )
     if quoted:
-        prompt = load_prompt("reply-context", quoted=quoted, text=prompt)
+        prompt = load_prompt("telegram-reply", quoted=quoted, text=prompt)
     # A group has several speakers, and a message steered into a running turn does not change
     # the speaker named in that turn's system prompt.
     if chat_type != "private":

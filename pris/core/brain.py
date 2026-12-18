@@ -402,8 +402,8 @@ def history_paths(kind: str, name: str) -> tuple[str, ...]:
     """Brain-relative paths whose commits are the history of one admin-editable file. kind is "persona", "prompt"
     or "skill"; a skill has SKILL.md and SKILL.md.disabled (disabling renames its file) under every directory it can
     have had: skills/<name>/ before the categories and skills/<category>/<name>/ now. ValueError on a bad kind or
-    name, KeyError on an unknown persona file."""
-    from pris.core.config import BRAIN_DIR, PROMPTS_DIR
+    name, KeyError on an unknown persona file. A prompt's history covers its override and both extras."""
+    from pris.core.config import BRAIN_DIR
 
     if kind == "persona":
         if name not in PERSONA_FILES:
@@ -411,7 +411,8 @@ def history_paths(kind: str, name: str) -> tuple[str, ...]:
         return (name,)
     if kind == "prompt":
         _validate_prompt_name(name)
-        return ((PROMPTS_DIR / f"{name}.md").relative_to(BRAIN_DIR).as_posix(),)
+        paths = _prompt_paths(name)
+        return tuple(paths[k].relative_to(BRAIN_DIR).as_posix() for k in ("override", "extra", "command"))
     if kind == "skill":
         if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
             raise ValueError(f"invalid skill name: {name!r}")
@@ -491,9 +492,31 @@ def _validate_prompt_name(name: str) -> None:
         raise ValueError(f"invalid prompt name: {name!r}")
 
 
+# The files a deployment adds to a prompt, by kind (see config.load_prompt).
+def _prompt_addition_suffix(kind: str) -> str:
+    from pris.core.config import PROMPT_COMMAND_SUFFIX, PROMPT_EXTRA_SUFFIX
+
+    suffixes = {"extra": PROMPT_EXTRA_SUFFIX, "command": PROMPT_COMMAND_SUFFIX}
+    if kind not in suffixes:
+        raise ValueError(f"unknown prompt addition: {kind!r}")
+    return suffixes[kind]
+
+
+def _prompt_paths(name: str) -> dict[str, Path]:
+    from pris.core.config import PROMPTS_DIR, SHIPPED_PROMPTS_DIR
+
+    return {
+        "shipped": SHIPPED_PROMPTS_DIR / f"{name}.md",
+        "override": PROMPTS_DIR / f"{name}.md",
+        "extra": PROMPTS_DIR / f"{name}{_prompt_addition_suffix('extra')}",
+        "command": PROMPTS_DIR / f"{name}{_prompt_addition_suffix('command')}",
+    }
+
+
 def list_prompts() -> list[dict]:
-    """Union of *.md stems in SHIPPED_PROMPTS_DIR and PROMPTS_DIR, sorted.
-    Each item: {'name': str, 'has_shipped': bool, 'has_override': bool, 'placeholders': list[str]}."""
+    """Every prompt once, by base name: the shipped *.md stems and the brain's override stems (an extra is not a
+    prompt of its own), sorted. Each item: {'name', 'has_shipped', 'has_override', 'has_extra', 'has_command',
+    'placeholders'}."""
     from pris.core.config import PROMPTS_DIR, SHIPPED_PROMPTS_DIR
 
     names: set[str] = set()
@@ -503,19 +526,18 @@ def list_prompts() -> list[dict]:
     # brain/prompts/ is an optional override directory.
     if PROMPTS_DIR.is_dir():
         for p in PROMPTS_DIR.iterdir():
-            if p.is_file() and p.suffix == ".md":
+            if p.is_file() and p.suffix == ".md" and _PROMPT_NAME_RE.fullmatch(p.stem) is not None:
                 names.add(p.stem)
     out: list[dict] = []
     for name in sorted(names):
-        shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
-        override_path = PROMPTS_DIR / f"{name}.md"
-        has_shipped = shipped_path.is_file()
-        has_override = override_path.is_file()
-        ref_path = shipped_path if has_shipped else override_path
+        paths = _prompt_paths(name)
+        ref_path = paths["shipped"] if paths["shipped"].is_file() else paths["override"]
         out.append({
             "name": name,
-            "has_shipped": has_shipped,
-            "has_override": has_override,
+            "has_shipped": paths["shipped"].is_file(),
+            "has_override": paths["override"].is_file(),
+            "has_extra": paths["extra"].is_file(),
+            "has_command": paths["command"].is_file(),
             "placeholders": _placeholders(ref_path.read_text(encoding="utf-8")),
         })
     return out
@@ -524,23 +546,20 @@ def list_prompts() -> list[dict]:
 def get_prompt(name: str) -> dict:
     """Validates name matches ^[A-Za-z0-9_-]+$ (ValueError). Raises KeyError if neither shipped
     nor override exists. Returns:
-    {'name': str, 'shipped': str | None, 'override': str | None,
+    {'name': str, 'shipped': str | None, 'override': str | None, 'extra': str | None, 'command': str | None,
      'has_override': bool, 'placeholders': list[str]}."""
-    from pris.core.config import PROMPTS_DIR, SHIPPED_PROMPTS_DIR
-
     _validate_prompt_name(name)
-    shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
-    override_path = PROMPTS_DIR / f"{name}.md"
-    shipped = shipped_path.read_text(encoding="utf-8") if shipped_path.is_file() else None
-    override = override_path.read_text(encoding="utf-8") if override_path.is_file() else None
-    if shipped is None and override is None:
+    texts = {k: p.read_text(encoding="utf-8") if p.is_file() else None for k, p in _prompt_paths(name).items()}
+    if texts["shipped"] is None and texts["override"] is None:
         raise KeyError(name)
-    ref_text = shipped if shipped is not None else override
+    ref_text = texts["shipped"] if texts["shipped"] is not None else texts["override"]
     return {
         "name": name,
-        "shipped": shipped,
-        "override": override,
-        "has_override": override is not None,
+        "shipped": texts["shipped"],
+        "override": texts["override"],
+        "extra": texts["extra"],
+        "command": texts["command"],
+        "has_override": texts["override"] is not None,
         "placeholders": _placeholders(ref_text),
     }
 
@@ -548,38 +567,82 @@ def get_prompt(name: str) -> dict:
 def save_prompt_override(name: str, content: str) -> BrainCommit | None:
     """Validates name exists (shipped or override; KeyError if not). Writes PROMPTS_DIR / f'{name}.md'
     and commits 'admin: update prompt <name>'."""
-    from pris.core.config import BRAIN_DIR, PROMPTS_DIR, SHIPPED_PROMPTS_DIR
+    from pris.core.config import BRAIN_DIR, PROMPTS_DIR
 
     _validate_prompt_name(name)
-    shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
-    override_path = PROMPTS_DIR / f"{name}.md"
-    rel_path = override_path.relative_to(BRAIN_DIR).as_posix()
+    paths = _prompt_paths(name)
+    rel_path = paths["override"].relative_to(BRAIN_DIR).as_posix()
     with lock:
-        if not shipped_path.is_file() and not override_path.is_file():
+        if not paths["shipped"].is_file() and not paths["override"].is_file():
             raise KeyError(name)
         PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
-        override_path.write_text(content.replace("\r\n", "\n"), encoding="utf-8")
+        paths["override"].write_text(content.replace("\r\n", "\n"), encoding="utf-8")
         return commit_admin(BRAIN_DIR, f"update prompt {name}", paths=(rel_path,))
 
 
 def reset_prompt_override(name: str) -> BrainCommit | None:
     """Validates name has a shipped default (ValueError if override-only) and an override file
     (FileNotFoundError if already default). Unlinks override and commits 'admin: reset prompt <name>'."""
-    from pris.core.config import BRAIN_DIR, PROMPTS_DIR, SHIPPED_PROMPTS_DIR
+    from pris.core.config import BRAIN_DIR
 
     _validate_prompt_name(name)
-    shipped_path = SHIPPED_PROMPTS_DIR / f"{name}.md"
-    override_path = PROMPTS_DIR / f"{name}.md"
-    rel_path = override_path.relative_to(BRAIN_DIR).as_posix()
+    paths = _prompt_paths(name)
+    rel_path = paths["override"].relative_to(BRAIN_DIR).as_posix()
     with lock:
-        if not shipped_path.is_file():
-            if not override_path.is_file():
+        if not paths["shipped"].is_file():
+            if not paths["override"].is_file():
                 raise KeyError(name)
             raise ValueError(f"prompt {name!r} has no shipped default")
-        if not override_path.is_file():
+        if not paths["override"].is_file():
             raise FileNotFoundError(f"prompt {name!r} has no override")
-        override_path.unlink()
+        paths["override"].unlink()
         return commit_admin(BRAIN_DIR, f"reset prompt {name}", paths=(rel_path,))
+
+
+def save_prompt_addition(name: str, kind: str, content: str) -> BrainCommit | None:
+    """Writes the prompt's `kind` addition ("extra" text or "command" script) and commits 'admin: update prompt
+    <name> <kind>'. KeyError when the prompt has no base (an addition needs one), ValueError on a bad name or kind."""
+    from pris.core.config import BRAIN_DIR, PROMPTS_DIR
+
+    _validate_prompt_name(name)
+    _prompt_addition_suffix(kind)
+    paths = _prompt_paths(name)
+    target = paths[kind]
+    rel_path = target.relative_to(BRAIN_DIR).as_posix()
+    with lock:
+        if not paths["shipped"].is_file() and not paths["override"].is_file():
+            raise KeyError(name)
+        PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
+        target.write_text(content.replace("\r\n", "\n"), encoding="utf-8")
+        return commit_admin(BRAIN_DIR, f"update prompt {name} {kind}", paths=(rel_path,))
+
+
+def delete_prompt_addition(name: str, kind: str) -> BrainCommit | None:
+    """Removes the prompt's `kind` addition and commits 'admin: remove prompt <name> <kind>'. FileNotFoundError
+    when it has none, ValueError on a bad name or kind."""
+    from pris.core.config import BRAIN_DIR
+
+    _validate_prompt_name(name)
+    _prompt_addition_suffix(kind)
+    target = _prompt_paths(name)[kind]
+    rel_path = target.relative_to(BRAIN_DIR).as_posix()
+    with lock:
+        if not target.is_file():
+            raise FileNotFoundError(f"prompt {name!r} has no {kind}")
+        target.unlink()
+        return commit_admin(BRAIN_DIR, f"remove prompt {name} {kind}", paths=(rel_path,))
+
+
+def prompt_command_output(name: str) -> str:
+    """Runs the prompt's command addition now and returns what it adds. FileNotFoundError when it has none,
+    RuntimeError when it fails."""
+    from pris.core.config import run_prompt_command
+
+    _validate_prompt_name(name)
+    target = _prompt_paths(name)["command"]
+    if not target.is_file():
+        raise FileNotFoundError(f"prompt {name!r} has no command")
+    return run_prompt_command(target)
 
 
 def list_persona_files() -> list[dict]:
