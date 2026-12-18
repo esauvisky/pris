@@ -346,6 +346,7 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .step > summary::before, .step.note::before { margin: 0 4px 2px 0; align-self: center; }
 .step.note::before { content: ""; flex: none; width: 6px; height: 6px; }
 .step .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.step .what code { font-family: var(--mono); font-size: .84em; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); padding: .08em .35em; }
 .step.failed .what { color: var(--err-ink); }
 .step pre { margin: 4px 8px 10px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); font: .78rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--ink-soft); }
 .step pre.out { color: var(--ink); }

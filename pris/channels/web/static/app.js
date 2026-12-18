@@ -804,7 +804,12 @@ class Turn {
     const li = document.createElement("li");
     li.className = "step note";
     if (who !== null) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; li.append(w); }
-    const t = document.createElement("span"); t.className = "what"; t.textContent = text;
+    const t = document.createElement("span"); t.className = "what";
+    // Backticks mark code, as in an answer: every second piece between them is set as code.
+    text.split("`").forEach((piece, n) => {
+      if (n % 2 === 0) { t.append(piece); return; }
+      const code = document.createElement("code"); code.textContent = piece; t.append(code);
+    });
     li.append(t);
     this.$(".steps").append(li);
   }
