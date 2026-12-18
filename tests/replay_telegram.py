@@ -103,13 +103,13 @@ async def main() -> None:
         # Stands for the person's message that started a session of its own.
         sent = await real(SendMessage(chat_id=CHAT_ID, text="Layout test: a message on a new topic."))
         reply_to = sent.message_id
-    chat = LIVE_CONFIG["agents"]["chat"]
+    chat = LIVE_CONFIG["channels"]["telegram"]["main"]
     p = progress.Progress(
         LoggingBot(real),
         CHAT_ID,
         None,
         Cfg(),
-        model=chat["model"],
+        model=LIVE_CONFIG["models"][chat["role"]]["model"],
         effort=chat["effort"],
         session_number=13 if args.split else 4,
         new_session=args.split,
