@@ -1,6 +1,6 @@
 import asyncio
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -112,3 +112,83 @@ def test_cron_start_exception_marks_job_failed_unless_shutting_down(admin, monke
     assert after["enabled"] == 0 and after["next_run_at"] is None
     assert "bad prompt" in after["last_status"]
     assert all(j["id"] != job["id"] for j in db.due_cron_jobs())
+
+
+def test_cron_start_exception_during_shutdown_keeps_job_due(admin, monkeypatch):
+    job = _make_once_job(admin, deliver_chat_id="111")
+    stop_event = asyncio.Event()
+
+    async def broken_start(cfg, cid, **kw):
+        stop_event.set()
+        raise ValueError("cancelled by shutdown")
+
+    monkeypatch.setattr(cron, "start_or_steer", broken_start)
+
+    with pytest.raises(ValueError, match="cancelled by shutdown"):
+        asyncio.run(cron._run_job(object(), job, stop_event))
+
+    after = db.get_cron_job(job["id"])
+    assert after["enabled"] == 1 and after["last_status"] == "running"
+    assert any(j["id"] == job["id"] for j in db.due_cron_jobs())
+
+
+def test_cron_admin_notice_failure_still_records_job_state(admin, monkeypatch):
+    job = _make_once_job(admin, deliver_chat_id="111")
+    answers = []
+
+    async def fake_start(cfg, cid, **kw):
+        return runtime.Started(cid, 0, False, {}, "m", "low")
+
+    async def fake_collect(started):
+        return runtime.TurnOutput(text="done", files=[], error=None, interrupted=False, notices=["heads up"])
+
+    async def capture_send(bot, chat_id, topic_id, text):
+        answers.append(text)
+
+    async def broken_alerts(bot, notices):
+        raise RuntimeError("no admin with a telegram id")
+
+    monkeypatch.setattr(cron, "start_or_steer", fake_start)
+    monkeypatch.setattr(cron, "collect_turn_output", fake_collect)
+    monkeypatch.setattr(cron, "send_answer", capture_send)
+    monkeypatch.setattr(cron, "send_admin_notices", broken_alerts)
+
+    with pytest.raises(RuntimeError, match="no admin"):
+        asyncio.run(cron._run_job(object(), job, asyncio.Event()))
+
+    assert answers == ["done"]
+    # A one-shot that ran ok is deleted.
+    assert db.get_cron_job(job["id"]) is None
+    assert all(j["id"] != job["id"] for j in db.due_cron_jobs())
+
+
+def test_cron_turn_cancelled_by_shutdown_keeps_job_due(admin, monkeypatch):
+    job = _make_once_job(admin, deliver_chat_id="111")
+    stop_event = asyncio.Event()
+    sent = []
+
+    async def fake_start(cfg, cid, **kw):
+        return runtime.Started(cid, 0, False, {}, "m", "low")
+
+    async def fake_collect(started):
+        stop_event.set()
+        return runtime.TurnOutput(text="", files=[], error="interrupted by shutdown", interrupted=False, notices=[])
+
+    class FakeBot:
+        async def send_message(self, **kw):
+            sent.append(kw)
+
+    monkeypatch.setattr(cron, "start_or_steer", fake_start)
+    monkeypatch.setattr(cron, "collect_turn_output", fake_collect)
+
+    asyncio.run(cron._run_job(FakeBot(), job, stop_event))
+
+    after = db.get_cron_job(job["id"])
+    assert after["enabled"] == 1 and after["last_status"] == "running"
+    assert any(j["id"] == job["id"] for j in db.due_cron_jobs())
+    assert sent == []
+
+
+def test_reflection_skips_a_day_without_conversations():
+    result = asyncio.run(cron.run_reflection(day=date(2000, 1, 1)))
+    assert result.skipped and result.conversation_id is None and result.error is None

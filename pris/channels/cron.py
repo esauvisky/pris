@@ -126,36 +126,40 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
                 # Record the failure so a broken job does not stay due and re-fire every 15 s.
                 db.mark_cron_ran(job, f"error: {type(e).__name__}: {e}"[:200])
             raise
-    if out.notices:
-        await send_admin_notices(bot, out.notices)
-    if out.error is not None:
-        log.error("Cron job %s failed: %s", job["id"], out.error)
-        db.mark_cron_ran(job, f"error: {out.error[:200]}")
-        await bot.send_message(
-            chat_id=chat_id,
-            message_thread_id=topic_id,
-            text=f"cron {job['name']} failed: {out.error}"[:4000],
-        )
-        return
-    if stop_event.is_set() and out.interrupted:
-        # Shutdown interrupts running turns. The job keeps its "running" mark, under which it is still due after the restart.
-        log.warning("Cron job %s interrupted by shutdown", job["id"])
-        return
+    # The notices go out after the job's state is recorded: a failed send must not leave the job due to re-fire every 15 s.
     try:
-        if out.text.strip() not in ("", SILENCE_TOKEN):
-            await send_answer(bot, chat_id, topic_id, out.text)
-        for fp in out.files:
-            await bot.send_document(chat_id=chat_id, message_thread_id=topic_id, document=FSInputFile(str(fp)))
-    except Exception as e:
-        # Record the failure before re-raising: otherwise the job stays due and loops every 15 s.
-        db.mark_cron_ran(job, f"error: delivery: {type(e).__name__}: {e}"[:200])
-        await send_admin_notices(
-            bot,
-            [f"cron {job['name']} ({job['id']}) delivery to {job['deliver_chat_id']} failed: {type(e).__name__}: {e}"],
-        )
-        raise
-    # A turn somebody stopped from the web chat is not a completed run: a one-shot stays listed instead of being deleted.
-    db.mark_cron_ran(job, "interrupted" if out.interrupted else "ok")
+        if stop_event.is_set() and (out.interrupted or out.error is not None):
+            # Shutdown interrupts running turns, softly (an interrupted result) or by cancelling the task (an error).
+            # The job keeps its "running" mark, under which it is still due after the restart.
+            log.warning("Cron job %s interrupted by shutdown: %s", job["id"], out.error)
+            return
+        if out.error is not None:
+            log.error("Cron job %s failed: %s", job["id"], out.error)
+            db.mark_cron_ran(job, f"error: {out.error[:200]}")
+            await bot.send_message(
+                chat_id=chat_id,
+                message_thread_id=topic_id,
+                text=f"cron {job['name']} failed: {out.error}"[:4000],
+            )
+            return
+        try:
+            if out.text.strip() not in ("", SILENCE_TOKEN):
+                await send_answer(bot, chat_id, topic_id, out.text)
+            for fp in out.files:
+                await bot.send_document(chat_id=chat_id, message_thread_id=topic_id, document=FSInputFile(str(fp)))
+        except Exception as e:
+            # Record the failure before re-raising: otherwise the job stays due and loops every 15 s.
+            db.mark_cron_ran(job, f"error: delivery: {type(e).__name__}: {e}"[:200])
+            await send_admin_notices(
+                bot,
+                [f"cron {job['name']} ({job['id']}) delivery to {job['deliver_chat_id']} failed: {type(e).__name__}: {e}"],
+            )
+            raise
+        # A turn somebody stopped from the web chat is not a completed run: a one-shot stays listed instead of being deleted.
+        db.mark_cron_ran(job, "interrupted" if out.interrupted else "ok")
+    finally:
+        if out.notices:
+            await send_admin_notices(bot, out.notices)
 
 
 def _on_job_done(job_id: str, task: asyncio.Task) -> None:
@@ -328,7 +332,7 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
                     lines.append(f"- Turn failed: {msg}")
         sections.append("\n\n".join(lines))
     if not sections:
-        return "", 0, False
+        return "", 0
     return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections)
 
 
