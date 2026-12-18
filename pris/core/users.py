@@ -204,19 +204,21 @@ def actor_for_user(user: User) -> Actor:
     return Actor(user.id, user.name, user.is_admin, user.profile_path)
 
 
-def system_actor(user_id: str) -> Actor:
+def system_actor(user_id: str, *, is_admin: bool) -> Actor:
     """The actor of a turn that is not an account's (cron, reflect, voice): no profile."""
     if user_id not in SYSTEM_IDS:
         raise ValueError(f"not a system user id: {user_id!r}")
-    # The voice API key authenticates the speaker, not a person: whoever talks to it is never an admin.
-    return Actor(user_id, user_id, user_id != VOICE_ID, None)
+    return Actor(user_id, user_id, is_admin, None)
 
 
 def actor_for_id(user_id: str) -> Actor:
     """The actor a stored user id runs as. KeyError for a deleted account."""
-    # A system id has no row in users.
+    # A system id has no row in users. Voice runs as admin only when its channel is configured so.
     if user_id in SYSTEM_IDS:
-        return system_actor(user_id)
+        if user_id == VOICE_ID:
+            cfg = load_config()
+            return system_actor(user_id, is_admin=cfg.voice.admin)
+        return system_actor(user_id, is_admin=True)
     return actor_for_user(get_user(user_id))
 
 

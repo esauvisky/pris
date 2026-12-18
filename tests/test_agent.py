@@ -35,7 +35,7 @@ def pris_env(options) -> dict[str, str]:
 
 
 def test_every_actor_gets_every_tool_and_skill(admin, member):
-    for actor in (users.actor_for_user(admin), users.actor_for_user(member), users.system_actor("voice")):
+    for actor in (users.actor_for_user(admin), users.actor_for_user(member), users.system_actor("voice", is_admin=False)):
         options, prompt = options_for(actor, "voice" if actor.user_id == "voice" else "telegram")
         assert options.tools == agent.TOOLS and options.skills == "all" and "worker" in options.agents
         assert "example-stdio" in options.mcp_servers
@@ -43,10 +43,10 @@ def test_every_actor_gets_every_tool_and_skill(admin, member):
 
 
 def test_only_non_admins_get_the_non_admin_block(admin, member):
-    for actor in (users.actor_for_user(admin), users.system_actor("cron"), users.system_actor("reflect")):
+    for actor in (users.actor_for_user(admin), users.system_actor("cron", is_admin=True), users.system_actor("reflect", is_admin=True)):
         options, prompt = options_for(actor, "cron" if actor.user_id in ("cron", "reflect") else "telegram")
         assert "## Not an admin" not in prompt and pris_env(options)["PRIS_IS_ADMIN"] == "1"
-    for actor in (users.actor_for_user(member), users.system_actor("voice")):
+    for actor in (users.actor_for_user(member), users.system_actor("voice", is_admin=False)):
         options, prompt = options_for(actor, "voice" if actor.user_id == "voice" else "telegram")
         assert "## Not an admin" in prompt and pris_env(options)["PRIS_IS_ADMIN"] == "0"
 
@@ -70,18 +70,18 @@ def test_harness_extra_is_appended_when_the_deployment_fills_it(admin):
 def test_voice_gets_its_command_extra_output_on_every_turn():
     write("prompts/voice.extra.sh", "echo DEVICE-MAP-$(cat \"$PRIS_ROOT/brain/map-version\")\n")
     write("map-version", "1")
-    _, first = options_for(users.system_actor("voice"), "voice")
+    _, first = options_for(users.system_actor("voice", is_admin=False), "voice")
     write("map-version", "2")
-    _, second = options_for(users.system_actor("voice"), "voice")
+    _, second = options_for(users.system_actor("voice", is_admin=False), "voice")
     assert first.count("DEVICE-MAP-1") == 1 and second.count("DEVICE-MAP-2") == 1
-    _, telegram = options_for(users.system_actor("voice"), "telegram")
+    _, telegram = options_for(users.system_actor("voice", is_admin=False), "telegram")
     assert "DEVICE-MAP" not in telegram
 
 
 def test_brain_git_guard_is_hooked_on_bash_for_every_channel(admin):
     options, _ = options_for(users.actor_for_user(admin), "telegram")
     assert [m.matcher for m in options.hooks["PreToolUse"]] == ["Bash"]
-    voice_options, _ = options_for(users.system_actor("voice"), "voice")
+    voice_options, _ = options_for(users.system_actor("voice", is_admin=False), "voice")
     assert len(voice_options.hooks["PreToolUse"]) == 2
     guard = options.hooks["PreToolUse"][0].hooks[0]
     cfg_brain = pris_env(options)["PRIS_ROOT"] + "/brain"

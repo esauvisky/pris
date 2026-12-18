@@ -232,6 +232,8 @@ def _options(
     # What is specific to a deployment (its host, a device map for voice) comes in as the extras of these prompts.
     if channel == "voice":
         parts.append(load_prompt("voice"))
+        if actor.is_admin:
+            parts.append(load_prompt("voice-admin"))
     if not actor.is_admin:
         parts.append(load_prompt("non-admin", name=actor.name))
     sys_prompt = "\n\n---\n\n".join(parts)

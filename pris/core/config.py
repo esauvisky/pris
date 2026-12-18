@@ -133,6 +133,7 @@ class VoiceConfig:
     host: str
     port: int
     api_key: str
+    admin: bool  # whether voice turns run as an admin (admin capabilities follow the wake-name rule)
     wait_seconds: float
     openers: tuple[str, ...]  # short openers spoken at the start of every voice request; one is picked at random
     announce: VoiceAnnounceConfig | None
@@ -578,6 +579,14 @@ def _parse_openers(raw_voice: dict) -> tuple[str, ...]:
     return openers
 
 
+def _parse_voice_admin(raw_voice: dict) -> bool:
+    # admin is optional by design: omitted keeps voice turns non-admin.
+    raw = raw_voice["admin"] if "admin" in raw_voice else False
+    if not isinstance(raw, bool):
+        raise ValueError("voice.admin must be a boolean")
+    return raw
+
+
 def _parse_voice(raw_voice: dict) -> VoiceConfig:
     # announce is optional by design: when omitted, voice turns wait for completion instead of returning ack early.
     raw_ann = raw_voice["announce"] if "announce" in raw_voice else None
@@ -589,6 +598,7 @@ def _parse_voice(raw_voice: dict) -> VoiceConfig:
         host=raw_voice["host"],
         port=int(raw_voice["port"]),
         api_key=raw_voice["api_key"],
+        admin=_parse_voice_admin(raw_voice),
         # wait_seconds is optional when announce is omitted; openers are optional (defaults below).
         wait_seconds=float(raw_voice["wait_seconds"]) if "wait_seconds" in raw_voice else 12.0,
         openers=_parse_openers(raw_voice),
@@ -1029,6 +1039,7 @@ def masked_config_view(cfg: Config) -> dict:
             "host": cfg.voice.host,
             "port": cfg.voice.port,
             "api_key": SECRET_MASK,
+            "admin": cfg.voice.admin,
             "wait_seconds": cfg.voice.wait_seconds,
             "openers": list(cfg.voice.openers),
             "announce": announce_view,

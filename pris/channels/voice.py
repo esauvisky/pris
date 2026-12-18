@@ -359,8 +359,9 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             cfg,
             conv_id,
             source="voice",
-            # The API key authenticates the speaker, not a person: every request runs as the system user voice.
-            actor=users.system_actor(users.VOICE_ID),
+            # The API key authenticates the device, not a person: every request runs as the system user voice,
+            # as an admin only when voice.admin is on (admin capabilities follow the wake-name rule in the prompt).
+            actor=users.system_actor(users.VOICE_ID, is_admin=cfg.voice.admin),
             prompt=prompt,
             images=[],
             user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},

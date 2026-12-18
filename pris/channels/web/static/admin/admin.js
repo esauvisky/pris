@@ -2625,6 +2625,7 @@ async function renderVoiceChannel(seq) {
   const host = el("input", { type: "text", value: on ? cfg.voice.host : "127.0.0.1" });
   const port = el("input", { type: "number", value: on ? String(cfg.voice.port) : "8645" });
   const key = el("input", { type: "text", className: "mono", value: on ? cfg.voice.api_key : "" });
+  const adminVoice = el("input", { type: "checkbox", checked: on && cfg.voice.admin });
   const openers = el("textarea", { placeholder: "One opener per line", value: on ? cfg.voice.openers.join("\n") : "" });
   const wait = el("input", { type: "number", step: "any", min: "0", value: on ? String(cfg.voice.wait_seconds) : "12" });
   const merge = el("input", { type: "number", step: "any", min: "0", placeholder: "4", value: on && cfg.voice.merge_seconds !== null ? String(cfg.voice.merge_seconds) : "" });
@@ -2649,9 +2650,10 @@ async function renderVoiceChannel(seq) {
               { className: "form-grid" },
               field("Host", host, { help: "The address to listen on. 127.0.0.1: this machine only. 0.0.0.0: every network interface." }),
               field("Port", port),
-              field("API key", key, { help: "The bearer key the voice assistant sends. It identifies the device, not a person: voice turns never run as an admin.", hint: on ? `Leave ${SECRET_MASK} to keep the current key.` : undefined }),
+              field("API key", key, { help: "The bearer key the voice assistant sends. It identifies the device, not a person: with admin on, admin capabilities follow the wake-name rule in the voice prompt.", hint: on ? `Leave ${SECRET_MASK} to keep the current key.` : undefined }),
             ),
         )),
+        switched(enabled, check(adminVoice, "Run voice turns as admin", { help: "On: voice turns run as admin, gated in the prompt: cron changes, restart, topic closing, a search over every conversation and buying apply only when the utterance starts by addressing Pris; otherwise the turn acts as non-admin.", note: "Off: voice turns run as non-admin: no cron changes, no restart, no topic closing, searches only this conversation, purchases need approval." })),
       ),
       switched(enabled, el(
         "div",
@@ -2692,6 +2694,7 @@ async function renderVoiceChannel(seq) {
             host: host.value.trim(),
             port: Number(port.value),
             api_key: key.value,
+            admin: adminVoice.checked,
             wait_seconds: Number(wait.value),
             openers: openers.value.split("\n").map((s) => s.trim()).filter((s) => s !== ""),
             merge_seconds: merge.value === "" ? null : Number(merge.value),

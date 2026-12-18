@@ -92,7 +92,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
     owner_id = job["owner_user_id"]
     # A job with no owner (its owner was deleted, or a system turn created it) runs as the system user.
     if owner_id is None:
-        actor = users.system_actor("cron")
+        actor = users.system_actor("cron", is_admin=True)
     else:
         actor = users.actor_for_user(users.get_user(owner_id))
     async with _turn_lock:
@@ -455,7 +455,7 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             cfg,
             conversation_id,
             source="reflect",
-            actor=users.system_actor("reflect"),
+            actor=users.system_actor("reflect", is_admin=True),
             prompt=prompt,
             images=[],
             user_event={

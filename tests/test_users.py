@@ -14,7 +14,7 @@ def test_system_actors():
     voice = users.actor_for_id("voice")
     assert not voice.is_admin and voice.profile_path is None
     with pytest.raises(ValueError):
-        users.system_actor("somebody")
+        users.system_actor("somebody", is_admin=False)
 
 
 @pytest.mark.parametrize("name", ["voice", "cron", "reflect", "", " x", "a/b", ".hidden"])

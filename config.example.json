@@ -63,6 +63,7 @@
     "host": "127.0.0.1",
     "port": 8645,
     "api_key": "YOUR_VOICE_API_KEY",
+    "admin": false,
     "wait_seconds": 12,
     "openers": [
       "[fast] Let me take a look at that now, give me just a moment and I'll tell you.",
