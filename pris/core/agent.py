@@ -300,6 +300,10 @@ def _options(
     }
     if channel == "voice":
         hooks["PreToolUse"].append(HookMatcher(hooks=[pre_tool_use], timeout=cfg.voice.confirm_seconds + 30))
+    env = cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")}
+    if profile.sampling is not None:
+        # The CLI merges this object into every request body of the process: main agent, subagent and side queries.
+        env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(profile.sampling)
     return ClaudeAgentOptions(
         model=profile.model,
         effort=profile.effort,
@@ -312,7 +316,7 @@ def _options(
         setting_sources=["project"],
         skills="all",
         strict_mcp_config=True,
-        env=cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")},
+        env=env,
         agents=agents,
         hooks=hooks,
         # Voice speaks the reply while it is generated, so it needs the raw text deltas.

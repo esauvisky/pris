@@ -33,6 +33,7 @@ WORKSPACE_DIR = PRIS_ROOT / "workspace"
 WORKSPACE_SKILLS_DIR = WORKSPACE_DIR / ".claude" / "skills"
 
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+SAMPLING_FIELDS: tuple[str, ...] = ("temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty")
 AGENT_NAMES: tuple[str, ...] = ("chat", "voice", "cron", "reflect")
 # Which agent profile a channel's turns use. Keys are the `source` values passed to start_or_steer.
 CHANNEL_AGENT: dict[str, str] = {
@@ -73,6 +74,10 @@ class AgentProfile:
     # Optional by design: the model the main agent and its subagent run on when the decision model finds a
     # request likely to be refused, misread or answered worse by the normal one. None: never switched.
     abliterated_model: str | None = None
+    # Optional by design: SAMPLING_FIELDS sent in every API request of a turn on `model` and on
+    # `abliterated_model`, through the CLI's CLAUDE_CODE_EXTRA_BODY. None: the model's own defaults.
+    sampling: dict[str, float] | None = None
+    abliterated_sampling: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -401,8 +406,24 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
             effort=raw["effort"],
             subagent=SubagentProfile(model=raw_sub["model"], effort=raw_sub["effort"]),
             abliterated_model=abliterated,
+            sampling=_parse_sampling(raw, f"agents.{name}", "sampling"),
+            abliterated_sampling=_parse_sampling(raw, f"agents.{name}", "abliterated_sampling"),
         )
     return agents
+
+
+def _parse_sampling(raw: dict, path: str, key: str) -> dict[str, float] | None:
+    value = raw[key] if key in raw else None
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{path}.{key} must be a non-empty object or null, found {value!r}")
+    for field, number in value.items():
+        if field not in SAMPLING_FIELDS:
+            raise ValueError(f"{path}.{key}.{field} is not one of {', '.join(SAMPLING_FIELDS)}")
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            raise ValueError(f"{path}.{key}.{field} must be a number, found {number!r}")
+    return dict(value)
 
 
 def _parse_web(raw_web: dict) -> WebConfig:

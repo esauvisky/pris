@@ -81,6 +81,8 @@ class AgentProfileIn(BaseModel):
     effort: str
     subagent: SubagentIn
     abliterated_model: str | None = None
+    sampling: dict[str, float] | None = None
+    abliterated_sampling: dict[str, float] | None = None
 
 
 class AgentsIn(BaseModel):
@@ -171,6 +173,8 @@ def _agents_view(cfg: Config) -> dict:
                     "effort": cfg.agents[name].subagent.effort,
                 },
                 "abliterated_model": cfg.agents[name].abliterated_model,
+                "sampling": cfg.agents[name].sampling,
+                "abliterated_sampling": cfg.agents[name].abliterated_sampling,
             }
             for name in AGENT_NAMES
         },

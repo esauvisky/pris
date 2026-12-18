@@ -1366,7 +1366,16 @@ async function renderAgents(seq) {
       value: prof.abliterated_model !== null ? prof.abliterated_model : "",
     });
 
-    controls[name] = { mainModel, mainEffort, subModel, subEffort, ablModel };
+    const samplingInput = (value) => el("input", {
+      type: "text",
+      className: "mono",
+      placeholder: 'Model defaults, e.g. {"temperature": 0.7, "top_p": 0.9}',
+      value: value !== null ? JSON.stringify(value) : "",
+    });
+    const sampling = samplingInput(prof.sampling);
+    const ablSampling = samplingInput(prof.abliterated_sampling);
+
+    controls[name] = { mainModel, mainEffort, subModel, subEffort, ablModel, sampling, ablSampling };
 
     return el(
       "section",
@@ -1380,6 +1389,8 @@ async function renderAgents(seq) {
         el("div", { className: "field" }, el("label", { textContent: "Subagent model" }), subModel),
         el("div", { className: "field" }, el("label", { textContent: "Subagent effort" }), subEffort),
         el("div", { className: "field full" }, el("label", { textContent: "Abliterated model (main and subagent, when the decision model expects a refusal or a worse answer)" }), ablModel),
+        el("div", { className: "field full" }, el("label", { textContent: "Sampling on Model (JSON: temperature, top_p, top_k, frequency_penalty, presence_penalty; sent with every request of the turn, subagent included)" }), sampling),
+        el("div", { className: "field full" }, el("label", { textContent: "Sampling on the abliterated model (JSON, same fields)" }), ablSampling),
       ),
     );
   });
@@ -1404,6 +1415,8 @@ async function renderAgents(seq) {
                 effort: c.subEffort.value,
               },
               abliterated_model: c.ablModel.value.trim() === "" ? null : c.ablModel.value.trim(),
+              sampling: c.sampling.value.trim() === "" ? null : JSON.parse(c.sampling.value),
+              abliterated_sampling: c.ablSampling.value.trim() === "" ? null : JSON.parse(c.ablSampling.value),
             };
           }
           await api("/api/admin/agents", { method: "PUT", body: { agents } });

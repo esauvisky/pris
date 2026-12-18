@@ -470,9 +470,10 @@ async def start_or_steer(
             profile,
             model=profile.abliterated_model,
             subagent=replace(profile.subagent, model=profile.abliterated_model),
+            sampling=profile.abliterated_sampling,
         )
     if model is not None:
-        profile = replace(profile, model=model)
+        profile = replace(profile, model=model, sampling=None)
     if effort is not None:
         profile = replace(profile, effort=effort)
 
