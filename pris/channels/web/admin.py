@@ -858,6 +858,21 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:
             raise HTTPException(404, _key_detail(e)) from e
+        # Saving a shipped skill creates its override, which the workspace link must point to.
+        skills.sync_workspace_skills()
+        return {"skill": skill, "commit": None if committed is None else committed.commit}
+
+    @app.delete("/api/admin/skills/{name}")
+    def admin_reset_skill(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            committed = brain.reset_skill_override(name)
+            skills.sync_workspace_skills()
+            skill = _skill_detail(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except (KeyError, FileNotFoundError) as e:
+            detail = _key_detail(e) if isinstance(e, KeyError) else str(e)
+            raise HTTPException(404, detail) from e
         return {"skill": skill, "commit": None if committed is None else committed.commit}
 
     @app.post("/api/admin/skills/{name}/enabled")

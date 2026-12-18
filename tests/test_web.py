@@ -127,12 +127,52 @@ def test_skills_are_categorized_and_editable(admin_client):
     assert (SKILLS_DIR / "actions" / "probe" / "SKILL.md.disabled").is_file()
     assert admin_client.post("/api/admin/skills/probe/enabled", json={"enabled": True}).json()["skill"]["enabled"] is True
     assert len(admin_client.get("/api/admin/file-history", params={"kind": "skill", "name": "probe"}).json()["entries"]) == 4
-    assert admin_client.put("/api/admin/skills/pris-development", json={"content": "x"}).status_code == 400
     write("skills/actions/SKILL.md", "---\nname: actions\ndescription: Not a skill.\n---\n")
     assert "probe" in skills.sync_workspace_skills() and "actions" not in skills.sync_workspace_skills()
     write("skills/knowledge/probe/SKILL.md", "---\nname: probe\ndescription: Twin.\n---\n")
     with pytest.raises(FileExistsError, match="defined more than once"):
         skills.sync_workspace_skills()
+
+
+def test_shipped_skills_are_overridden_and_reset(admin_client, tmp_path, monkeypatch):
+    from pris.core import config
+
+    shipped = tmp_path / "skills"
+    (shipped / "kit" / "references").mkdir(parents=True)
+    (shipped / "kit" / "__pycache__").mkdir()
+    (shipped / "kit" / "SKILL.md").write_text("---\nname: kit\ndescription: Built in.\n---\nShipped steps.\n")
+    (shipped / "kit" / "references" / "notes.md").write_text("notes\n")
+    (shipped / "kit" / "__pycache__" / "x.pyc").write_bytes(b"\0")
+    monkeypatch.setattr(config, "SHIPPED_SKILLS_DIR", shipped)
+    skills.sync_workspace_skills()
+    assert (WORKSPACE_SKILLS_DIR / "kit").resolve() == (shipped / "kit").resolve()
+
+    view = admin_client.get("/api/admin/skills/kit").json()
+    assert view["shipped"] and not view["override"] and view["shipped_content"] == view["content"]
+    assert admin_client.post("/api/admin/skills/kit/enabled", json={"enabled": False}).status_code == 400
+    assert admin_client.delete("/api/admin/skills/kit").status_code == 404
+
+    saved = admin_client.put("/api/admin/skills/kit", json={"content": "---\nname: kit\ndescription: Mine.\n---\nMy steps.\n"}).json()
+    override = SKILLS_DIR / "actions" / "kit"
+    assert saved["skill"]["override"] and not saved["skill"]["shipped"] and "Shipped steps" in saved["skill"]["shipped_content"]
+    assert (override / "references" / "notes.md").read_text() == "notes\n" and not (override / "__pycache__").exists()
+    assert (WORKSPACE_SKILLS_DIR / "kit").resolve() == override.resolve()
+    assert brain.git(BRAIN_DIR, "log", "-1", "--format=%s").strip() == "admin: override skill kit" and not brain.pending(BRAIN_DIR)
+    listed = {s["name"]: s for s in admin_client.get("/api/admin/skills").json()["skills"]}
+    assert listed["kit"]["override"] and listed["kit"]["description"] == "Mine."
+    assert admin_client.post("/api/admin/skills/kit/enabled", json={"enabled": False}).json()["skill"]["enabled"] is False
+    assert not brain.is_reflect_allowed("skills/actions/kit/SKILL.md")
+
+    reset = admin_client.delete("/api/admin/skills/kit").json()
+    assert reset["skill"]["shipped"] and reset["skill"]["enabled"] and not override.exists()
+    assert brain.git(BRAIN_DIR, "log", "-1", "--format=%s").strip() == "admin: reset skill kit" and not brain.pending(BRAIN_DIR)
+    assert (WORKSPACE_SKILLS_DIR / "kit").resolve() == (shipped / "kit").resolve()
+
+    write("skills/actions/probe/SKILL.md", "---\nname: probe\ndescription: A probe.\n---\n")
+    assert admin_client.delete("/api/admin/skills/probe").status_code == 400
+    monkeypatch.undo()
+    skills.sync_workspace_skills()
+    assert not (WORKSPACE_SKILLS_DIR / "kit").exists()
 
 
 def test_meta_does_not_expose_the_brain_inbox(admin_client):

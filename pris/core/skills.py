@@ -10,8 +10,8 @@ from pris.core.config import BRAIN_DIR, WORKSPACE_SKILLS_DIR
 
 
 def sync_workspace_skills() -> list[str]:
-    """Maintains workspace/.claude/skills/<name> symlinks for every shipped and brain skill and removes stale
-    links. FileExistsError when a name is both shipped and in the brain."""
+    """Maintains workspace/.claude/skills/<name> symlinks for every skill in effect (a brain override of a shipped
+    skill replaces it) and removes stale links. FileExistsError when two brain skills share a name."""
     WORKSPACE_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
 
     targets: dict[str, Path] = {}

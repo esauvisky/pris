@@ -19,7 +19,7 @@ Top-level under `$PRIS_ROOT/src`:
 - `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`) and standalone restart/rollback helper (`pris-restart`).
 - `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `non-admin.md`, `worker*.md`, `tool-*.md`, message wrappers).
 - `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `MEMORY.md`) for `pris init`.
-- `skills/`: shipped read-only skills (such as `pris-development/SKILL.md` and `resume-session/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
+- `skills/`: shipped skills, each overridable by a brain skill of the same name (such as `pris-development/SKILL.md` and `resume-session/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
 
 Python package `pris/`:
 - `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|user> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
@@ -31,7 +31,7 @@ Python package `pris/`:
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications, prompt rewind (`check_rewind`, `rewind_conversation`, `stop_and_wait`, `load_event_images`), `follow` (stored events with their `seq`).
 - `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [words]` (a throwaway search turn that lets the person pick an earlier session, with the shipped `resume-session` skill), `/stop`, `/retry [new text]`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/status`, `/restart`) and `CommandResult` / `Choice`.
-- `pris/core/brain.py`: brain git versioning, disallowed-edit revert, skill categories (`SKILL_CATEGORY_DIRS`, `skill_dirs`), skill CRUD/enable-disable, prompt override helpers.
+- `pris/core/brain.py`: brain git versioning, disallowed-edit revert, skill categories (`SKILL_CATEGORY_DIRS`, `skill_dirs`), skill CRUD/enable-disable, shipped-skill overrides (`save_skill`, `reset_skill_override`), prompt override helpers.
 - `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`) and skill origins.
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
 - `pris/core/speech.py`: STT and TTS HTTP clients.

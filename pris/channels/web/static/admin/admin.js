@@ -3328,13 +3328,14 @@ async function renderSkills(seq) {
     const cutoff = Date.now() / 1000 - 30 * 86400;
     const visible = skills.filter((s) =>
       (s.name.toLowerCase().includes(q) || (s.description !== null && s.description.toLowerCase().includes(q)))
-      // The cleanup filter. A shipped skill cannot be disabled, so it is left out. null: never used.
+      // The cleanup filter. A built-in skill without an override cannot be disabled, so it is left out. null: never used.
       && (!unusedOnly || (!s.shipped && (s.last_used_at === null || s.last_used_at < cutoff))),
     );
     if (visible.length === 0) listScroll.append(el("div", { className: "empty-state", textContent: "No skills match." }));
     for (const s of visible) {
       const badges = [];
-      if (s.shipped) badges.push(badge("shipped", "accent"));
+      if (s.shipped) badges.push(badge("built-in", "accent"));
+      if (s.override) badges.push(badge("override", "accent"));
       if (!s.enabled) badges.push(badge("disabled", "muted"));
       if (s.model !== null) badges.push(badge(`model: ${s.model}`, "muted"));
       if (s.effort !== null) badges.push(badge(`effort: ${s.effort}`, "muted"));
@@ -3385,9 +3386,25 @@ async function renderSkills(seq) {
     const s = await api(url);
     if (seq !== renderSeq) return;
 
+    const resetBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost",
+      disabled: !s.override,
+      textContent: "Reset to built-in",
+      onClick: () => {
+        if (!confirm(`Remove the override of "${s.name}" and restore the built-in skill?`)) return;
+        if (!wb.confirmDiscard()) return;
+        runAction(resetBtn, async () => {
+          const res = await api(url, { method: "DELETE" });
+          showOk(res.commit !== null ? `Reset ${s.name} to built-in (${res.commit.slice(0, 7)}).` : `${s.name} unchanged.`);
+          await reload(s.name);
+        });
+      },
+    });
     const toggleBtn = el("button", {
       type: "button",
       className: "btn btn-ghost",
+      // A built-in skill is disabled through its override, which saving creates.
       disabled: s.shipped,
       textContent: s.enabled ? "Disable" : "Enable",
       onClick: () => {
@@ -3405,7 +3422,8 @@ async function renderSkills(seq) {
       title: s.name,
       badges: [
         s.enabled ? badge("enabled", "ok") : badge("disabled", "muted"),
-        s.shipped ? badge("shipped (read-only)", "accent") : null,
+        s.shipped ? badge("built-in", "accent") : null,
+        s.override ? badge("override", "accent") : null,
         s.model !== null ? badge(`model: ${s.model}`, "muted") : null,
         s.effort !== null ? badge(`effort: ${s.effort}`, "muted") : null,
         el("span", {
@@ -3429,13 +3447,14 @@ async function renderSkills(seq) {
           : null,
       ),
       content: s.content,
-      readOnly: s.shipped,
-      saveLabel: "Save SKILL.md",
-      actions: [toggleBtn],
-      // A shipped skill is a link into the source tree: the brain holds no versions of it.
+      readOnly: false,
+      // Saving a built-in skill copies its folder into the brain as an override, like a prompt override.
+      saveLabel: s.shipped ? "Save as override" : "Save SKILL.md",
+      actions: s.shipped_content !== null ? [toggleBtn, resetBtn] : [toggleBtn],
+      // Without an override a built-in skill is a link into the source tree: the brain holds no versions of it.
       history: s.shipped ? null : { kind: "skill", name: s.name },
-      historyEmptyText: s.shipped ? "Shipped skill: read-only, no history here." : "No changes recorded yet.",
-      base: null,
+      historyEmptyText: s.shipped ? "Built-in skill: no override yet, so no history here." : "No changes recorded yet.",
+      base: s.shipped_content !== null ? { label: "Built-in", content: s.shipped_content } : null,
       save: async (content) => {
         const res = await api(url, { method: "PUT", body: { content } });
         return res.commit !== null ? `Saved skill ${s.name} (${res.commit.slice(0, 7)}).` : `No changes in ${s.name}.`;

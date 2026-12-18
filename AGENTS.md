@@ -10,7 +10,7 @@ src/
 ├── deploy/                 # systemd unit templates and pris-restart helper (run as root)
 ├── prompts/                # shipped terse English default prompts
 ├── templates/              # starter persona files for `pris init`
-├── skills/                 # shipped read-only skills (pris-development/)
+├── skills/                 # shipped skills (pris-development/, ...), overridable from the brain
 └── pris/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <admin|user> [telegram_id]
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
@@ -143,7 +143,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Every write goes through `pris.core`; `config.json` and `.env` are written atomically with mode `0o600`.
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
 - `#prompts`, `#skills` and `#memory` share one file workbench (`createWorkbench` in `admin.js`): resizable list, history and editor columns. The history lists the brain commits that touched the file (`GET /api/admin/file-history?kind=&name=`, `kind` is `persona`, `prompt`, `skill`, `memory` or `profile` (`name` is then the user id)); an entry opens a side-by-side before/after view (`GET /api/admin/file-history/{sha}`) whose right side is editable and saves as the current file in a new commit. The server derives the brain path from `kind` and `name`.
-- Disabled skills are stored as `SKILL.md.disabled` inside their skill directory under `$PRIS_ROOT/brain/skills/actions/<name>/` or `$PRIS_ROOT/brain/skills/knowledge/<name>/`. Symlinked shipped skills are read-only and cannot be edited or disabled.
+- Disabled skills are stored as `SKILL.md.disabled` inside their skill directory under `$PRIS_ROOT/brain/skills/actions/<name>/` or `$PRIS_ROOT/brain/skills/knowledge/<name>/`. A built-in skill is edited and disabled through its override (see Shipped Skills); the editor compares the file with the built-in version.
 - `#usage` shows token and cost totals per day, model, and channel (`GET /api/admin/usage?days=N`) from the `usage` table, one row per turn written by `runtime._drive` from the `result` event.
 - `#memory` edits `brain/MEMORY.md` (atomic writes, other paths rejected) and commits each save. Topic knowledge lives in knowledge skills, edited in `#skills`.
 - The nav's Browser link (shown only when `browser.novnc_url` is set) opens noVNC in a new tab on its own origin; it is never framed inside the admin panel, whose origin would then display other sites' pages. The VNC password is returned unmasked only by `GET /api/admin/browser`, never by the config view.
@@ -168,8 +168,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 ## Shipped Skills
 
 - Shipped skills live under `src/skills/<name>/SKILL.md` (including `pris-development` and `resume-session`) and are symlinked flat alongside active brain skills into `$PRIS_ROOT/workspace/.claude/skills/<name>` by `skills.sync_workspace_skills()`.
-- A non-symlink brain skill with the same name raises `FileExistsError` and stops startup for manual resolution.
-- Shipped skills are read-only in the admin panel and excluded from nightly reflection edits.
+- A brain skill with a shipped skill's name is that skill's override, as `brain/prompts/<name>.md` overrides a shipped prompt: `brain.skill_dirs()` yields it in place of the shipped one, and the workspace link points to it. Saving a shipped skill in `#skills` (`PUT /api/admin/skills/{name}`, `brain.save_skill`) copies its whole directory to `brain/skills/actions/<name>/` with the edited `SKILL.md` (`admin: override skill <name>`); later changes to the shipped copy's other files do not reach the override. "Reset to built-in" (`DELETE /api/admin/skills/{name}`, `brain.reset_skill_override`) deletes the override directory. A person's turn may write an override like any brain path (it waits in `#inbox`); nightly reflection never touches a shipped skill's name. Two brain skills with one name raise `FileExistsError` and stop startup for manual resolution.
 
 ## Skills
 

@@ -714,13 +714,13 @@ def _skill_file_in(skill_dir: Path, name: str) -> tuple[Path, bool] | None:
 
 
 def skill_dirs() -> Iterator[tuple[str, Path, bool]]:
-    """Yields (skill name, skill dir, shipped) for every shipped skill (src/skills/<name>/), then every brain skill
-    (brain/skills/<category>/<name>/ for each of SKILL_CATEGORY_DIRS). Nothing else under brain/skills/ is a skill."""
+    """Yields (skill name, skill dir, shipped) for every skill in effect: each brain skill
+    (brain/skills/<category>/<name>/ for each of SKILL_CATEGORY_DIRS), then each shipped skill (src/skills/<name>/)
+    that no brain skill overrides. A brain skill named like a shipped one is that skill's override, as a prompt in
+    brain/prompts/ overrides the shipped one. Nothing else under brain/skills/ is a skill."""
     from pris.core.config import SHIPPED_SKILLS_DIR, SKILLS_DIR
 
-    for entry in sorted(SHIPPED_SKILLS_DIR.iterdir(), key=lambda p: p.name):
-        if _skill_file_in(entry, entry.name) is not None:
-            yield entry.name, entry, True
+    brain_names: set[str] = set()
     for category in SKILL_CATEGORY_DIRS:
         category_dir = SKILLS_DIR / category
         # Git keeps no empty directory: a brain with no skill of a category has no such directory after a checkout.
@@ -728,7 +728,11 @@ def skill_dirs() -> Iterator[tuple[str, Path, bool]]:
             continue
         for entry in sorted(category_dir.iterdir(), key=lambda p: p.name):
             if _skill_file_in(entry, entry.name) is not None:
+                brain_names.add(entry.name)
                 yield entry.name, entry, False
+    for entry in sorted(SHIPPED_SKILLS_DIR.iterdir(), key=lambda p: p.name):
+        if entry.name not in brain_names and _skill_file_in(entry, entry.name) is not None:
+            yield entry.name, entry, True
 
 
 def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
@@ -748,9 +752,11 @@ def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
 
 
 def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
-    """Lists the shipped skills and the brain's skills sorted by name. Each item:
-    {'name': str, 'description': str | None, 'model': str | None, 'effort': str | None,
-     'enabled': bool, 'shipped': bool, 'last_used_at': float | None, 'use_count': int}."""
+    """Lists the skills in effect sorted by name. Each item:
+    {'name': str, 'description': str | None, 'model': str | None, 'effort': str | None, 'enabled': bool,
+     'shipped': bool (served from src/skills/), 'override': bool (a brain copy of a shipped skill),
+     'last_used_at': float | None, 'use_count': int}."""
+    shipped_names = shipped_skill_names()
     seen: set[str] = set()
     out: list[dict] = []
     for name, entry, is_shipped in skill_dirs():
@@ -768,6 +774,7 @@ def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
             "effort": meta["effort"],
             "enabled": enabled,
             "shipped": is_shipped,
+            "override": not is_shipped and name in shipped_names,
             "last_used_at": None if used is None else used["last_used_at"],
             "use_count": 0 if used is None else used["use_count"],
         })
@@ -776,8 +783,12 @@ def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
 
 def get_skill(name: str, usage: dict[str, dict] | None = None) -> dict:
     """Validates name matches ^[A-Za-z0-9][A-Za-z0-9._-]*$ (ValueError) and exists (KeyError).
-    Returns same dict as list_skills plus 'content': str."""
+    Returns same dict as list_skills plus 'content': str and 'shipped_content': the shipped SKILL.md of a shipped
+    or overridden skill, None for a brain-only skill."""
+    from pris.core.config import SHIPPED_SKILLS_DIR
+
     _, file_path, enabled, shipped = _resolve_skill_file(name)
+    has_shipped = name in shipped_skill_names()
     content = file_path.read_text(encoding="utf-8")
     meta = _parse_skill_frontmatter(content)
     # Skills that have never been invoked have no row in the audit usage map.
@@ -789,36 +800,61 @@ def get_skill(name: str, usage: dict[str, dict] | None = None) -> dict:
         "effort": meta["effort"],
         "enabled": enabled,
         "shipped": shipped,
+        "override": not shipped and has_shipped,
         "last_used_at": None if used is None else used["last_used_at"],
         "use_count": 0 if used is None else used["use_count"],
         "content": content,
+        "shipped_content": (SHIPPED_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8") if has_shipped else None,
     }
 
 
 def save_skill(name: str, content: str) -> BrainCommit | None:
-    """Writes content to SKILL.md (if enabled) or SKILL.md.disabled (if disabled).
-    Refuses shipped symlinked skills (ValueError). Commits 'admin: update skill <name>'."""
+    """Writes content to SKILL.md (if enabled) or SKILL.md.disabled (if disabled) and commits
+    'admin: update skill <name>'. A shipped skill without an override first gets one: its whole directory is
+    copied to brain/skills/actions/<name>/, which then replaces it, and the commit is 'admin: override skill <name>'.
+    Callers resync the workspace links (skills.sync_workspace_skills)."""
+    from pris.core.config import BRAIN_DIR, SKILLS_DIR
+
+    with lock:
+        skill_dir, file_path, _, shipped = _resolve_skill_file(name)
+        if not shipped:
+            rel_path = file_path.relative_to(BRAIN_DIR).as_posix()
+            file_path.write_text(content.replace("\r\n", "\n"), encoding="utf-8")
+            return commit_admin(BRAIN_DIR, f"update skill {name}", paths=(rel_path,))
+        # Shipped skills are procedures Pris carries out, so their overrides are action skills.
+        override_dir = SKILLS_DIR / "actions" / name
+        shutil.copytree(skill_dir, override_dir, ignore=shutil.ignore_patterns("__pycache__"))
+        (override_dir / "SKILL.md").write_text(content.replace("\r\n", "\n"), encoding="utf-8")
+        return commit_admin(BRAIN_DIR, f"override skill {name}", paths=(override_dir.relative_to(BRAIN_DIR).as_posix(),))
+
+
+def reset_skill_override(name: str) -> BrainCommit | None:
+    """Validates name is a shipped skill (ValueError if not) that has a brain override (FileNotFoundError if not).
+    Deletes the override directory, so the shipped skill applies again, and commits 'admin: reset skill <name>'.
+    Callers resync the workspace links (skills.sync_workspace_skills)."""
     from pris.core.config import BRAIN_DIR
 
     with lock:
-        _, file_path, _, shipped = _resolve_skill_file(name)
+        skill_dir, _, _, shipped = _resolve_skill_file(name)
+        if name not in shipped_skill_names():
+            raise ValueError(f"skill {name!r} is not a shipped skill")
         if shipped:
-            raise ValueError("shipped skill cannot be edited or disabled")
-        rel_path = file_path.relative_to(BRAIN_DIR).as_posix()
-        file_path.write_text(content.replace("\r\n", "\n"), encoding="utf-8")
-        return commit_admin(BRAIN_DIR, f"update skill {name}", paths=(rel_path,))
+            raise FileNotFoundError(f"skill {name!r} has no override")
+        rel_dir = skill_dir.relative_to(BRAIN_DIR).as_posix()
+        shutil.rmtree(skill_dir)
+        return commit_admin(BRAIN_DIR, f"reset skill {name}", paths=(rel_dir,))
 
 
 def set_skill_enabled(name: str, enabled: bool) -> BrainCommit | None:
-    """Refuses shipped symlinked skills (ValueError). Renames SKILL.md <-> SKILL.md.disabled
-    when changing state (returns None if already in requested state).
+    """Refuses a shipped skill without an override (ValueError): saving it creates the override, which can then be
+    disabled. Renames SKILL.md <-> SKILL.md.disabled when changing state (returns None if already in requested state).
     Commits 'admin: enable skill <name>' or 'admin: disable skill <name>'."""
     from pris.core.config import BRAIN_DIR
 
     with lock:
         skill_dir, file_path, cur_enabled, shipped = _resolve_skill_file(name)
         if shipped:
-            raise ValueError("shipped skill cannot be edited or disabled")
+            raise ValueError("a shipped skill is disabled through its override: save it first")
         if cur_enabled == enabled:
             return None
         target = skill_dir / ("SKILL.md" if enabled else "SKILL.md.disabled")
