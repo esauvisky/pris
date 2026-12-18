@@ -765,6 +765,8 @@ html:has(.admin-body) { font-size: 16px; }
 /* ---------- inbox ---------- */
 .inbox-row { display: flex; align-items: center; gap: 4px; padding-left: 8px; }
 .inbox-row .list-btn { flex: 1; }
+/* a file of the open skill row, under it */
+.inbox-file { padding-left: 30px; }
 .inbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .inbox-actions .check-field { margin-right: auto; }
 /* The change view fills what is left of the window under the file's header. */

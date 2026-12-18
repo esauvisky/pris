@@ -5111,27 +5111,82 @@ async function renderInbox(seq, param) {
     discardSel.disabled = checked.size === 0;
   }
 
+  // The rows of the list, in the order of the files: the pending files of one skill
+  // (skills/<category>/<name>/...) are one row, named …<category>/<name>; any other file is a row of its own.
+  // name is what a file is called inside its row.
+  function rows() {
+    const out = [];
+    const bySkill = new Map();
+    for (const f of files) {
+      const m = /^skills\/([^/]+)\/([^/]+)\/(.+)$/.exec(f.path);
+      if (m === null || !Object.hasOwn(SKILL_CATEGORIES, m[1])) {
+        out.push({ label: f.path, title: f.path, files: [{ ...f, name: f.path }] });
+        continue;
+      }
+      const dir = `${m[1]}/${m[2]}`;
+      let row = bySkill.get(dir);
+      if (row === undefined) {
+        row = { label: `…${dir}`, title: `skills/${dir}/`, files: [] };
+        bySkill.set(dir, row);
+        out.push(row);
+      }
+      row.files.push({ ...f, name: m[3] });
+    }
+    return out;
+  }
+
+  function checkBox(paths, label) {
+    const on = paths.filter((p) => checked.has(p)).length;
+    const box = el("input", { type: "checkbox", checked: on === paths.length, "aria-label": `Select ${label}` });
+    box.indeterminate = on > 0 && on < paths.length;
+    box.addEventListener("change", () => {
+      for (const p of paths) if (box.checked) checked.add(p); else checked.delete(p);
+      drawList();
+    });
+    return box;
+  }
+
   function drawList() {
     listScroll.replaceChildren();
     if (files.length === 0) listScroll.append(el("div", { className: "empty-state", textContent: "Nothing uncommitted." }));
-    for (const f of files) {
-      const box = el("input", { type: "checkbox", checked: checked.has(f.path), "aria-label": `Select ${f.path}` });
-      box.addEventListener("change", () => {
-        if (box.checked) checked.add(f.path); else checked.delete(f.path);
-        syncControls();
-      });
+    for (const row of rows()) {
+      const paths = row.files.map((f) => f.path);
+      const single = row.files.length === 1;
+      const statuses = new Set(row.files.map((f) => f.status));
+      const first = row.files[0];
+      let mark;
+      if (single) mark = badge(first.status, STATUS_VARIANT[first.status]);
+      else if (statuses.size === 1) mark = badge(`${row.files.length} ${first.status}`, STATUS_VARIANT[first.status]);
+      else mark = badge(`${row.files.length} changes`, "pending");
+      // The row of the open file lists its files under it; a row of one file is that file.
+      const open = paths.includes(selectedPath);
       listScroll.append(
         el(
           "div",
           { className: "inbox-row" },
-          box,
+          checkBox(paths, row.title),
           el(
             "button",
-            { type: "button", className: "list-btn", "aria-current": f.path === selectedPath ? "true" : "false", onClick: () => openFile(f.path) },
-            el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: f.path }), badge(f.status, STATUS_VARIANT[f.status])),
+            { type: "button", className: "list-btn", title: row.title, "aria-current": open && single ? "true" : "false", "aria-expanded": single ? null : String(open), onClick: () => openFile(first.path) },
+            el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: row.label }), mark),
           ),
         ),
       );
+      if (single || !open) continue;
+      for (const f of row.files) {
+        listScroll.append(
+          el(
+            "div",
+            { className: "inbox-row inbox-file" },
+            checkBox([f.path], f.path),
+            el(
+              "button",
+              { type: "button", className: "list-btn", title: f.path, "aria-current": f.path === selectedPath ? "true" : "false", onClick: () => openFile(f.path) },
+              el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: f.name }), badge(f.status, STATUS_VARIANT[f.status])),
+            ),
+          ),
+        );
+      }
     }
     syncControls();
   }
