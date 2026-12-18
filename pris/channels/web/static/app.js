@@ -148,6 +148,7 @@ function taskKind(raw) {
   if (s === "agent" || s.includes("agent") || s.includes("teammate")) return "subagent";
   if (s === "bash" || s.includes("bash") || s.includes("shell")) return "shell";
   if (s === "monitor" || s.includes("monitor")) return "monitor";
+  if (s.includes("workflow")) return "workflow";
   return "task";
 }
 
@@ -156,8 +157,23 @@ function taskKindLabel(kind) {
     case "subagent": return "Subagent";
     case "shell": return "Shell";
     case "monitor": return "Monitor";
+    case "workflow": return "Workflow";
     default: return "Task";
   }
+}
+
+// Agents of a running workflow listed under its counts.
+const WORKFLOW_ROWS = 8;
+
+// A workflow's agents counted by state, as "43 agents · 9 running · 33 done · 1 failed".
+function workflowCounts(agents) {
+  const count = { running: 0, queued: 0, done: 0, failed: 0 };
+  for (const agent of agents.values()) count[agent.state] += 1;
+  const parts = [`${agents.size} ${agents.size === 1 ? "agent" : "agents"}`];
+  for (const state of ["running", "queued", "done", "failed"]) {
+    if (count[state] > 0) parts.push(`${count[state]} ${state}`);
+  }
+  return parts.join(" · ");
 }
 
 // Bash/Agent/Monitor inputs have optional description/command/prompt depending on tool schema.
@@ -212,6 +228,9 @@ class Turn {
     this.steps = new Map();        // tool_use_id -> step <details>
     this.taskSteps = new Map();    // task_id -> folded task step record
     this.activeTasks = new Map();  // task_id | tool_use_id -> live activity entry
+    this.workflows = new Map();    // task_id of a workflow -> {name, agents: index -> {label, state, tool, startedAt}}
+    this.waiting = false;          // answered, and open only for a background task
+    this.resultMs = 0;             // duration of the results that left the turn open
     this.questions = new Map();    // question_id -> rendered question card record
     this.pendingQuestionId = null; // active unanswered question id while live
     this.approvals = new Map();    // approval id -> its line in .approvals
@@ -264,9 +283,7 @@ class Turn {
       this.timer = setInterval(() => {
         const now = Date.now();
         this.$(".elapsed").textContent = clock(now - this.started);
-        for (const row of this.$(".activities").children) {
-          row.querySelector(".activity-elapsed").textContent = clock(now - row._startedAt);
-        }
+        for (const e of this.el.querySelectorAll(".activity-elapsed")) e.textContent = clock(now - e._startedAt);
       }, 1000);
     } else {
       this.$(".live").hidden = true;
@@ -413,30 +430,68 @@ class Turn {
       return;
     }
     const now = Date.now();
+    const elapsed = (startedAt) => {
+      const e = document.createElement("span");
+      e.className = "activity-elapsed";
+      e._startedAt = startedAt;
+      e.textContent = clock(now - startedAt);
+      return e;
+    };
+    const tool = (name) => {
+      const e = document.createElement("span");
+      e.className = "activity-tool";
+      e.textContent = name;
+      return e;
+    };
     list.replaceChildren();
     for (const item of this.activeTasks.values()) {
+      const workflow = this.workflows.get(item.id);
       const li = document.createElement("li");
       li.className = "activity";
       li.dataset.kind = item.kind;
-      li._startedAt = item.startedAt;
       const badgeEl = document.createElement("span");
       badgeEl.className = "activity-kind";
       badgeEl.textContent = taskKindLabel(item.kind);
+      // A workflow is known by its name: its description changes with the agent it started last.
+      const desc = workflow !== undefined && workflow.name !== null ? workflow.name : item.description;
       const descEl = document.createElement("span");
       descEl.className = "activity-desc";
-      descEl.textContent = item.description;
-      descEl.title = item.description;
+      descEl.textContent = desc;
+      descEl.title = desc;
       li.append(badgeEl, descEl);
-      if (item.lastTool !== null) {
-        const toolEl = document.createElement("span");
-        toolEl.className = "activity-tool";
-        toolEl.textContent = item.lastTool;
-        li.append(toolEl);
+      // The newest "tool" of a workflow is the agent it started last, which has a row of its own.
+      if (item.lastTool !== null && workflow === undefined) li.append(tool(item.lastTool));
+      li.append(elapsed(item.startedAt));
+      if (workflow !== undefined && workflow.agents.size > 0) {
+        const counts = document.createElement("span");
+        counts.className = "workflow-counts";
+        counts.textContent = workflowCounts(workflow.agents);
+        const rows = document.createElement("ul");
+        rows.className = "workflow-agents";
+        const agents = [...workflow.agents.values()];
+        const listed = agents.filter((a) => a.state === "running").concat(agents.filter((a) => a.state === "failed"));
+        for (const agent of listed.slice(0, WORKFLOW_ROWS)) {
+          const row = document.createElement("li");
+          row.dataset.state = agent.state;
+          const labelEl = document.createElement("span");
+          labelEl.className = "agent-label";
+          labelEl.textContent = agent.label;
+          labelEl.title = agent.label;
+          row.append(labelEl);
+          if (agent.state === "running") {
+            if (agent.tool !== null) row.append(tool(agent.tool));
+            row.append(elapsed(agent.startedAt));
+          }
+          rows.append(row);
+        }
+        if (listed.length > WORKFLOW_ROWS) {
+          const more = document.createElement("li");
+          more.className = "more";
+          more.textContent = `+${listed.length - WORKFLOW_ROWS} more`;
+          rows.append(more);
+        }
+        li.append(counts, rows);
       }
-      const elapsedEl = document.createElement("span");
-      elapsedEl.className = "activity-elapsed";
-      elapsedEl.textContent = clock(now - item.startedAt);
-      li.append(elapsedEl);
       list.append(li);
     }
     list.hidden = false;
@@ -476,6 +531,24 @@ class Turn {
   handleTask(ev) {
     const tid = ev.task_id;
     const tuid = ev.tool_use_id;
+    // Only the task of a workflow names one or lists agents. Task events stored before workflows were
+    // shown have neither field.
+    let workflow = this.workflows.get(tid);
+    if (workflow === undefined && (ev.workflow_name || ev.workflow)) {
+      workflow = { name: null, agents: new Map() };
+      this.workflows.set(tid, workflow);
+    }
+    if (ev.workflow_name) workflow.name = ev.workflow_name;
+    if (ev.workflow) {
+      const now = Date.now();
+      // Only the agents whose state or tool changed.
+      for (const a of ev.workflow) {
+        const prev = workflow.agents.get(a.index);
+        // A failed agent that the workflow tries again starts over.
+        const fresh = prev === undefined || (a.state === "running" && prev.state !== "running");
+        workflow.agents.set(a.index, { label: a.label, state: a.state, tool: a.tool, startedAt: fresh ? now : prev.startedAt });
+      }
+    }
     if (this.live && !this.done) {
       if (ev.phase === "done") {
         this.activeTasks.delete(tid);
@@ -492,7 +565,7 @@ class Turn {
         const entry = {
           id: tid,
           toolUseId: tuid !== null ? tuid : (prev !== undefined ? prev.toolUseId : null),
-          kind: ev.task_type !== null ? taskKind(ev.task_type) : (prev !== undefined ? prev.kind : "task"),
+          kind: workflow !== undefined ? "workflow" : (ev.task_type !== null ? taskKind(ev.task_type) : (prev !== undefined ? prev.kind : "task")),
           description: ev.description ? ev.description : (prev !== undefined ? prev.description : tid),
           lastTool: ev.last_tool !== null ? ev.last_tool : (prev !== undefined ? prev.lastTool : null),
           status: ev.status !== null ? ev.status : (prev !== undefined ? prev.status : "running"),
@@ -500,14 +573,18 @@ class Turn {
         };
         this.activeTasks.set(tid, entry);
         this.renderActivities();
-        const suffix = entry.lastTool !== null ? ` (${entry.lastTool})` : "";
-        this.status(`${taskKindLabel(entry.kind)}: ${entry.description}${suffix}`);
+        if (workflow !== undefined && workflow.name !== null) {
+          this.status(`Workflow ${workflow.name}`);
+        } else {
+          const suffix = entry.lastTool !== null ? ` (${entry.lastTool})` : "";
+          this.status(`${taskKindLabel(entry.kind)}: ${entry.description}${suffix}`);
+        }
       }
     }
 
     let rec = this.taskSteps.get(tid);
     if (rec === undefined) {
-      const kind = taskKind(ev.task_type);
+      const kind = workflow !== undefined ? "workflow" : taskKind(ev.task_type);
       const desc = ev.description ? ev.description : tid;
       const d = this.addStep(taskKindLabel(kind), desc, false);
       rec = {
@@ -525,8 +602,8 @@ class Turn {
       };
       this.taskSteps.set(tid, rec);
     } else {
-      if (ev.task_type !== null) {
-        rec.kind = taskKind(ev.task_type);
+      if (workflow !== undefined || ev.task_type !== null) {
+        rec.kind = workflow !== undefined ? "workflow" : taskKind(ev.task_type);
         rec.whoEl.textContent = taskKindLabel(rec.kind);
       }
       if (ev.description) rec.description = ev.description;
@@ -534,11 +611,15 @@ class Turn {
       if (ev.status !== null) rec.status = ev.status;
     }
 
-    if (ev.phase === "done") {
-      rec.whatEl.textContent = rec.status !== null ? `${rec.description} · ${rec.status}` : rec.description;
-    } else {
-      rec.whatEl.textContent = rec.lastTool !== null ? `${rec.description} (${rec.lastTool})` : rec.description;
+    // A workflow is listed by its name and its agents; any other task by its description and newest tool.
+    let what = rec.description;
+    if (workflow !== undefined) {
+      what = workflow.name !== null ? workflow.name : rec.description;
+      if (workflow.agents.size > 0) what += ` · ${workflowCounts(workflow.agents)}`;
+    } else if (ev.phase !== "done" && rec.lastTool !== null) {
+      what += ` (${rec.lastTool})`;
     }
+    rec.whatEl.textContent = ev.phase === "done" && rec.status !== null ? `${what} · ${rec.status}` : what;
     if (rec.status === "failed" || rec.status === "killed") rec.details.classList.add("failed");
 
     const line = taskStepLine(ev);
@@ -734,6 +815,17 @@ class Turn {
     this.pendingText = null;
   }
 
+  // Shows the newest main-thread text as an answer. A turn that answered while a background task ran has
+  // one part per answer, with a rule between them.
+  showAnswer() {
+    if (this.pendingText === null) return;
+    const a = this.$(".answer");
+    if (!a.hidden) a.append(document.createElement("hr"));
+    a.insertAdjacentHTML("beforeend", markdown(this.pendingText));
+    a.hidden = false;
+    this.pendingText = null;
+  }
+
   // One event that cannot be drawn becomes a note in its turn; the rest of the conversation still renders.
   render(ev) {
     try {
@@ -747,6 +839,8 @@ class Turn {
 
   event(ev) {
     const who = ev.agent ? "Subagent" : null;
+    // The model is at work again after an answer it gave while a background task ran.
+    if (!ev.agent && (ev.type === "thinking" || ev.type === "text" || ev.type === "tool_use")) this.waiting = false;
     switch (ev.type) {
       case "user":
         this.attachments(ev);
@@ -854,7 +948,18 @@ class Turn {
         return;
       }
       case "result":
-        this.finish(ev.duration_ms);
+        // The turn stays open for a background task and answers again when it ends: the answer so far
+        // shows now and the live lines go on under it. Results stored before `waiting` existed lack it.
+        if (ev.waiting && !ev.interrupted && !ev.is_error) {
+          this.waiting = true;
+          this.resultMs += ev.duration_ms;
+          this.showAnswer();
+          this.$(".answer").after(this.$(".live"), this.$(".activities"), this.$(".thought"));
+          this.$(".thought").hidden = true;
+          this.status("Working in the background");
+          return;
+        }
+        this.finish(this.resultMs + ev.duration_ms);
         if (ev.interrupted) this.fail("Stopped", "");
         // ResultMessage.errors is optional (null when the error detail is in ev.result instead).
         else if (ev.is_error) this.fail(`Error (${ev.subtype})`, ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result);
@@ -880,7 +985,8 @@ class Turn {
   abandon() {
     if (this.done) return;
     this.finish(this.elapsed());
-    this.fail("Response incomplete", "");
+    // A turn that answered and only waited for a background task lost nothing.
+    if (!this.waiting) this.fail("Response incomplete", "");
   }
 
   finish(ms) {
@@ -899,12 +1005,7 @@ class Turn {
     syncComposer();
     this.$(".live").hidden = true;
     this.$(".thought").hidden = true;
-    if (this.pendingText !== null) {
-      const a = this.$(".answer");
-      a.innerHTML = markdown(this.pendingText);
-      a.hidden = false;
-      this.pendingText = null;
-    }
+    this.showAnswer();
     const n = this.$(".steps").children.length;
     this.$(".steps-toggle").textContent = `Show steps (${n})`;
     this.$(".stats").textContent = clock(ms);

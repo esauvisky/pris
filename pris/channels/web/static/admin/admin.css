@@ -953,6 +953,8 @@ html:has(.admin-body) { font-size: 16px; }
   gap: 6px;
   font-size: .75rem;
 }
+.task-workflow { flex-wrap: wrap; }
+.task-counts { flex: 0 0 100%; color: var(--muted); font-variant-numeric: tabular-nums; }
 .task-desc {
   flex: 1;
   min-width: 0;

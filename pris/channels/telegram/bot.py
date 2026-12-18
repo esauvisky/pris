@@ -364,9 +364,23 @@ async def deliver_turn_to_chat(
     )
     question_tasks: list[asyncio.Task] = []
     turn_qids: set[str] = set()
+    # Whether the answer collect_turn_output returns was already sent when it came, at a result that left a
+    # background task running.
+    answered = False
 
     def _on_event(ev: dict) -> None:
+        nonlocal answered
         progress.add(ev)
+        # The results whose text collect_turn_output takes as the turn's answer. ResultMessage.result is
+        # optional in the SDK (str | None).
+        if ev["type"] == "result" and not ev["interrupted"] and not ev["is_error"]:
+            answered = ev["waiting"] and bool(ev["result"])
+            if answered:
+                progress.answer(
+                    ev["result"],
+                    reply_to=reply_to if switched_session or delivery.concurrent else None,
+                    sent=lambda message_id: db.add_telegram_message(chat_key, message_id, conversation_id),
+                )
         if ev["type"] == "question":
             qid = ev["id"]
             turn_qids.add(qid)
@@ -391,7 +405,7 @@ async def deliver_turn_to_chat(
         st = db.get_chat_state(chat_key)
         retryable = out.error is not None and st is not None and st["active_conversation_id"] == conversation_id
         sent_ids = await progress.finish(
-            out.text,
+            "" if answered else out.text,
             interrupted=out.interrupted,
             reply_to=reply_to if switched_session or delivery.concurrent else None,
             error=out.error,

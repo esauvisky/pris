@@ -333,6 +333,35 @@ async def _user_message(text: str, images: list[dict]) -> AsyncIterable[dict]:
     yield message
 
 
+def _workflow_agents(data: dict) -> list[dict] | None:
+    """The agents a workflow task reports: all it has queued so far, each time. None when the message lists
+    none (a task that is not a workflow, or a progress message that only counts tool calls)."""
+    if "workflow_progress" not in data:
+        return None
+    agents = []
+    for row in data["workflow_progress"]:
+        # The list also names the workflow's phases and carries its log lines.
+        if row["type"] != "workflow_agent":
+            continue
+        if row["state"] == "error":
+            state = "failed"
+        elif row["state"] == "done":
+            state = "done"
+        elif "startedAt" in row:
+            state = "running"
+        else:
+            # Listed when the script asks for the agent, started when the workflow has a free slot for it.
+            state = "queued"
+        agents.append({
+            "index": row["index"],
+            "label": row["label"],
+            "state": state,
+            # Set once the agent has called a tool.
+            "tool": row["lastToolName"] if "lastToolName" in row else None,
+        })
+    return agents
+
+
 def _browser_events(message) -> list[dict]:
     if isinstance(message, AssistantMessage):
         agent = message.parent_tool_use_id
@@ -395,6 +424,9 @@ def _browser_events(message) -> list[dict]:
             "status": "running",
             "last_tool": None,
             "summary": None,
+            # The CLI sets workflow_name only on the task of a workflow.
+            "workflow_name": message.data["workflow_name"] if message.task_type == "local_workflow" else None,
+            "workflow": None,
         }]
     if isinstance(message, TaskProgressMessage):
         return [{
@@ -407,6 +439,8 @@ def _browser_events(message) -> list[dict]:
             "status": "running",
             "last_tool": message.last_tool_name,
             "summary": None,
+            "workflow_name": None,
+            "workflow": _workflow_agents(message.data),
         }]
     if isinstance(message, TaskUpdatedMessage):
         # TaskUpdatedMessage.patch is a delta dict containing only fields changed in this update.
@@ -429,6 +463,8 @@ def _browser_events(message) -> list[dict]:
             "status": message.status,
             "last_tool": last_tool,
             "summary": summary,
+            "workflow_name": None,
+            "workflow": None,
         }]
     if isinstance(message, TaskNotificationMessage):
         return [{
@@ -441,6 +477,8 @@ def _browser_events(message) -> list[dict]:
             "status": message.status,
             "last_tool": None,
             "summary": message.summary,
+            "workflow_name": None,
+            "workflow": None,
         }]
     if isinstance(message, StreamEvent):
         # Only produced when include_partial_messages is on (voice). Text deltas of the main agent only.
@@ -545,6 +583,9 @@ class Turn:
         # Ids of the CLI's background tasks (a Workflow) that are still running. The CLI wakes the model when one
         # finishes and answers again, so the turn ends only at a result that leaves none running.
         self.background: set[str] = set()
+        # What each workflow last reported of its agents, by task id and agent index. The CLI lists all of them
+        # in every progress message; an event keeps only the ones that changed.
+        self.workflow_agents: dict[str, dict[int, dict]] = {}
         # User events of messages steered in while the turn waited for background tasks; stored at the next message.
         self.taken: list[dict] = []
         self.finished = False
@@ -610,6 +651,7 @@ class Turn:
                         "usage": None,
                         "total_cost_usd": None,
                         "interrupted": True,
+                        "waiting": False,
                     }
                     return
                 await client.query(_user_message(self.prompt, self.images))
@@ -645,10 +687,19 @@ class Turn:
                         events = _browser_events(message)
                         if not isinstance(message, ResultMessage):
                             for event in events:
+                                if event["type"] == "task" and event["workflow"] is not None:
+                                    known = self.workflow_agents.setdefault(event["task_id"], {})
+                                    event["workflow"] = [a for a in event["workflow"] if known.get(a["index"]) != a]
+                                    known.update((a["index"], a) for a in event["workflow"])
                                 yield event
                             continue
                         self.in_flight = False
-                        yield events[0] | {"interrupted": self.interrupting or self.stopping}
+                        yield events[0] | {
+                            "interrupted": self.interrupting or self.stopping,
+                            # The turn stays open after this result for a background task, and answers again
+                            # when the task ends.
+                            "waiting": not self.stopping and not self.pending and bool(self.background),
+                        }
                         self.interrupting = False
                         if self.stopping:
                             self.pending = []

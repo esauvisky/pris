@@ -1,7 +1,7 @@
 """Turn.events with a fake CLI client: a turn stays open while a background task (a Workflow) runs."""
 import asyncio
 
-from claude_agent_sdk import ResultMessage, SystemMessage
+from claude_agent_sdk import ResultMessage, SystemMessage, TaskProgressMessage
 
 from pris.core import agent
 from pris.core.config import CONVERSATIONS_DIR, SubagentProfile, TurnProfile, load_config
@@ -135,3 +135,68 @@ async def _until(predicate):
     async with asyncio.timeout(2):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+def test_a_result_says_whether_the_turn_waits_for_a_background_task(monkeypatch):
+    turn, clients = _turn(monkeypatch)
+
+    async def run():
+        seen = []
+        consumer = asyncio.create_task(_collect(turn.events(), seen))
+        await turn.ready.wait()
+        client = clients[0]
+        for message in (_tasks("w1"), _result("launched")):
+            client.stream.put_nowait(message)
+        await _until(lambda: any(e.get("result") == "launched" for e in seen))
+        client.stream.put_nowait(_tasks())
+        client.stream.put_nowait(_result("done"))
+        await consumer
+        return seen
+
+    seen = asyncio.run(run())
+    assert [(e["result"], e["waiting"]) for e in seen if e["type"] == "result"] == [("launched", True), ("done", False)]
+
+
+def _workflow_progress(*agents):
+    """A workflow's progress message as the CLI sends it: every phase and agent so far, each time."""
+    rows = [{"type": "workflow_phase", "index": 1, "title": "Look"}]
+    rows += [{"type": "workflow_agent", "index": i, "label": f"look:{i}"} | agent for i, agent in enumerate(agents, 1)]
+    return TaskProgressMessage(
+        subtype="task_progress", data={"workflow_progress": rows}, task_id="w1", description="Look",
+        usage={"total_tokens": 0, "tool_uses": 0, "duration_ms": 1}, uuid="u", session_id="s", tool_use_id="t1",
+    )
+
+
+def test_a_workflow_progress_event_keeps_only_the_agents_that_changed(monkeypatch):
+    turn, clients = _turn(monkeypatch)
+    running = {"state": "progress", "startedAt": 1, "lastToolName": "Bash"}
+
+    async def run():
+        seen = []
+        consumer = asyncio.create_task(_collect(turn.events(), seen))
+        await turn.ready.wait()
+        for message in (
+            _tasks("w1"),
+            # The second agent waits for a free slot: listed, not started.
+            _workflow_progress({"state": "start", "startedAt": 1}, {"state": "start"}),
+            _workflow_progress(running, {"state": "start"}),
+            _workflow_progress(running | {"state": "done"}, {"state": "error", "error": "stalled"}),
+            _tasks(),
+            _result("done"),
+        ):
+            clients[0].stream.put_nowait(message)
+        await consumer
+        return seen
+
+    seen = asyncio.run(run())
+    assert [e["workflow"] for e in seen if e["type"] == "task"] == [
+        [
+            {"index": 1, "label": "look:1", "state": "running", "tool": None},
+            {"index": 2, "label": "look:2", "state": "queued", "tool": None},
+        ],
+        [{"index": 1, "label": "look:1", "state": "running", "tool": "Bash"}],
+        [
+            {"index": 1, "label": "look:1", "state": "done", "tool": "Bash"},
+            {"index": 2, "label": "look:2", "state": "failed", "tool": None},
+        ],
+    ]

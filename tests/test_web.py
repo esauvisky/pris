@@ -499,3 +499,35 @@ def test_web_edit_answers_409_when_another_turn_started_after_the_stop(admin, ad
     resp = admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seqs[0], "message": "late edit"})
     assert resp.status_code == 409
     assert [ev["text"] for ev in db.conversation_events(cid) if ev["type"] == "user"] == ["first"]
+
+
+def test_admin_status_names_a_running_workflow_and_counts_its_agents(admin, admin_client):
+    def task(phase: str, *, name: str | None = None, agents: list[dict] | None = None) -> dict:
+        return {
+            "type": "task", "phase": phase, "task_id": "k1", "task_type": "local_workflow" if phase == "started" else None,
+            "tool_use_id": "w1", "description": "Review every prompt", "status": "running", "last_tool": None,
+            "summary": None, "workflow_name": name, "workflow": agents,
+        }
+
+    def agent(index: int, state: str) -> dict:
+        return {"index": index, "label": f"review:{index}", "state": state, "tool": None}
+
+    turn = types.SimpleNamespace(
+        channel="telegram", actor=users.Actor(admin.id, admin.name, True, None),
+        profile=types.SimpleNamespace(model="m", effort="low"), started_at=time.time(),
+        interrupting=False, finished=False, failed=None,
+    )
+    run = types.SimpleNamespace(turn=turn, stop_requested=False, active_tasks={})
+    conversation_id = str(uuid.uuid4())
+    runtime.RUNS[conversation_id] = run
+    try:
+        runtime._update_active_tasks(run.active_tasks, task("started", name="prompt-doctor"))
+        runtime._update_active_tasks(run.active_tasks, task("progress", agents=[agent(1, "running"), agent(2, "queued")]))
+        # Only the agents that changed come again.
+        runtime._update_active_tasks(run.active_tasks, task("progress", agents=[agent(1, "failed"), agent(3, "done")]))
+        turns = admin_client.get("/api/admin/status").json()["running_turns"]
+    finally:
+        del runtime.RUNS[conversation_id]
+    (active,) = next(t for t in turns if t["conversation_id"] == conversation_id)["active_tasks"]
+    assert (active["kind"], active["workflow_name"]) == ("workflow", "prompt-doctor")
+    assert active["agents"] == {"running": 0, "queued": 1, "done": 1, "failed": 1}
