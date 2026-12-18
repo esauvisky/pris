@@ -5,7 +5,9 @@ description: Use when the scheduled prompt health check runs, or when asked to a
 
 # Prompt doctor
 
-Audits every prompt surface Pris loads and reports what is wrong. **Report only:** never edit a file in the brain or in `$PRIS_ROOT/src`, never commit, never discard. The person reading the report decides what to change.
+Audits every prompt surface Pris loads and reports what is wrong. Two modes, chosen by the turn's prompt:
+- **Report** (the weekly cron job, or any prompt that does not say interactive): never edit a file in the brain or in `$PRIS_ROOT/src`, never commit, never discard. The person reading the report decides what to change.
+- **Interactive** (the prompt says interactive, as `/doctor` does): the report, then the fix loop below.
 
 Surfaces: shipped prompts (`src/prompts/`), brain overrides and slots (`brain/prompts/`), `SOUL.md`, `IDENTITY.md`, `MEMORY.md`, `brain/users/*.md`, every brain and shipped skill, and the prompts of enabled cron jobs.
 
@@ -51,14 +53,26 @@ Every review finding is checked by an independent skeptic before it is reported.
    A traceback here is the result: report it as the run's failure and stop.
 2. Call the `Workflow` tool once with `scriptPath` = `$SKILL_DIR/scripts/doctor.workflow.js` (the absolute path printed by `realpath`) and `args` = the whole JSON object from `doctor-static.json`, passed as a JSON value, not as a string.
 3. The workflow runs in the background. End your reply at once with one line saying the audit is running. Do not wait, poll or sleep: you are woken in the same turn with its result.
-4. When woken, write the report and reply with it (format below). If the workflow failed, say so with its error. If `failed` lists reviewers, name them in the report as not covered.
+4. When woken, write the report (format below), then reply with it in report mode or go on with the fix loop in interactive mode. If the workflow failed, say so with its error. If `failed` lists reviewers, name them in the report as not covered.
 
 ## Report
 
 Write the full report to `$PRIS_OUT_DIR/prompt-doctor-<YYYY-MM-DD>.md` (sent as a document), in English:
 - a header line with the date and the counts per severity;
-- findings grouped by severity (error, warn, info), then by file; one bullet each: `file:line`, check number, title, evidence in one quote, suggestion; mark findings with `unverified: true` as unverified;
+- findings grouped by severity (error, warn, info), then by file, numbered 1, 2, 3... across the whole report; one line each: number, `file:line`, check number, title, evidence in one quote, suggestion; mark findings with `unverified: true` as unverified;
 - check 24 last, as its own section: Ship and Split candidates with the target in `src` and the exact text;
 - the token budget table (file, tokens, change since the last run).
 
-The final message is a short summary: the counts, the five most severe findings as one line each, and that the full report is attached. No findings is a valid result: say so in one line.
+In report mode the final message is a short summary: the counts, the five most severe findings as one line each (with their numbers), and that the full report is attached. No findings is a valid result: say so in one line.
+
+## Interactive fix loop
+
+1. Write the full report file as above (it is delivered when the turn ends).
+2. Ask with `mcp__pris__ask_user`, the numbered list inside the question so it shows where the person is (text you write between tool calls is not shown on Telegram): one line each, number, severity, `file:line`, title, suggestion, then "which should I fix? numbers and ranges (`1 3 7-9`), `all`, or `none`". Options: `all`, `errors only`, `none`. Keep the question under 3500 characters: when the list is longer, put the error and warn findings in it and say how many info findings are only in the report.
+3. Apply exactly the chosen ones, most severe first:
+   - brain files: edit them; they stay uncommitted and wait in the admin `#inbox`, like any turn's change;
+   - files under `$PRIS_ROOT/src`: load the `pris-development` skill and follow it (edit, run the suite, commit);
+   - a finding whose fix needs a choice the report does not settle (which of two contradicting facts is true, where a fact's canonical home is): ask with `ask_user` before editing that one;
+   - the database (cron jobs): use the `cron_*` tools.
+4. Reply with what changed, one line per finding: number, file, the change. List what waits in `#inbox` and the src commits. Findings not chosen stay in the report.
+5. If `ask_user` times out, end the turn with the list and say that replying with the numbers in this session continues the fix.

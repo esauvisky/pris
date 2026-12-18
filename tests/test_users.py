@@ -44,5 +44,5 @@ def test_admin_cannot_demote_or_delete_themselves(admin, member):
 def test_commands_by_role(admin, member):
     for_admin = {name for name, _ in commands.commands_for(users.actor_for_user(admin))}
     for_member = {name for name, _ in commands.commands_for(users.actor_for_user(member))}
-    assert for_admin - for_member == {"model", "effort", "restart"}
+    assert for_admin - for_member == {"model", "effort", "restart", "doctor"}
     assert "undo" not in for_admin and "retry" in for_member

@@ -20,10 +20,11 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("model", "Show or switch model"),
     ("effort", "Show or switch effort"),
     ("cron", "List scheduled jobs"),
+    ("doctor", "Audit prompts and fix findings"),
     ("status", "Show status"),
     ("restart", "Restart the gateway"),
 )
-ADMIN_COMMANDS: frozenset[str] = frozenset({"model", "effort", "restart"})
+ADMIN_COMMANDS: frozenset[str] = frozenset({"model", "effort", "restart", "doctor"})
 RESUME_RECENT_SESSIONS = 12
 # A /resume search only reads its candidates and asks: it needs little thinking.
 RESUME_EFFORT = "low"
@@ -116,6 +117,19 @@ async def execute_command(
                 prompt=prompt,
                 images=[],
                 user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
+                new_session=True,
+            ),
+        )
+
+    if cmd == "doctor":
+        # Its own session, like /new <prompt>: the report and the fix questions stay out of the current chat.
+        return CommandResult(
+            reply="",
+            turn=CommandTurn(
+                conversation_id=str(uuid.uuid4()),
+                prompt=load_prompt("doctor"),
+                images=[],
+                user_event={"type": "user", "text": "/doctor", "images": [], "files": [], "at": time.time()},
                 new_session=True,
             ),
         )
