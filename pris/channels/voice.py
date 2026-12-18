@@ -62,6 +62,10 @@ voice_app = FastAPI(
 _voice_lock = asyncio.Lock()
 # asyncio keeps only weak references to tasks: a late answer must stay referenced until it is announced.
 _late_answers: set[asyncio.Task] = set()
+# Late answers being worked on: voice.working hears "on" when the first starts and "off" when the last ends.
+_working_count = 0
+# Keeps the "on" and "off" posts in the order the count changed.
+_working_lock = asyncio.Lock()
 _bot: Bot | None = None
 
 
@@ -217,15 +221,23 @@ def _opening(cfg: Config, estimate: int | None) -> tuple[str | None, float, bool
 
 
 async def _announce_when_done(cfg: Config, collecting: asyncio.Task[TurnOutput], voice_cfg: VoiceConfig) -> None:
-    # working is optional by design: when set, it hears "on" while the late answer is being worked on and "off"
-    # once the turn is over, before the answer is announced and also when there is nothing to announce.
+    global _working_count
+    # working is optional by design: when set, it hears "on" while late answers are being worked on and "off"
+    # once the last of their turns is over, before its answer is announced and also when there is nothing to
+    # announce.
     if voice_cfg.working is not None:
-        await _post_voice_hook(voice_cfg.working, "on")
+        _working_count += 1
     try:
+        if voice_cfg.working is not None and _working_count == 1:
+            async with _working_lock:
+                await _post_voice_hook(voice_cfg.working, "on")
         out = await collecting
     finally:
         if voice_cfg.working is not None:
-            await _post_voice_hook(voice_cfg.working, "off")
+            _working_count -= 1
+            if _working_count == 0:
+                async with _working_lock:
+                    await _post_voice_hook(voice_cfg.working, "off")
     # A turn ended by a stop or by shutdown has no answer to speak.
     if out.error is None and out.interrupted:
         log.warning("Voice turn interrupted: nothing to announce")
@@ -297,9 +309,15 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             prompt = merge_utterances(slot.text, user_text)
             conv_id = _last_conv_id
             # Before any await: block the stopped turn's side-effect gate and mark it superseded so it cannot
-            # run side effects or hand off to late announce while the decision calls are in flight.
+            # run side effects or hand off to late announce while it is being stopped.
             speculation.note_request(conv_id)
             slot.superseded = True
+            # Stopped before the decision calls, so a failing one cannot leave it running silenced. The merged
+            # turn reruns the combined text: side effects the stopped turn already ran after its confirm gate
+            # may be repeated.
+            await stop_turn(conv_id)
+            if is_running(conv_id):
+                raise RuntimeError(f"voice turn {conv_id} is still running after stop: cannot restart it merged")
         else:
             # A request that arrives while a late answer is still being worked on gets its own conversation and
             # leaves the session pointer alone, so follow-ups after the announcement still have the research.
@@ -326,12 +344,6 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             if conv_id is None or busy or expired or (judge_session and new_session):
                 conv_id = str(uuid.uuid4())
             speculation.note_request(conv_id)
-        else:
-            # The merged turn reruns the combined text: side effects the stopped turn already ran after its
-            # confirm gate may be repeated.
-            await stop_turn(conv_id)
-            if is_running(conv_id):
-                raise RuntimeError(f"voice turn {conv_id} is still running after stop: cannot restart it merged")
         opener, wait_seconds, delay_on_timeout = _opening(cfg, estimate)
         slot = _Slot(
             conversation_id=conv_id,
@@ -379,66 +391,71 @@ async def _reply_text(cfg: Config, slot: _Slot, deltas: asyncio.Queue, collectin
     answer one sentence at a time, each followed by a blank line: the voice client's sentence splitter ends a
     sentence at a blank line at once, whereas at punctuation it waits for the next sentence to start with a plain
     letter, which never happens before a [tag]. A turn that outlasts the slot's wait is handed to the late
-    announce. With delay_on_timeout the answer is no longer handed off once it is being spoken, and when none of
-    it came in time the delay message is said first."""
+    announce, unless a block of its text is being spoken by then; with delay_on_timeout the delay message is
+    said when it is handed off."""
     voice_cfg = cfg.voice
     started_at = time.monotonic()
-    # The voice client only starts streaming TTS after it has received more than 60 characters of reply text,
-    # whitespace included, so the first piece is padded: a short one starts the speech at once.
-    padding = " " * _STREAM_START_PADDING
-    if slot.opener is not None:
-        # The opener is spoken at once, before the turn produces any text.
-        yield slot.opener + "\n\n" + padding
-        padding = ""
-    deadline = started_at + slot.wait_seconds
-    buffer = ""
-    handed_off = False
-    while True:
-        try:
-            if voice_cfg.announce is None:
-                item = await deltas.get()
-            else:
-                item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
-        except TimeoutError:
-            handed_off = True
-            if not slot.superseded:
-                delay = await _delay_message(cfg, slot, started_at) if slot.delay_on_timeout else None
+    try:
+        # The voice client only starts streaming TTS after it has received more than 60 characters of reply
+        # text, whitespace included, so the first piece is padded: a short one starts the speech at once.
+        padding = " " * _STREAM_START_PADDING
+        if slot.opener is not None:
+            # The opener is spoken at once, before the turn produces any text.
+            yield slot.opener + "\n\n" + padding
+            padding = ""
+        deadline = started_at + slot.wait_seconds
+        buffer = ""
+        handed_off = False
+        # A sentence of the current text block was said: cutting it off would announce it a second time.
+        speaking = False
+        while True:
+            try:
+                if voice_cfg.announce is None or speaking:
+                    item = await deltas.get()
+                else:
+                    item = await asyncio.wait_for(deltas.get(), max(0.0, deadline - time.monotonic()))
+            except TimeoutError:
+                handed_off = True
                 if not slot.superseded:
-                    # Schedule the late announcement before yielding the delay chunk so a client disconnect
-                    # right after the delay chunk cannot orphan the running turn.
+                    # Handed off before the delay call, so its failure or a client disconnect cannot orphan the
+                    # running turn. An acked slot is never merged, so it cannot be superseded after this.
                     late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
                     _late_answers.add(late)
                     late.add_done_callback(_late_answers.discard)
                     late.add_done_callback(_log_late_failure)
                     slot.acked = True
-                    if delay is not None:
-                        yield delay + "\n\n" + padding
-            break
-        if item is None:
-            break
-        # A newer request took over this one: its stopped turn has nothing to say.
-        if slot.superseded:
-            continue
-        if item["new_block"]:
-            # A text block of the turn is over (a heads-up, then the answer): speak what is left of it.
-            if buffer.strip():
-                yield buffer.strip() + "\n\n" + padding
+                    if slot.delay_on_timeout:
+                        yield await _delay_message(cfg, slot, started_at) + "\n\n" + padding
+                break
+            if item is None:
+                break
+            # A newer request took over this one: its stopped turn has nothing to say.
+            if slot.superseded:
+                continue
+            if item["new_block"]:
+                # A text block of the turn is over (a heads-up, then the answer): speak what is left of it.
+                if buffer.strip():
+                    yield buffer.strip() + "\n\n" + padding
+                    padding = ""
+                buffer = ""
+                speaking = False
+                continue
+            buffer += _MD_STRIP.sub("", item["text"])
+            while match := _SENTENCE_SPLIT.match(buffer):
+                buffer = buffer[match.end():]
+                yield match.group(1).strip() + "\n\n" + padding
                 padding = ""
-            buffer = ""
-            continue
-        buffer += _MD_STRIP.sub("", item["text"])
-        while match := _SENTENCE_SPLIT.match(buffer):
-            buffer = buffer[match.end():]
-            yield match.group(1).strip() + "\n\n" + padding
-            padding = ""
-    if not handed_off:
-        if buffer.strip() and not slot.superseded:
-            yield buffer.strip()
-        out = await collecting
-        # The answer was already spoken: only a failure is added.
-        if not slot.superseded and out.error is not None:
-            yield "\n\n" + _spoken(out)
-    slot.answered_at = time.time()
+                speaking = True
+        if not handed_off:
+            if buffer.strip() and not slot.superseded:
+                yield buffer.strip()
+            out = await collecting
+            # The answer was already spoken: only a failure is added.
+            if not slot.superseded and out.error is not None:
+                yield "\n\n" + _spoken(out)
+    finally:
+        # Also on a failure or a disconnect: a slot without it would stay mergeable forever.
+        slot.answered_at = time.time()
 
 
 @voice_app.post("/v1/chat/completions")
@@ -480,30 +497,31 @@ async def voice_completions(request: Request, authorization: str | None = Header
     started_at = time.monotonic()
     # An answer expected to be quick is said without an opener.
     lead = "" if slot.opener is None else f"{slot.opener} "
-    # announce is optional by design: when omitted, wait for completion instead of speaking the opener early.
-    if voice_cfg.announce is None:
-        reply = lead + _spoken(await collecting)
-    else:
-        done, _ = await asyncio.wait({collecting}, timeout=slot.wait_seconds)
-        if done:
-            reply = lead + _spoken(collecting.result())
-        elif slot.superseded:
-            reply = ""
+    try:
+        # announce is optional by design: when omitted, wait for completion instead of speaking the opener early.
+        if voice_cfg.announce is None:
+            reply = lead + _spoken(await collecting)
         else:
-            reply = await _delay_message(cfg, slot, started_at) if slot.delay_on_timeout else slot.opener
-            if slot.superseded:
+            done, _ = await asyncio.wait({collecting}, timeout=slot.wait_seconds)
+            if done:
+                reply = lead + _spoken(collecting.result())
+            elif slot.superseded:
                 reply = ""
             else:
+                # Handed off before the delay call, so its failure cannot orphan the running turn.
                 late = asyncio.create_task(_announce_when_done(cfg, collecting, voice_cfg))
                 _late_answers.add(late)
                 late.add_done_callback(_late_answers.discard)
                 late.add_done_callback(_log_late_failure)
                 slot.acked = True
+                reply = await _delay_message(cfg, slot, started_at) if slot.delay_on_timeout else slot.opener
+    finally:
+        # Also on a failure: a slot without it would stay mergeable forever.
+        slot.answered_at = time.time()
     # A newer request took over this one: its stopped turn has nothing to say. The empty content makes the voice
     # client speak nothing (unverified against the satellite client). The newer request answers.
     if slot.superseded:
         reply = ""
-    slot.answered_at = time.time()
 
     return JSONResponse({
         "id": cid,

@@ -555,6 +555,49 @@ def test_transient_telegram_error_still_raises_signed_out_and_retries_alert(monk
     assert len(attempts) == 2
 
 
+def test_a_token_replaced_during_the_refused_request_is_not_alerted(monkeypatch):
+    from pris.core.config import store_decision_tokens
+
+    _telegram(monkeypatch)
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.telegram.org":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True})
+        # A sign-in stores a new token while the request with the old one is in flight.
+        store_decision_tokens("access-new", "refresh-new", datetime.now(timezone.utc) + timedelta(hours=1))
+        return httpx.Response(401, json={"error": {"type": "authentication_error"}})
+
+    _serve(monkeypatch, handler)
+    with pytest.raises(decision.SignedOut):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+    assert sent == []
+
+
+def test_an_unreachable_admin_does_not_repeat_the_alert_to_the_others(monkeypatch):
+    _telegram(monkeypatch)
+    monkeypatch.setattr(decision.users, "admin_telegram_ids", lambda: [111, 222, 333])
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.telegram.org":
+            chat_id = json.loads(request.content)["chat_id"]
+            sent.append(chat_id)
+            if chat_id == 111:
+                raise httpx.ConnectError("unreachable")
+            if chat_id == 222:
+                return httpx.Response(403, json={"ok": False})
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(401, json={"error": {"type": "authentication_error"}})
+
+    _serve(monkeypatch, handler)
+    for _ in range(2):
+        with pytest.raises(decision.SignedOut):
+            asyncio.run(decision.choose("state", {"A": "only"}))
+    assert sent == [111, 222, 333]
+
+
 def test_recent_messages_skips_subagent_text():
     conversation_id = str(uuid.uuid4())
     db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
@@ -601,33 +644,120 @@ def test_pre_tool_heads_up_does_not_cancel_voice_timeout_and_schedules_announce_
     assert len(pieces) == 2 and pieces[0].startswith("Let me check that.") and "2 more minutes" in pieces[1]
 
 
-def test_superseded_during_delay_message_does_not_schedule_announce(monkeypatch):
+def test_a_failing_delay_message_still_hands_off_the_running_turn(monkeypatch):
     from pris.channels import voice
 
     cfg = load_config()
-    conversation_id = str(uuid.uuid4())
-    db.create_conversation(conversation_id, "voice", "voice", "probe", "m")
-    db.append_event(conversation_id, {"type": "user", "text": "check something"})
     slot = voice._Slot(
-        conversation_id=conversation_id, text="check something", opener=None, wait_seconds=0.02, delay_on_timeout=True,
+        conversation_id=str(uuid.uuid4()), text="check something", opener=None, wait_seconds=0.02, delay_on_timeout=True,
         answered_at=None, superseded=False,
     )
     handed = []
     monkeypatch.setattr(voice, "_announce_when_done", lambda *a: handed.append(a) or asyncio.sleep(0))
 
-    async def delay_that_sees_supersede(c, s, started_at):
-        s.superseded = True
-        return "delayed"
+    async def failing_delay(c, s, started_at):
+        raise RuntimeError("decision model down")
 
-    monkeypatch.setattr(voice, "_delay_message", delay_that_sees_supersede)
+    monkeypatch.setattr(voice, "_delay_message", failing_delay)
+
+    async def play() -> None:
+        collecting = asyncio.get_running_loop().create_future()
+        with pytest.raises(RuntimeError, match="decision model down"):
+            [piece async for piece in voice._reply_text(cfg, slot, asyncio.Queue(), collecting)]
+        collecting.cancel()
+
+    asyncio.run(play())
+    assert slot.acked and len(handed) == 1 and slot.answered_at is not None
+
+
+def test_an_answer_being_spoken_at_the_deadline_is_not_handed_off(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    handed = []
+    monkeypatch.setattr(voice, "_announce_when_done", lambda *a: handed.append(a) or asyncio.sleep(0))
+    slot = voice._Slot(
+        conversation_id=str(uuid.uuid4()), text="what is on tv", opener=None, wait_seconds=0.05, delay_on_timeout=True,
+        answered_at=None, superseded=False,
+    )
 
     async def play() -> list[str]:
+        deltas: asyncio.Queue = asyncio.Queue()
+        deltas.put_nowait({"type": "delta", "text": "", "new_block": True})
+        deltas.put_nowait({"type": "delta", "text": "The news is on. Then a", "new_block": False})
         collecting = asyncio.get_running_loop().create_future()
-        pieces = [piece async for piece in voice._reply_text(cfg, slot, asyncio.Queue(), collecting)]
-        collecting.cancel()
+        collecting.set_result(types.SimpleNamespace(error=None, text="The news is on. Then a movie.", interrupted=False))
+
+        async def rest_after_the_deadline() -> None:
+            await asyncio.sleep(0.15)
+            deltas.put_nowait({"type": "delta", "text": " movie.", "new_block": False})
+            deltas.put_nowait(None)
+
+        feeder = asyncio.create_task(rest_after_the_deadline())
+        pieces = [piece async for piece in voice._reply_text(cfg, slot, deltas, collecting)]
+        await feeder
         return pieces
 
-    assert asyncio.run(play()) == [] and not slot.acked and not handed
+    pieces = asyncio.run(play())
+    assert pieces == ["The news is on.\n\n" + " " * voice._STREAM_START_PADDING, "Then a movie."]
+    assert not slot.acked and not handed and slot.answered_at is not None
+
+
+def test_overlapping_late_voice_answers_turn_working_off_after_the_last(monkeypatch):
+    from pris.channels import voice
+
+    posted = []
+
+    async def post(hook, message):
+        posted.append((hook, message))
+
+    monkeypatch.setattr(voice, "_post_voice_hook", post)
+    monkeypatch.setattr(voice, "_working_count", 0)
+    voice_cfg = types.SimpleNamespace(working="working", follow_up=None, announce="announce")
+    out = types.SimpleNamespace(error=None, text="Done.", interrupted=False)
+
+    async def play() -> None:
+        loop = asyncio.get_running_loop()
+        first, second = loop.create_future(), loop.create_future()
+        late_first = asyncio.create_task(voice._announce_when_done(None, first, voice_cfg))
+        late_second = asyncio.create_task(voice._announce_when_done(None, second, voice_cfg))
+        await asyncio.sleep(0)
+        second.set_result(out)
+        await late_second
+        assert posted == [("working", "on"), ("announce", "Done.")]
+        first.set_result(out)
+        await late_first
+
+    asyncio.run(play())
+    assert posted == [("working", "on"), ("announce", "Done."), ("working", "off"), ("announce", "Done.")]
+
+
+def test_a_failing_decision_call_during_a_merge_still_stops_the_superseded_turn(monkeypatch):
+    from pris.channels import voice
+
+    cfg = load_config()
+    old_id = str(uuid.uuid4())
+    db.create_conversation(old_id, "voice", "voice", "old", "m")
+    db.set_chat_state("voice", active_conversation_id=old_id)
+    old_slot = voice._Slot(
+        conversation_id=old_id, text="turn on", opener=None, wait_seconds=30, delay_on_timeout=True,
+        answered_at=None, superseded=False,
+    )
+    monkeypatch.setattr(voice, "_slots", {old_id: old_slot})
+    monkeypatch.setattr(voice, "_last_conv_id", old_id)
+    stopped = []
+
+    async def failing_pick_effort(c, cid, prompt):
+        raise RuntimeError("decision model down")
+
+    monkeypatch.setattr(decision, "pick_effort", failing_pick_effort)
+    monkeypatch.setattr(decision, "needs_abliterated", lambda *a: asyncio.sleep(0, result=False))
+    monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
+    monkeypatch.setattr(voice, "stop_turn", lambda cid: stopped.append(cid) or asyncio.sleep(0, result=True))
+
+    with pytest.raises(RuntimeError, match="decision model down"):
+        asyncio.run(voice._begin_turn(cfg, "the lights", stream_mode=False))
+    assert old_slot.superseded and stopped == [old_id]
 
 
 def test_voice_merge_marks_superseded_before_decision_and_busy_effort_has_no_history(monkeypatch):

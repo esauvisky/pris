@@ -33,25 +33,30 @@ async def _signed_out(dec: DecisionConfig, reason: str) -> SignedOut:
     global _alerted_token
     async with _alert_lock:
         cfg = load_config()
+        # A login or refresh during the refused request may have replaced its token: only the stored one is
+        # signed out. decision is optional by design and may have been switched off meanwhile.
+        current = cfg.decision is not None and cfg.decision.access_token == dec.access_token
         # Telegram is optional by design: without it the error is the only report.
-        if cfg.telegram is not None and _alerted_token != dec.access_token:
+        if current and cfg.telegram is not None and _alerted_token != dec.access_token:
             # web.url is optional by design: without a public URL the alert names the page instead of linking it.
             where = "the admin panel, Config" if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#config"
             text = f"Decision model signed out ({reason}). Every message and voice request fails until you sign in again: {where}"
             token = cfg.telegram.bot_token
-            delivered = True
-            try:
-                async with httpx.AsyncClient(timeout=30.0) as client:
-                    for chat_id in users.admin_telegram_ids():
+            # Sent once it reached any admin: one that cannot be reached must not repeat it to the others.
+            delivered = False
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                for chat_id in users.admin_telegram_ids():
+                    try:
                         r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": text})
-                        if not r.is_success:
-                            # Never raise httpx's HTTPStatusError: its message includes the request URL containing the bot token.
-                            log.error("Failed to send decision sign-out alert (HTTP %s for admin %s): %s", r.status_code, chat_id, r.text[:500])
-                            delivered = False
-            except httpx.RequestError as e:
-                # httpx attaches the request (whose URL contains the bot token) to RequestError; strip it.
-                log.error("Failed to send decision sign-out alert (%s): %s", type(e).__name__, str(e).replace(token, "<redacted>"))
-                delivered = False
+                    except httpx.RequestError as e:
+                        # httpx attaches the request (whose URL contains the bot token) to RequestError; strip it.
+                        log.error("Failed to send decision sign-out alert to admin %s (%s): %s", chat_id, type(e).__name__, str(e).replace(token, "<redacted>"))
+                        continue
+                    if r.is_success:
+                        delivered = True
+                    else:
+                        # Never raise httpx's HTTPStatusError: its message includes the request URL containing the bot token.
+                        log.error("Failed to send decision sign-out alert (HTTP %s for admin %s): %s", r.status_code, chat_id, r.text[:500])
             if delivered:
                 _alerted_token = dec.access_token
     return SignedOut(f"decision model signed out: {reason}; sign in again in the admin panel")
