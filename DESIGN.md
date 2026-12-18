@@ -1,10 +1,10 @@
 ---
-name: Pris Admin
-description: A chart of the assistant, where depth of blue says how optional a thing is and magenta says what waits for the admin.
+name: Pris
+description: A chart of the assistant, for its chat and its admin panel, in a light and a dark scheme. Depth of blue says how optional a thing is and magenta says what waits for the person.
 colors:
   ink: "#14213d"
   ink-soft: "#33405a"
-  muted: "#5a6478"
+  muted: "#525d74"
   water: "#fdfcf7"
   white: "#ffffff"
   coast: "#f1dfa2"
@@ -226,9 +226,9 @@ components:
     padding: "8px 8px 8px 18px"
 ---
 
-# Design System: Pris Admin
+# Design System: Pris
 
-This file describes the admin panel only (`pris/channels/web/static/admin/`). The web chat served by the same repository has its own dark look and is not described here.
+This file describes the one look the web chat and the admin panel share (`pris/channels/web/static/`). What they share is in `assets/theme.css`: the fonts, every colour as a token, the reset and the rail. `style.css` is the chat's, `admin/admin.css` the panel's. The colours in the front matter are the light scheme; the dark scheme is in Night Scheme below.
 
 ## Overview
 
@@ -236,7 +236,7 @@ This file describes the admin panel only (`pris/channels/web/static/admin/`). Th
 
 The admin panel reads like a nautical chart of the assistant. Navigation is a buff coast down the left edge. The page is paper-white open water. Sections lie across the water as full-width bands, and a band's tint is a sounding: the deeper the blue, the more optional what it holds. One overprint colour, magenta, is printed only on what waits for the admin. Nothing else on the chart competes with it.
 
-The panel is a tool for an owner who has forgotten what each option does. It is dense, flat and ruled like a printed table: a name on the left with a slanted note under it, a plain control on the right, a hairline between rows. It is light only; there is no dark scheme. It rejects the dark dashboard of equal cards with one accent: there are no cards across a settings page, no decorative colour, and no hierarchy other than what the chart's own inks and sizes carry.
+The panel is a tool for an owner who has forgotten what each option does. It is dense, flat and ruled like a printed table: a name on the left with a slanted note under it, a plain control on the right, a hairline between rows. It has a light scheme and a dark one. It rejects the dark dashboard of equal cards with one accent: there are no cards across a settings page, no decorative colour, and no hierarchy other than what the chart's own inks and sizes carry.
 
 **Key Characteristics:**
 - A buff rail of navigation against paper-white water, navy ink for everything that is read.
@@ -245,6 +245,40 @@ The panel is a tool for an owner who has forgotten what each option does. It is 
 - State is drawn as a dot or a mark: green running, amber on but not running, hollow ring off.
 - One family, Source Sans 3: upright names, slanted explanations, tabular figures.
 - Flat surfaces separated by rules; shadows only under the two things that float.
+
+## The Chat
+
+The chat is the same chart. Its rail holds New chat, the channel filters and the conversations, with the open one inked in; the foot has the Auto / Light / Dark switch, the person's name and the links (Copy link, Link Telegram, Browser, Admin). Nothing floats over the page.
+
+- **Turn:** a 6px panel with a 1px rule. What was asked lies on the shallow tint (`d1`) as the panel's head; the answer is on the surface colour below it.
+- **Answer:** 1rem text at 1.6 line height; paragraphs and lists keep a 72ch measure, tables and code keep the column. Links are ink, semibold, underlined in the control-line colour.
+- **Composer:** a 6px surface with a control-line border and no shadow. Docked, it stands on the page's ground under a 1px rule.
+- **What waits for the person:** a question Pris asks and a purchase that needs approval carry a 1.5px magenta border while pending, and are the only magenta on the page.
+- **Motion:** the mark spins on load and while a turn is working (`elastic-spin`, off under reduced motion). That is the chat's one authored motion.
+
+## Night Scheme
+
+`theme.js` sets `data-theme` on `<html>` before anything is drawn: the device's setting decides until somebody picks Light or Dark in the switch (Auto clears the choice). `:root[data-theme="dark"]` in `theme.css` redefines every token; no rule elsewhere names a colour, so both schemes follow from the tokens.
+
+The meanings do not change at night: deeper blue is more optional, magenta waits for the person, green is running.
+
+| Token | Light | Dark |
+|---|---|---|
+| `ink` | `#14213d` | `#e6ebf5` |
+| `ink-soft` | `#33405a` | `#c2cadb` |
+| `muted` | `#525d74` | `#a3adc2` |
+| `water` (page) | `#fdfcf7` | `#0e1522` |
+| `white` (surface; text on ink) | `#ffffff` | `#111a2a` |
+| `coast` | `#f1dfa2` | `#29230f` |
+| `coast-ink` | `#5e5320` | `#cfbd7c` |
+| `d1` / `d2` / `d3` | `#e6f3fa` / `#cfe8f6` / `#b4dbf1` | `#13233b` / `#173156` / `#1b3f70` |
+| `magenta` | `#b0127b` | `#f472c4` |
+| `live` | `#2e7d4f` | `#3fae6f` |
+| `amber` | `#9a6700` | `#d9a441` |
+| `ctl-line` | `#7c879b` | `#7f8ba6` |
+| `knob` | `#ffffff` | `#0e1522` |
+
+Because `white` is both the surface and the text on ink, a control filled with ink (the primary button, the current rail row, the pressed segment) inverts by itself: navy with white text by day, pale with dark text at night.
 
 ## Colors
 
@@ -335,8 +369,7 @@ The deepest band is a closed disclosure headed "Advanced" with a drawn chevron; 
 On list-and-editor pages the same logic holds at panel scale: lists lie in the shallows (`d1`), the open file is on white.
 
 ### Shadow Vocabulary
-- **Float** (`box-shadow: 0 8px 24px rgba(20, 33, 61, .28)`): the save bar, the only persistent floating object.
-- **Popover** (`box-shadow: 0 8px 24px rgba(20, 33, 61, .22)`): the explanation behind an (i) and the model picker's list, with a 1px ink border.
+- **Float and popover** (`--shadow-pop`: `0 8px 24px rgba(20, 33, 61, .22)` by day, `0 10px 28px rgba(0, 0, 0, .6)` at night): the save bar, the explanation behind an (i), the model picker's list and the chat's dialogs. The chat's composer casts none.
 
 ### Named Rules
 **The Monotonic Depth Rule.** Bands deepen monotonically down a page. A band is never shallower than the one above it; steps may be skipped, never reversed. Required bands come first, advanced comes last.
@@ -379,7 +412,7 @@ Controls are standard web controls, plainly drawn: a white field with a control-
 - **Focus:** the border turns ink and a 2px focus-blue ring appears.
 - **Placeholder:** slanted, muted at full opacity: a placeholder states a fact (a default, an example).
 - **Disabled / read-only:** disabled is 60% opacity; a read-only input lies on shallow blue.
-- **Switch:** every on/off setting is a switch (38 by 22px, white knob); a plain checkbox only filters a list. The off track is control-line grey. The shipped on-track is the running green, which the Running Green Rule does not license; do not extend that colour to new on/off marks.
+- **Switch:** every on/off setting is a switch (38 by 22px; the knob is the `knob` token); a plain checkbox only filters a list. The off track is control-line grey. The shipped on-track is the running green, which the Running Green Rule does not license; do not extend that colour to new on/off marks.
 - **Segmented toggle:** joined buttons in one bordered box; the pressed one is ink with white text.
 
 ### Navigation
@@ -412,7 +445,7 @@ Added, changed and removed lines and file states use the green, amber and red ti
 - **Do** keep a switched-off option in its place, dimmed to 50% and inert, with its note saying what applies while it is off.
 - **Do** give settings pages the "Needs you / State" column, and make list, table and editor pages full width without it.
 - **Do** draw every icon as an SVG mask or inline SVG that takes the text colour.
-- **Do** use the tokens in `:root` of `admin.css`; add a token before adding a literal colour.
+- **Do** use the tokens of `assets/theme.css`; a new colour is a token there, defined in both schemes, before it is used.
 
 ### Don't:
 - **Don't** use magenta as decoration, brand accent, hover or link colour.
@@ -422,4 +455,6 @@ Added, changed and removed lines and file states use the green, amber and red ti
 - **Don't** hide or collapse an option because it is off.
 - **Don't** put a card, a shadow or a radius on a band of a settings page.
 - **Don't** use a blue tint for anything but depth of optionality, and don't put a shallower band under a deeper one.
-- **Don't** add a second typeface, a dark scheme or a decorative colour.
+- **Don't** add a second typeface, a third scheme or a decorative colour.
+- **Don't** name a colour in `style.css` or `admin.css`: a literal there is wrong in one of the two schemes.
+- **Don't** float a button over the chat's page or put a shadow under its composer.
