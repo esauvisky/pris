@@ -4477,7 +4477,7 @@ function buildTranscript(convId, events) {
           const box = el(
             "div",
             { className: "choices" },
-            ev.items.map((item) => el("span", { className: item.label.startsWith("✓ ") ? "choice active" : "choice", textContent: item.label })),
+            ev.items.map((item) => el("span", item.label.startsWith("✓ ") ? { className: "choice active", textContent: item.label.slice(2) } : { className: "choice", textContent: item.label })),
           );
           turnBody.append(box);
           break;
@@ -4526,7 +4526,7 @@ function buildTranscript(convId, events) {
                 chip.classList.toggle("active", chip.textContent === ev.answer);
               }
             }
-            rec.answerEl.textContent = `→ ${ev.answer}`;
+            rec.answerEl.textContent = ev.answer;
             rec.answerEl.hidden = false;
           }
           break;

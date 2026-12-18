@@ -19,7 +19,7 @@ Pris is a self-hosted assistant harness: one agent with a persona, memory and sk
 
 ## Operating Context
 
-- Reached from the web chat's admin icon, on a desktop browser on the LAN, sometimes on a phone.
+- Reached from the Admin link at the foot of the web chat's rail, on a desktop browser on the LAN, sometimes on a phone.
 - Most visits are short and task-shaped: approve the inbox, swap a model, edit a prompt, check why something failed.
 - `config.json`, `.env` and the brain are the stores behind it; some changes apply at once, others on a restart.
 
@@ -35,8 +35,7 @@ Pris is a self-hosted assistant harness: one agent with a persona, memory and sk
 ## Brand Commitments
 
 - Name Pris, mark ✦.
-- The web chat is dark with an amber accent (`static/style.css`).
-- The admin panel has its own look, chosen by the owner: the nautical chart world recorded in DESIGN.md. It is light. Its one overprint colour, magenta, marks only what needs the admin.
+- The web chat and the admin panel share one look, chosen by the owner: the nautical chart world recorded in DESIGN.md, with a light scheme and a dark one. Its one overprint colour, magenta, marks only what waits for the person.
 
 ## Product Principles
 

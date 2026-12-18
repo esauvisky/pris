@@ -10,8 +10,7 @@ const stopBtn = document.getElementById("stop");
 const filesInput = document.getElementById("files");
 const historyList = document.getElementById("history");
 const historyFilters = document.getElementById("history-filters");
-const historyBtn = document.getElementById("history-btn");
-const drawer = document.getElementById("drawer");
+const menuBtn = document.getElementById("menu-btn");
 const tpl = document.getElementById("turn-tpl");
 const shareBtn = document.getElementById("share-btn");
 const who = document.getElementById("who");
@@ -24,7 +23,6 @@ const linkNote = document.getElementById("link-note");
 const linkCode = document.getElementById("link-code");
 const browserBtn = document.getElementById("browser-btn");
 const adminBtn = document.getElementById("admin-btn");
-const behindDrawer = [document.querySelector("main"), historyBtn, document.getElementById("identity"), shareBtn, document.getElementById("new-btn")];
 
 let current = null;   // conversation id
 let busy = false;
@@ -35,7 +33,7 @@ let commands = [];    // slash commands, {name, description}; empty until /api/c
 let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
 let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
-let historySource = ""; // selected channel filter in the history drawer; "" = all channels
+let historySource = ""; // selected channel filter of the conversation list; "" = all channels
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
@@ -381,8 +379,10 @@ class Turn {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "choice";
-      if (item.label.startsWith("✓ ")) btn.classList.add("active");
-      btn.textContent = item.label;
+      // The server marks the current choice with a tick in its label; here its look says so.
+      const picked = item.label.startsWith("✓ ");
+      if (picked) btn.classList.add("active");
+      btn.textContent = picked ? item.label.slice(2) : item.label;
       btn.onclick = () => {
         for (const b of box.querySelectorAll("button")) b.disabled = true;
         btn.classList.add("picked");
@@ -766,7 +766,7 @@ class Turn {
         }
       }
       if (answer !== null) {
-        rec.answerEl.textContent = `→ ${answer}`;
+        rec.answerEl.textContent = answer;
         rec.answerEl.hidden = false;
       }
     } else if (status === "cancelled") {
@@ -1103,6 +1103,8 @@ function setConversation(id) {
   shareBtn.hidden = id === null;
   const path = id === null ? "/" : `/c/${id}`;
   if (location.pathname !== path) history.pushState(null, "", path);
+  // The rail lists the conversations: a new one appears in it and the open one is marked.
+  loadHistory();
 }
 
 // Stops feeding the running turn from its response; the turn itself keeps running on the server.
@@ -1413,7 +1415,7 @@ async function openConversation(id) {
     turn.render(ev);
   });
   for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
-  closeDrawer();
+  closeNav();
   transition(() => setEmpty(false));
   // A conversation row may exist with zero stored events (for instance if a process died before writing the first event).
   if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
@@ -1437,7 +1439,7 @@ function reset() {
   setConversation(null);
   setBusy(false);
   thread.replaceChildren();
-  closeDrawer();
+  closeNav();
   transition(() => setEmpty(true));
   input.value = "";
   syncMenu();
@@ -1608,24 +1610,10 @@ async function loadHistory() {
   }
 }
 
-async function openDrawer() {
-  body.classList.add("drawer-open");
-  for (const el of behindDrawer) el.inert = true;
-  drawer.inert = false;
-  historyBtn.setAttribute("aria-expanded", "true");
-  await loadHistory();
-  // An empty history list renders no conversation buttons, so focus moves to the close button.
-  const firstItem = historyList.querySelector("button");
-  (firstItem !== null ? firstItem : document.getElementById("drawer-close")).focus();
-}
-
-function closeDrawer() {
-  if (!body.classList.contains("drawer-open")) return;
-  body.classList.remove("drawer-open");
-  drawer.inert = true;
-  for (const el of behindDrawer) el.inert = false;
-  historyBtn.setAttribute("aria-expanded", "false");
-  historyBtn.focus();
+// On a narrow screen the rail slides in over the page; on a wide one it is always there.
+function closeNav() {
+  body.classList.remove("nav-open");
+  menuBtn.setAttribute("aria-expanded", "false");
 }
 
 // ---------- meta ----------
@@ -1637,6 +1625,7 @@ async function loadMeta() {
   document.title = `${meta.title} ✦`;
   document.getElementById("sr-title").textContent = meta.title;
   document.getElementById("intro-title").textContent = meta.title;
+  for (const name of document.querySelectorAll(".brand-name")) name.textContent = meta.title;
   inboxUrl = meta.admin_url !== null ? `${meta.admin_url.replace(/\/+$/, "")}/admin#inbox` : null;
   const examples = document.getElementById("examples");
   examples.replaceChildren();
@@ -1718,7 +1707,7 @@ input.onkeydown = (e) => {
   }
   if (enter) { e.preventDefault(); form.requestSubmit(); }
 };
-historyBtn.onclick = () => (body.classList.contains("drawer-open") ? closeDrawer() : openDrawer());
+menuBtn.onclick = () => menuBtn.setAttribute("aria-expanded", String(body.classList.toggle("nav-open")));
 for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
   chip.onclick = () => {
     historySource = chip.dataset.source;
@@ -1728,19 +1717,17 @@ for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
     loadHistory();
   };
 }
-document.getElementById("drawer-close").onclick = closeDrawer;
-document.getElementById("scrim").onclick = closeDrawer;
+document.getElementById("nav-scrim").onclick = closeNav;
 document.getElementById("new-btn").onclick = reset;
 shareBtn.onclick = async () => {
   await navigator.clipboard.writeText(`${location.origin}/c/${current}`);
-  shareBtn.classList.add("copied");
-  shareBtn.setAttribute("aria-label", "Link copied");
-  setTimeout(() => { shareBtn.classList.remove("copied"); shareBtn.setAttribute("aria-label", "Copy conversation link"); }, 1600);
+  shareBtn.textContent = "Link copied";
+  setTimeout(() => { shareBtn.textContent = "Copy link"; }, 1600);
 };
 const mark = document.getElementById("mark");
 mark.onanimationend = () => mark.classList.remove("spin");
 mark.onclick = () => mark.classList.add("spin");
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNav(); });
 window.addEventListener("resize", measureDock);
 // A phone that comes back to the page may hold a stream that silently stopped: reload the running turn.
 document.addEventListener("visibilitychange", () => {
@@ -1758,7 +1745,7 @@ window.addEventListener("popstate", route);
 
 function applyMe(data) {
   me = data;
-  who.textContent = me.name;
+  who.textContent = `Signed in as ${me.name}`;
   linkBtn.hidden = me.linked;
   browserBtn.hidden = !me.browser;
   adminBtn.hidden = !me.admin;
@@ -1770,6 +1757,7 @@ function start(data) {
   // Nothing but linking works for a browser that is not linked to an account yet.
   if (!me.linked) { linkBtn.click(); return; }
   loadCommands();
+  loadHistory();
   route();
   input.focus();
 }

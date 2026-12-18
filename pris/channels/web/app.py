@@ -9,13 +9,14 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
+from pris.channels.web.pages import STATIC, page
 from pris.core import db, decision, status
 from pris.core.commands import RESUME_EFFORT, commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
@@ -32,7 +33,6 @@ from pris.core.runtime import (
     stop_turn,
 )
 
-STATIC = Path(__file__).parent / "static"
 INDEX = STATIC / "index.html"
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg"}
 
@@ -105,13 +105,13 @@ def healthz() -> dict:
 
 
 @web_app.get("/")
-def index() -> FileResponse:
-    return FileResponse(INDEX)
+def index() -> HTMLResponse:
+    return page(INDEX)
 
 
 @web_app.get("/c/{conversation_id}")
-def permalink(conversation_id: str) -> FileResponse:
-    return FileResponse(INDEX)
+def permalink(conversation_id: str) -> HTMLResponse:
+    return page(INDEX)
 
 
 @web_app.get("/style.css")

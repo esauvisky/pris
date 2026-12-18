@@ -1,0 +1,211 @@
+/* The look both pages share: the chat and the admin panel. A nautical chart: a buff coast of navigation,
+   paper-white water for the page, blue tints for depth, one overprint colour (magenta) for what waits for the
+   person. The dark scheme is the same chart at night. theme.js sets data-theme on <html> before the page draws. */
+
+@font-face { font-family: "Source Sans 3"; font-weight: 200 900; font-style: normal; font-display: swap; src: url(/assets/fonts/source-sans-3-latin-wght-normal.woff2) format("woff2"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 200 900; font-style: italic; font-display: swap; src: url(/assets/fonts/source-sans-3-latin-wght-italic.woff2) format("woff2"); }
+
+:root {
+  color-scheme: light;
+  /* Chart inks. */
+  --ink: #14213d;
+  --ink-soft: #33405a;
+  --muted: #525d74;
+  /* The page, and the surface of what lies on it: controls, boxed panels. Also the text colour on ink. */
+  --water: #fdfcf7;
+  --white: #ffffff;
+  --coast: #f1dfa2;
+  --coast-line: #c9b565;
+  --coast-ink: #5e5320;
+  /* Depth: the deeper the blue, the more optional. */
+  --d1: #e6f3fa;
+  --d1-line: #9cc9e4;
+  --d2: #cfe8f6;
+  --d2-line: #86bbdb;
+  --d3: #b4dbf1;
+  --d3-line: #6faad0;
+  /* The overprint: only what waits for the person. */
+  --magenta: #b0127b;
+  --magenta-ink: #7a0c55;
+  --rule: #d5d8df;
+  --row-rule: rgba(20, 33, 61, .14);
+  --ctl-line: #7c879b;
+  --hover: rgba(20, 33, 61, .08);
+  --ink-hover: #24365f;
+  --coast-hover: #f7ebc0;
+  /* States: running, switched on but not running, failed. */
+  --live: #2e7d4f;
+  --live-on-ink: #8fd3a6;
+  --amber: #9a6700;
+  --amber-on-ink: #f0c26a;
+  --knob: #ffffff;
+  --ok-ink: #1f5e39;
+  --ok-bg: #dcebd8;
+  --ok-line: #9cc3a3;
+  --err-ink: #a3241a;
+  --err-bg: #fbe1dd;
+  --err-line: #e5a29a;
+  --warn-ink: #7a5200;
+  --warn-bg: #fbebc2;
+  --warn-line: #d9b45a;
+  --diff-del: rgba(163, 36, 26, .22);
+  --diff-add: rgba(46, 125, 79, .3);
+  --code-bg: #f1f3f6;
+  --accent: #1668a8;
+  --focus-ring: rgba(22, 104, 168, .45);
+  --scrollbar: #9aa5b8;
+  --scrim: rgba(20, 33, 61, .45);
+  --shade: rgba(20, 33, 61, .16);
+  --shadow-pop: 0 8px 24px rgba(20, 33, 61, .22);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2314213d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --sans: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --sidebar-w: 248px;
+  --r-panel: 6px;
+  --r-ctl: 5px;
+}
+
+/* The chart at night: deep water, a dark shore, the same meanings. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #e6ebf5;
+  --ink-soft: #c2cadb;
+  --muted: #a3adc2;
+  --water: #0e1522;
+  --white: #111a2a;
+  --coast: #29230f;
+  --coast-line: #4d4220;
+  --coast-ink: #cfbd7c;
+  --d1: #13233b;
+  --d1-line: #25476e;
+  --d2: #173156;
+  --d2-line: #2e5d90;
+  --d3: #1b3f70;
+  --d3-line: #3a78b4;
+  --magenta: #f472c4;
+  --magenta-ink: #f9b6df;
+  --rule: #2a3447;
+  --row-rule: rgba(230, 235, 245, .14);
+  --ctl-line: #7f8ba6;
+  --hover: rgba(230, 235, 245, .09);
+  --ink-hover: #ffffff;
+  --coast-hover: #3a3218;
+  --live: #3fae6f;
+  --live-on-ink: #1f7a47;
+  --knob: #0e1522;
+  --amber: #d9a441;
+  --amber-on-ink: #8a5a00;
+  --ok-ink: #8fdcaa;
+  --ok-bg: #15301f;
+  --ok-line: #2c6a44;
+  --err-ink: #ff9d93;
+  --err-bg: #3a1a18;
+  --err-line: #7a3530;
+  --warn-ink: #f0c46a;
+  --warn-bg: #33270c;
+  --warn-line: #6e5718;
+  --diff-del: rgba(255, 120, 110, .3);
+  --diff-add: rgba(79, 191, 125, .3);
+  --code-bg: #0a101b;
+  --accent: #7db8ea;
+  --focus-ring: rgba(125, 184, 234, .5);
+  --scrollbar: #46526a;
+  --scrim: rgba(0, 0, 0, .6);
+  --shade: rgba(0, 0, 0, .4);
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, .6);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23e6ebf5' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* Both pages are read at one size. */
+html { -webkit-text-size-adjust: 100%; font-size: 16px; }
+body {
+  margin: 0; min-height: 100dvh; background: var(--water); color: var(--ink);
+  font: 400 .9375rem/1.5 var(--sans); font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+::selection { background: var(--d2); }
+* { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
+textarea, input { caret-color: var(--ink); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { font: inherit; color: inherit; cursor: pointer; }
+img { display: block; }
+a { color: inherit; text-underline-offset: 3px; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.mono { font-family: var(--mono); font-size: .9em; }
+
+/* ---------- the coast: the rail both pages navigate from ---------- */
+#topbar {
+  display: none; position: sticky; top: 0; z-index: 25; align-items: center; gap: 10px;
+  padding: max(8px, env(safe-area-inset-top)) 12px 8px;
+  background: var(--coast); border-bottom: 1px solid var(--coast-line);
+}
+#menu-btn {
+  width: 2.5rem; height: 2.5rem; display: grid; place-items: center;
+  border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--ink);
+}
+#menu-btn svg { width: 20px; height: 20px; }
+.topbar-brand, .brand {
+  display: inline-flex; align-items: baseline; gap: 8px; text-decoration: none; color: var(--ink);
+  font-size: 1.5rem; font-weight: 700; line-height: 1.2;
+}
+.brand-mark { flex: none; width: 1.05rem; height: 1.05rem; align-self: center; }
+.brand-role { font-size: .8125rem; font-weight: 400; font-style: italic; color: var(--coast-ink); }
+#nav-scrim { display: none; position: fixed; inset: 0; z-index: 30; background: var(--scrim); }
+#sidebar {
+  position: fixed; inset: 0 auto 0 0; z-index: 35; width: var(--sidebar-w);
+  display: flex; flex-direction: column; background: var(--coast); border-right: 1px solid var(--coast-line);
+}
+.sidebar-head { padding: 18px 24px 6px; }
+.sidebar-foot {
+  padding: 10px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--coast-line);
+  display: grid; gap: 8px;
+}
+.rail-label {
+  padding: 0 8px 4px; font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--coast-ink);
+}
+.admin-user {
+  padding: 0 8px; font-size: .8125rem; font-style: italic; color: var(--coast-ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.foot-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; }
+.foot-link {
+  padding: 4px 8px; border: 0; border-radius: var(--r-ctl); background: transparent;
+  font-size: .875rem; font-weight: 600; color: var(--ink);
+  text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px;
+}
+.foot-link:disabled { opacity: .5; cursor: default; }
+/* Light, dark, or whatever the device says. */
+.theme-switch {
+  display: flex; border: 1px solid var(--coast-line); border-radius: var(--r-ctl); overflow: hidden;
+}
+.theme-switch button {
+  flex: 1; min-height: 1.625rem; padding: 0 6px; border: 0; border-left: 1px solid var(--coast-line);
+  background: transparent; color: var(--ink); font-size: .8125rem; font-weight: 600;
+  transition: background-color .15s var(--ease-out), color .15s var(--ease-out);
+}
+.theme-switch button:first-child { border-left: 0; }
+.theme-switch button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
+
+@media (hover: hover) {
+  .foot-link:hover:not(:disabled), .theme-switch button:hover:not([aria-pressed="true"]) { background: var(--hover); }
+}
+@media (max-width: 860px) {
+  #topbar { display: flex; }
+  #sidebar {
+    width: min(288px, 86vw); transform: translateX(-102%); visibility: hidden;
+    transition: transform .28s var(--ease-out), visibility 0s linear .28s;
+  }
+  body.nav-open #sidebar { transform: none; visibility: visible; transition: transform .28s var(--ease-out); }
+  body.nav-open #nav-scrim { display: block; }
+}
+@media (pointer: coarse) {
+  .foot-link, .theme-switch button { min-height: 2.5rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+  ::view-transition-group(*) { animation: none !important; }
+}

@@ -4,44 +4,60 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Pris ✦</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✦</text></svg>">
-<link rel="preload" href="/assets/fonts/titillium-web-latin-300.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><rect width=%2224%22 height=%2224%22 rx=%225%22 fill=%22%2314213d%22/><path fill=%22%23f1dfa2%22 d=%22M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3Z%22/></svg>">
+<link rel="preload" href="/assets/fonts/source-sans-3-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/theme.css">
 <link rel="stylesheet" href="/style.css">
 <script src="/assets/vendor/marked.min.js" defer></script>
 <script src="/assets/vendor/purify.min.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body class="empty">
-<button class="corner" id="history-btn" type="button" aria-label="History" aria-expanded="false" aria-controls="drawer">
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4.5V8H7"/><path d="M12 7.5V12l3 2"/></svg>
-</button>
-<div id="identity">
-  <span id="who"></span>
-  <button class="corner" id="link-btn" type="button" aria-label="Link Telegram" title="Link Telegram" hidden>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 4 3.5 10.8l5.6 2.1 2.1 5.6L20.5 4Z"/><path d="m9.1 12.9 4.6-3.6"/></svg>
+<header id="topbar">
+  <button id="menu-btn" type="button" aria-label="Conversations" aria-expanded="false" aria-controls="sidebar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
   </button>
-  <button class="corner" id="browser-btn" type="button" aria-label="Open the shared browser" title="Shared browser" hidden>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17M6.7 7.3h.01M9.4 7.3h.01"/></svg>
-  </button>
-  <a class="corner" id="admin-btn" href="/admin" aria-label="Admin panel" title="Admin panel" hidden>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
-  </a>
-</div>
-<button class="corner" id="share-btn" type="button" aria-label="Copy conversation link" title="Copy link" hidden>
-  <svg class="link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>
-  <svg class="done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
-</button>
-<button class="corner" id="new-btn" type="button" aria-label="New chat">
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-</button>
+  <span class="topbar-brand"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg><span class="brand-name">Pris</span></span>
+</header>
+
+<div id="nav-scrim"></div>
+
+<aside id="sidebar" aria-label="Conversations">
+  <div class="sidebar-head">
+    <span class="brand"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg><span class="brand-name">Pris</span></span>
+  </div>
+  <div class="rail-top">
+    <button id="new-btn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New chat
+    </button>
+  </div>
+  <div class="rail-label" id="history-label">Conversations</div>
+  <div id="history-filters" role="group" aria-label="Filter by channel">
+    <button type="button" class="filter-chip" data-source="" aria-pressed="true">All</button>
+    <button type="button" class="filter-chip" data-source="web" aria-pressed="false">Web</button>
+    <button type="button" class="filter-chip" data-source="telegram" aria-pressed="false">Telegram</button>
+    <button type="button" class="filter-chip" data-source="cron" aria-pressed="false">Cron</button>
+  </div>
+  <ol id="history" aria-labelledby="history-label"></ol>
+  <div class="sidebar-foot">
+    <div id="theme-switch"></div>
+    <div id="who" class="admin-user"></div>
+    <div class="foot-actions">
+      <button class="foot-link" id="share-btn" type="button" hidden>Copy link</button>
+      <button class="foot-link" id="link-btn" type="button" hidden>Link Telegram</button>
+      <button class="foot-link" id="browser-btn" type="button" hidden>Browser</button>
+      <a class="foot-link" id="admin-btn" href="/admin" hidden>Admin</a>
+    </div>
+  </div>
+</aside>
 
 <main>
   <h1 class="sr-only" id="sr-title">Pris</h1>
   <section id="intro">
-    <span id="mark" class="mark spin" aria-hidden="true">✦</span>
+    <svg id="mark" class="mark spin" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg>
     <h2 id="intro-title">Pris</h2>
-    <div class="rule" aria-hidden="true"></div>
   </section>
 
   <div id="thread"></div>
@@ -62,27 +78,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
       </button>
     </form>
-    <p id="readonly-note">Read-only conversation. Start a new chat with +.</p>
+    <p id="readonly-note">Read-only conversation. Use New chat to start your own.</p>
     <div id="examples" hidden></div>
   </div>
 </main>
-
-<div id="scrim"></div>
-<aside id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" inert>
-  <div class="drawer-head">
-    <h2 id="drawer-title">History</h2>
-    <button class="corner close" id="drawer-close" type="button" aria-label="Close history">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
-    </button>
-  </div>
-  <div id="history-filters" role="group" aria-label="Filter by channel">
-    <button type="button" class="filter-chip" data-source="" aria-pressed="true">All</button>
-    <button type="button" class="filter-chip" data-source="web" aria-pressed="false">Web</button>
-    <button type="button" class="filter-chip" data-source="telegram" aria-pressed="false">Telegram</button>
-    <button type="button" class="filter-chip" data-source="cron" aria-pressed="false">Cron</button>
-  </div>
-  <ol id="history"></ol>
-</aside>
 
 <dialog id="name-dialog" class="sheet" aria-labelledby="name-title">
   <form id="name-form" class="sheet-body">
@@ -123,7 +122,7 @@
     </form>
     <div class="turn-body">
       <div class="shots" hidden></div>
-      <div class="live"><span class="working-mark"><span class="glyph">✦</span></span><span class="live-label" role="status">Thinking</span><span class="elapsed" aria-hidden="true">0:00</span></div>
+      <div class="live"><span class="working-mark"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg></span><span class="live-label" role="status">Thinking</span><span class="elapsed" aria-hidden="true">0:00</span></div>
       <ul class="activities" hidden></ul>
       <p class="thought" role="button" tabindex="0" aria-expanded="false" title="Show full thought" hidden></p>
       <div class="questions" hidden></div>

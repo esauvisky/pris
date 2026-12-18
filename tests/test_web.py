@@ -65,13 +65,20 @@ def test_admin_pages_load(admin_client, path):
     assert admin_client.get(path).status_code == 200, path
 
 
-def test_admin_page_loads_its_files_under_versioned_names(admin_client):
-    page = admin_client.get("/admin")
-    assert page.headers["cache-control"] == "no-store"
-    for name in ("/style.css", "/admin/admin.css", "/admin/admin.js"):
+@pytest.mark.parametrize("url,files", [
+    ("/admin", ("/assets/theme.js", "/assets/theme.css", "/style.css", "/admin/admin.css", "/admin/admin.js")),
+    ("/", ("/assets/theme.js", "/assets/theme.css", "/style.css", "/app.js")),
+    ("/c/0000", ("/style.css", "/app.js")),
+])
+def test_pages_load_their_files_under_versioned_names(admin_client, url, files):
+    page = admin_client.get(url)
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    for name in files:
         versioned = re.search(rf'"({re.escape(name)}\?v=\d+)"', page.text).group(1)
         assert admin_client.get(versioned).status_code == 200, versioned
         assert f'"{name}"' not in page.text
+    # Fonts keep their plain names: the stylesheet asks for them by the same url the page preloads.
+    assert re.search(r'href="/assets/fonts/[^"?]+\.woff2"', page.text)
 
 
 def test_removed_routes_are_gone(admin_client):
