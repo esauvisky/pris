@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -16,9 +16,8 @@ own_head: str | None = None
 
 PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "MEMORY.md")
 REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md"})
-REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("memory/", "skills/", "users/")
+REFLECT_ALLOWED_PREFIXES: tuple[str, ...] = ("skills/", "users/")
 _STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({
-    "memory",
     "skills",
     "prompts",
     "scripts",
@@ -28,6 +27,7 @@ _STANDARD_BRAIN_DIRS: frozenset[str] = frozenset({
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SKILL_CATEGORY_DIRS: tuple[str, ...] = ("actions", "knowledge")
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 
 
@@ -400,9 +400,10 @@ def show_commit(brain_dir: Path, sha: str) -> BrainCommitDetail:
 
 def history_paths(kind: str, name: str) -> tuple[str, ...]:
     """Brain-relative paths whose commits are the history of one admin-editable file. kind is "persona", "prompt"
-    or "skill"; a skill has two because disabling renames its file. ValueError on a bad kind or name, KeyError on
-    an unknown persona file."""
-    from pris.core.config import BRAIN_DIR, PROMPTS_DIR, SKILLS_DIR
+    or "skill"; a skill has SKILL.md and SKILL.md.disabled (disabling renames its file) under every directory it can
+    have had: skills/<name>/ before the categories and skills/<category>/<name>/ now. ValueError on a bad kind or
+    name, KeyError on an unknown persona file."""
+    from pris.core.config import BRAIN_DIR, PROMPTS_DIR
 
     if kind == "persona":
         if name not in PERSONA_FILES:
@@ -414,7 +415,8 @@ def history_paths(kind: str, name: str) -> tuple[str, ...]:
     if kind == "skill":
         if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
             raise ValueError(f"invalid skill name: {name!r}")
-        return (f"skills/{name}/SKILL.md", f"skills/{name}/SKILL.md.disabled")
+        dirs = (f"skills/{name}", *(f"skills/{category}/{name}" for category in SKILL_CATEGORY_DIRS))
+        return tuple(f"{d}/{f}" for d in dirs for f in ("SKILL.md", "SKILL.md.disabled"))
     raise ValueError(f"unknown history kind: {kind!r}")
 
 
@@ -711,18 +713,35 @@ def _skill_file_in(skill_dir: Path, name: str) -> tuple[Path, bool] | None:
     return (enabled_path if has_en else disabled_path), has_en
 
 
-def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
+def skill_dirs() -> Iterator[tuple[str, Path, bool]]:
+    """Yields (skill name, skill dir, shipped) for every shipped skill (src/skills/<name>/), then every brain skill
+    (brain/skills/<category>/<name>/ for each of SKILL_CATEGORY_DIRS). Nothing else under brain/skills/ is a skill."""
     from pris.core.config import SHIPPED_SKILLS_DIR, SKILLS_DIR
 
+    for entry in sorted(SHIPPED_SKILLS_DIR.iterdir(), key=lambda p: p.name):
+        if _skill_file_in(entry, entry.name) is not None:
+            yield entry.name, entry, True
+    for category in SKILL_CATEGORY_DIRS:
+        category_dir = SKILLS_DIR / category
+        # Git keeps no empty directory: a brain with no skill of a category has no such directory after a checkout.
+        if not category_dir.is_dir():
+            continue
+        for entry in sorted(category_dir.iterdir(), key=lambda p: p.name):
+            if _skill_file_in(entry, entry.name) is not None:
+                yield entry.name, entry, False
+
+
+def _resolve_skill_file(name: str) -> tuple[Path, Path, bool, bool]:
     if not isinstance(name, str) or _SKILL_NAME_RE.fullmatch(name) is None:
         raise ValueError(f"invalid skill name: {name!r}")
     matches: list[tuple[Path, Path, bool, bool]] = []
-    for base, is_shipped in ((SHIPPED_SKILLS_DIR, True), (SKILLS_DIR, False)):
-        found = _skill_file_in(base / name, name)
-        if found is not None:
-            matches.append((base / name, found[0], found[1], is_shipped))
+    for skill_name, skill_dir, is_shipped in skill_dirs():
+        if skill_name != name:
+            continue
+        found = _skill_file_in(skill_dir, name)
+        matches.append((skill_dir, found[0], found[1], is_shipped))
     if len(matches) > 1:
-        raise RuntimeError(f"skill {name!r} is both shipped and in the brain")
+        raise RuntimeError(f"skill {name!r} is defined more than once")
     if not matches:
         raise KeyError(name)
     return matches[0]
@@ -732,35 +751,26 @@ def list_skills(usage: dict[str, dict] | None = None) -> list[dict]:
     """Lists the shipped skills and the brain's skills sorted by name. Each item:
     {'name': str, 'description': str | None, 'model': str | None, 'effort': str | None,
      'enabled': bool, 'shipped': bool, 'last_used_at': float | None, 'use_count': int}."""
-    from pris.core.config import SHIPPED_SKILLS_DIR, SKILLS_DIR
-
     seen: set[str] = set()
     out: list[dict] = []
-    for base, is_shipped in ((SHIPPED_SKILLS_DIR, True), (SKILLS_DIR, False)):
-        if not base.is_dir():
-            continue
-        for entry in sorted(base.iterdir(), key=lambda p: p.name):
-            found = _skill_file_in(entry, entry.name)
-            if found is None:
-                continue
-            name = entry.name
-            if name in seen:
-                raise RuntimeError(f"skill {name!r} is both shipped and in the brain")
-            seen.add(name)
-            file_path, enabled = found
-            meta = _parse_skill_frontmatter(file_path.read_text(encoding="utf-8"))
-            # Skills that have never been invoked have no row in the audit usage map.
-            used = usage[name] if usage is not None and name in usage else None
-            out.append({
-                "name": name,
-                "description": meta["description"],
-                "model": meta["model"],
-                "effort": meta["effort"],
-                "enabled": enabled,
-                "shipped": is_shipped,
-                "last_used_at": None if used is None else used["last_used_at"],
-                "use_count": 0 if used is None else used["use_count"],
-            })
+    for name, entry, is_shipped in skill_dirs():
+        if name in seen:
+            raise RuntimeError(f"skill {name!r} is defined more than once")
+        seen.add(name)
+        file_path, enabled = _skill_file_in(entry, name)
+        meta = _parse_skill_frontmatter(file_path.read_text(encoding="utf-8"))
+        # Skills that have never been invoked have no row in the audit usage map.
+        used = usage[name] if usage is not None and name in usage else None
+        out.append({
+            "name": name,
+            "description": meta["description"],
+            "model": meta["model"],
+            "effort": meta["effort"],
+            "enabled": enabled,
+            "shipped": is_shipped,
+            "last_used_at": None if used is None else used["last_used_at"],
+            "use_count": 0 if used is None else used["use_count"],
+        })
     return sorted(out, key=lambda item: item["name"])
 
 
@@ -837,14 +847,15 @@ def shipped_skill_names(shipped_dir: Path | None = None) -> frozenset[str]:
 
 def is_reflect_allowed(rel_path: str) -> bool:
     """True iff rel_path (POSIX relative path inside brain_dir) is allowed for nightly reflection. Under skills/
-    only files inside a skill directory that is not a shipped skill's name are allowed."""
+    only files inside skills/<category>/<name>/ (category in SKILL_CATEGORY_DIRS, name not a shipped skill's) are
+    allowed."""
     if rel_path in REFLECT_ALLOWED_FILES:
         return True
     if not rel_path.startswith(REFLECT_ALLOWED_PREFIXES):
         return False
     if rel_path.startswith("skills/"):
         parts = rel_path.split("/")
-        return len(parts) >= 3 and parts[1] not in shipped_skill_names()
+        return len(parts) >= 4 and parts[1] in SKILL_CATEGORY_DIRS and parts[2] not in shipped_skill_names()
     return True
 
 

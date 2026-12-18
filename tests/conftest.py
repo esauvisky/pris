@@ -37,7 +37,7 @@ def pristine_brain():
     brain.git(BRAIN_DIR, "reset", "-q", "--hard", BASE_HEAD)
     brain.git(BRAIN_DIR, "clean", "-qfd")
     # Git keeps no empty directory, so the clean removed the ones `pris init` made.
-    for name in ("memory", "prompts", "scripts", "skills"):
+    for name in ("prompts", "scripts", "skills"):
         (BRAIN_DIR / name).mkdir(exist_ok=True)
     runtime.RUNS.clear()
     skills.sync_workspace_skills()

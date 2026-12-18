@@ -105,8 +105,9 @@ def test_revert_refuses_over_an_uncommitted_change_and_keeps_it():
 
 
 @pytest.mark.parametrize("path,allowed", [
-    ("MEMORY.md", True), ("memory/topic.md", True), ("users/Bia.md", True), ("skills/new-skill/SKILL.md", True),
-    ("skills/new-skill/scripts/run.py", True), ("skills/pris-development/SKILL.md", False), ("skills/loose.md", False),
+    ("MEMORY.md", True), ("memory/topic.md", False), ("users/Bia.md", True), ("skills/actions/new-skill/SKILL.md", True),
+    ("skills/knowledge/new-skill/scripts/run.py", True), ("skills/knowledge/pris-development/SKILL.md", False),
+    ("skills/actions/SKILL.md", False), ("skills/new-skill/SKILL.md", False), ("skills/loose.md", False),
     ("SOUL.md", False), ("IDENTITY.md", False), ("prompts/harness.md", False), ("scripts/x.sh", False),
 ])
 def test_reflection_paths(path, allowed):

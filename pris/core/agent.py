@@ -37,7 +37,6 @@ from pris.core.config import (
     BRAIN_DIR,
     CLAUDE_CONFIG_DIR,
     CONFIG_PATH,
-    MEMORY_DIR,
     PRIS_ROOT,
     SCRIPTS_DIR,
     SKILLS_DIR,
@@ -221,9 +220,6 @@ def _options(
         "harness",
         root=str(PRIS_ROOT),
         brain=str(BRAIN_DIR),
-        memory=str(MEMORY_DIR),
-        # iterdir, not glob: a missing memory directory raises instead of reading as "no topics".
-        memory_topics=", ".join(sorted(p.name for p in MEMORY_DIR.iterdir() if p.suffix == ".md")),
         skills=str(SKILLS_DIR),
         scripts=str(SCRIPTS_DIR),
         config=str(CONFIG_PATH),

@@ -22,7 +22,6 @@ def init_root(root: Path) -> None:
     for rel in (
         "brain/prompts",
         "brain/skills",
-        "brain/memory",
         "brain/scripts",
         "data",
         "workspace/.claude/skills",

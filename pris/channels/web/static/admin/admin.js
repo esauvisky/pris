@@ -4842,9 +4842,7 @@ async function renderUsage(seq) {
 }
 
 async function renderMemory(seq) {
-  const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
-  const PROTECTED = ["MEMORY.md"];
-  const fileUrl = (name) => `/api/admin/memory/${name.split("/").map(encodeURIComponent).join("/")}`;
+  const fileUrl = (name) => `/api/admin/memory/${encodeURIComponent(name)}`;
   let listing = await api("/api/admin/memory");
   if (seq !== renderSeq) return;
   let selected = listing.files.length > 0 ? listing.files[0].name : null;
@@ -4889,22 +4887,6 @@ async function renderMemory(seq) {
   }
 
   async function openEditor(name, content) {
-    const deleteBtn = PROTECTED.includes(name)
-      ? null
-      : el("button", {
-          type: "button",
-          className: "btn btn-danger",
-          textContent: "Delete",
-          onClick: () => {
-            if (!confirm(`Delete ${name}?`)) return;
-            runAction(deleteBtn, async () => {
-              await api(fileUrl(name), { method: "DELETE" });
-              showOk(`Deleted ${name}.`);
-              await refreshListing();
-              await selectFile(listing.files[0].name);
-            });
-          },
-        });
     await wb.open({
       title: name,
       badges: [],
@@ -4912,7 +4894,7 @@ async function renderMemory(seq) {
       content,
       readOnly: false,
       saveLabel: "Save",
-      actions: [deleteBtn],
+      actions: [],
       history: { kind: "memory", name },
       historyEmptyText: "No changes recorded yet.",
       base: null,
@@ -4927,29 +4909,7 @@ async function renderMemory(seq) {
     });
   }
 
-  const newName = el("input", { type: "text", className: "mono", placeholder: "new-file.md", pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*\\.md", required: true });
-  const newForm = el(
-    "form",
-    {
-      className: "card-body",
-      onSubmit: (e) => {
-        e.preventDefault();
-        const v = newName.value.trim();
-        if (!NAME_RE.test(v)) return showError(new Error("Name must match [A-Za-z0-9][A-Za-z0-9._-]*.md"));
-        const name = `memory/${v}`;
-        if (listing.files.some((f) => f.name === name)) return showError(new Error(`${name} already exists`));
-        if (!wb.confirmDiscard()) return;
-        newName.value = "";
-        selected = name;
-        drawList();
-        openEditor(name, "").catch(showError);
-      },
-    },
-    el("div", { className: "field" }, el("label", { textContent: "New file in memory/" }), newName),
-    el("button", { type: "submit", className: "btn btn-ghost btn-sm", textContent: "New file" }),
-  );
-
-  const wb = createWorkbench("memory", el("section", { className: "card list-panel" }, listScroll, newForm));
+  const wb = createWorkbench("memory", el("section", { className: "card list-panel" }, listScroll));
   view.replaceChildren(el("div", { className: "page-head" }, el("h1", { textContent: "Memory" })), wb.root);
   drawList();
   if (selected !== null) await selectFile(selected);

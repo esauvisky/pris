@@ -14,7 +14,6 @@ from pris.channels.telegram.format import clip, one_line, send_admin_notices, se
 from pris.core import brain, db, status, users
 from pris.core.config import (
     BRAIN_DIR,
-    MEMORY_DIR,
     SKILLS_DIR,
     Config,
     load_config,
@@ -373,7 +372,6 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
             day=label,
             transcripts_path=str(transcripts_path),
             brain=str(BRAIN_DIR),
-            memory=str(MEMORY_DIR),
             users=str(BRAIN_DIR / "users"),
             skills=str(SKILLS_DIR),
             shipped_skills=", ".join(shipped) if shipped else "none",

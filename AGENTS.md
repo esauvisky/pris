@@ -138,9 +138,9 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Every write goes through `pris.core`; `config.json` and `.env` are written atomically with mode `0o600`.
 - Secrets are never returned unmasked; API views return `pris.core.config.SECRET_MASK` (`••••••••`), and saving that mask preserves the existing secret.
 - `#prompts`, `#skills` and `#memory` share one file workbench (`createWorkbench` in `admin.js`): resizable list, history and editor columns. The history lists the brain commits that touched the file (`GET /api/admin/file-history?kind=&name=`, `kind` is `persona`, `prompt`, `skill`, `memory` or `profile` (`name` is then the user id)); an entry opens a side-by-side before/after view (`GET /api/admin/file-history/{sha}`) whose right side is editable and saves as the current file in a new commit. The server derives the brain path from `kind` and `name`.
-- Disabled skills are stored as `$PRIS_ROOT/brain/skills/<name>/SKILL.md.disabled`. Symlinked shipped skills are read-only and cannot be edited or disabled.
+- Disabled skills are stored as `SKILL.md.disabled` inside their skill directory under `$PRIS_ROOT/brain/skills/actions/<name>/` or `$PRIS_ROOT/brain/skills/knowledge/<name>/`. Symlinked shipped skills are read-only and cannot be edited or disabled.
 - `#usage` shows token and cost totals per day, model, and channel (`GET /api/admin/usage?days=N`) from the `usage` table, one row per turn written by `runtime._drive` from the `result` event.
-- `#memory` edits `brain/MEMORY.md` and `brain/memory/*.md` (atomic writes, other paths rejected) and commits each save.
+- `#memory` edits `brain/MEMORY.md` (atomic writes, other paths rejected) and commits each save. Topic knowledge lives in knowledge skills, edited in `#skills`.
 - The nav's Browser link (shown only when `browser.novnc_url` is set) opens noVNC in a new tab on its own origin; it is never framed inside the admin panel, whose origin would then display other sites' pages. The VNC password is returned unmasked only by `GET /api/admin/browser`, never by the config view.
 - `#status` lists the per-chat `/model` and `/effort` overrides read-only.
 - `#cron` shows each job's owner and sets it in the job form (any user; "no owner" only on an existing job). `POST /api/admin/cron` without `owner_user_id` makes the signed-in admin the owner.
@@ -150,7 +150,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 - Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`) and `agents.reflect`; `reflection_loop` runs independently of `cron.enabled`.
 - Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`. Each header names the speaker and their profile file: `## [<source>] <name> - <title> (<id>, <time>) [profile: <path or none>]`.
-- Only `brain/MEMORY.md`, `brain/memory/`, `brain/users/` (profiles), and non-shipped `brain/skills/` directories may be modified; the harness puts any other change of the reflection turn back to how it was when the turn started and reports that revert to the Telegram DM of every admin. Nothing is committed: reflection's changes wait in `#inbox` like any turn's.
+- Only `brain/MEMORY.md`, `brain/users/` (profiles), and non-shipped `brain/skills/actions/<name>/` and `brain/skills/knowledge/<name>/` directories may be modified; the harness puts any other change of the reflection turn back to how it was when the turn started and reports that revert to the Telegram DM of every admin. Nothing is committed: reflection's changes wait in `#inbox` like any turn's.
 
 ## Safe Restart with Rollback
 
@@ -167,8 +167,8 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Skills
 
-- The brain's skills live flat in `brain/skills/<name>/`, shipped ones in `src/skills/<name>/`. `skills.sync_workspace_skills()` symlinks all of them into `workspace/.claude/skills/<name>`. There are no tiers: turns, reflection and the admin panel edit a brain skill in place.
-- `#skills` shows each skill's origin (the oldest brain commit that touched `skills/<name>/`) next to its use count and last use, and has a "Not used in 30 days" filter on last use.
+- The brain's skills live in `brain/skills/actions/<name>/` (what Pris does: produce a file, fill a form, buy, change a device, run a script) and `brain/skills/knowledge/<name>/` (what Pris knows, to answer or advise: topic facts, guidance the person carries out); a skill goes by its end product, never split in two. Shipped ones live in `src/skills/<name>/`. Skill names are unique across both categories (`brain.SKILL_CATEGORY_DIRS`). `skills.sync_workspace_skills()` symlinks all of them into `workspace/.claude/skills/<name>`. There are no tiers: turns, reflection and the admin panel edit a brain skill in place.
+- `#skills` shows each skill's origin (the oldest brain commit that touched the skill's directory, `skills/actions|knowledge/<name>/` or its pre-category `skills/<name>/`, so a skill moved into a category keeps its origin; its file history spans both) next to its use count and last use, and has a "Not used in 30 days" filter on last use.
 - Every turn loads every active skill (`skills="all"`). A skill switched off in the admin panel is loaded by nobody.
 
 ## Terse English Defaults

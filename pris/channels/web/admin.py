@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import tempfile
 import time
 import uuid
@@ -37,17 +36,14 @@ from pris.core.users import User
 STATIC_ADMIN = Path(__file__).parent / "static" / "admin"
 
 _MEMORY_ROOT_FILES = ("MEMORY.md",)
-_MEMORY_FILE_RE = re.compile(r"memory/[A-Za-z0-9][A-Za-z0-9._-]*\.md")
 
 
 def _memory_path(name: str) -> Path:
-    if name not in _MEMORY_ROOT_FILES and _MEMORY_FILE_RE.fullmatch(name) is None:
+    if name not in _MEMORY_ROOT_FILES:
         raise HTTPException(400, f"invalid memory file name: {name!r}")
     path = BRAIN_DIR / name
     if path.is_symlink():
         raise HTTPException(400, f"memory file is a symlink: {name}")
-    if not path.resolve().is_relative_to(BRAIN_DIR.resolve()):
-        raise HTTPException(400, f"memory path escapes the brain: {name}")
     return path
 
 
@@ -277,21 +273,19 @@ def install_admin_routes(app: FastAPI) -> None:
     @app.get("/api/admin/memory")
     def admin_memory_list(admin: User = Depends(require_admin)) -> dict:
         files = [BRAIN_DIR / n for n in _MEMORY_ROOT_FILES if (BRAIN_DIR / n).is_file()]
-        files += sorted((BRAIN_DIR / "memory").glob("*.md"), key=lambda p: p.name)
         return {"files": [_memory_entry(p) for p in files]}
 
-    @app.get("/api/admin/memory/{name:path}")
+    @app.get("/api/admin/memory/{name}")
     def admin_memory_get(name: str, admin: User = Depends(require_admin)) -> dict:
         path = _memory_path(name)
         if not path.is_file():
             raise HTTPException(404, f"memory file not found: {name}")
         return {"name": name, "content": path.read_text(encoding="utf-8")}
 
-    @app.put("/api/admin/memory/{name:path}")
+    @app.put("/api/admin/memory/{name}")
     def admin_memory_put(name: str, body: ContentIn, admin: User = Depends(require_admin)) -> dict:
         path = _memory_path(name)
         with brain.lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".part")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -305,18 +299,6 @@ def install_admin_routes(app: FastAPI) -> None:
             committed = brain.commit_admin(BRAIN_DIR, f"update {name}", paths=(name,))
             size = path.stat().st_size
         return {"name": name, "size": size, "commit": None if committed is None else committed.commit}
-
-    @app.delete("/api/admin/memory/{name:path}", status_code=204)
-    def admin_memory_delete(name: str, admin: User = Depends(require_admin)) -> Response:
-        path = _memory_path(name)
-        if name in _MEMORY_ROOT_FILES:
-            raise HTTPException(400, f"{name} cannot be deleted")
-        with brain.lock:
-            if not path.is_file():
-                raise HTTPException(404, f"memory file not found: {name}")
-            path.unlink()
-            brain.commit_admin(BRAIN_DIR, f"delete {name}", paths=(name,))
-        return Response(status_code=204)
 
     @app.post("/api/admin/restart", status_code=202)
     async def admin_restart(admin: User = Depends(require_admin)) -> dict:

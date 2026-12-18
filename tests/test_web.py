@@ -98,20 +98,25 @@ def test_an_editor_save_commits_only_its_own_file(admin_client):
     assert [f["path"] for f in admin_client.get("/api/admin/inbox").json()["files"]] == ["SOUL.md"]
 
 
-def test_skills_are_flat_and_editable(admin_client):
-    write("skills/probe/SKILL.md", "---\nname: probe\ndescription: A probe.\n---\nSteps.\n")
-    brain.approve(BRAIN_DIR, ["skills/probe/SKILL.md"])
+def test_skills_are_categorized_and_editable(admin_client):
+    write("skills/actions/probe/SKILL.md", "---\nname: probe\ndescription: A probe.\n---\nSteps.\n")
+    brain.approve(BRAIN_DIR, ["skills/actions/probe/SKILL.md"])
     names = skills.sync_workspace_skills()
     assert "probe" in names and "pris-development" in names
-    assert (WORKSPACE_SKILLS_DIR / "probe").resolve() == (SKILLS_DIR / "probe").resolve()
+    assert (WORKSPACE_SKILLS_DIR / "probe").resolve() == (SKILLS_DIR / "actions" / "probe").resolve()
     listed = {s["name"]: s for s in admin_client.get("/api/admin/skills").json()["skills"]}
     assert listed["probe"]["origin"] is not None and listed["pris-development"]["shipped"] and "tier" not in listed["probe"]
     assert admin_client.put("/api/admin/skills/probe", json={"content": "---\nname: probe\ndescription: Edited.\n---\n"}).status_code == 200
     assert admin_client.post("/api/admin/skills/probe/enabled", json={"enabled": False}).json()["skill"]["enabled"] is False
-    assert (SKILLS_DIR / "probe" / "SKILL.md.disabled").is_file()
+    assert (SKILLS_DIR / "actions" / "probe" / "SKILL.md.disabled").is_file()
     assert admin_client.post("/api/admin/skills/probe/enabled", json={"enabled": True}).json()["skill"]["enabled"] is True
     assert len(admin_client.get("/api/admin/file-history", params={"kind": "skill", "name": "probe"}).json()["entries"]) == 4
     assert admin_client.put("/api/admin/skills/pris-development", json={"content": "x"}).status_code == 400
+    write("skills/actions/SKILL.md", "---\nname: actions\ndescription: Not a skill.\n---\n")
+    assert "probe" in skills.sync_workspace_skills() and "actions" not in skills.sync_workspace_skills()
+    write("skills/knowledge/probe/SKILL.md", "---\nname: probe\ndescription: Twin.\n---\n")
+    with pytest.raises(FileExistsError, match="defined more than once"):
+        skills.sync_workspace_skills()
 
 
 def test_reflection_run_needs_the_loop(admin_client):

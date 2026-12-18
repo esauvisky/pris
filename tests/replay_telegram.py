@@ -49,7 +49,8 @@ from pris.channels.telegram import progress  # noqa: E402
 LIVE_CONFIG = json.loads((args.live_root / "config.json").read_text())
 TOKEN = LIVE_CONFIG["telegram"]["bot_token"]
 # One uncommitted change in the throwaway brain, so the trail ends with the inbox link of the live web URL.
-(ROOT / "brain" / "memory" / "replay.md").write_text("layout test\n", encoding="utf-8")
+with (ROOT / "brain" / "MEMORY.md").open("a", encoding="utf-8") as f:
+    f.write("layout test\n")
 db = sqlite3.connect(f"file:{args.live_root}/data/pris.db?mode=ro", uri=True)
 CHAT_ID = int(db.execute("select telegram_id from users where name = ?", (args.account,)).fetchone()[0])
 

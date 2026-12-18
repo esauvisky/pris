@@ -3,12 +3,13 @@ Triggered by the nightly reflection job, not by a person. Read `{{transcripts_pa
 
 - Each conversation header names the speaker and contains `[profile: <path>]`: that speaker's profile file, relative to `{{brain}}`, or `none`.
 - Extract only durable preferences, facts, lessons from mistakes or corrections, and reusable workflows. Skip ephemeral chatter and one-off tasks.
-- What is about one person (preferences, habits, personal facts) goes into that person's profile file. What is about the household or the house goes into `MEMORY.md` or a topic memory file. Write nothing about a speaker whose profile is `none`.
+- What is about one person (preferences, habits, personal facts) goes into that person's profile file. What is about the household or the house goes into `MEMORY.md` when it is short and always relevant, otherwise into a knowledge skill on that topic. Write nothing about a speaker whose profile is `none`.
 - Permitted write targets only:
   - `{{brain}}/MEMORY.md`
-  - `{{memory}}/` (topic memory files)
   - `{{users}}/` (profile files; only the ones a header names)
-  - `{{skills}}/<skill-name>/` (non-shipped skills only; never touch shipped skills: {{shipped_skills}})
+  - `{{skills}}/actions/<skill-name>/` (what you do: produce a file, fill a form, buy, change a device, run a script)
+  - `{{skills}}/knowledge/<skill-name>/` (what you know, to answer or advise: topic facts, guidance the person carries out)
+  - Non-shipped skills only; never touch shipped skills: {{shipped_skills}}
 - Any edit outside those paths is automatically reverted by the harness and reported. Never touch `SOUL.md`, `IDENTITY.md`, `prompts/`, `scripts/`, or shipped skills, and never run a git command that changes `{{brain}}`.
 - Read existing files before editing so updates merge cleanly without duplicating facts.
 - If nothing warrants an update, make no changes.

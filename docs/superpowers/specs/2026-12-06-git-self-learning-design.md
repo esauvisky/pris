@@ -10,7 +10,7 @@ Replace Pris's per-turn auto-commit brain model and fine-grained permission cata
 
 Read this before the sections below: where they differ, this section is what the code does today.
 
-- `is_admin` auth (`915c19e`), flat `brain/skills/<name>/` (`7979ced`).
+- `is_admin` auth (`915c19e`), brain skills in `brain/skills/actions/<name>/` and `brain/skills/knowledge/<name>/` (flat since `7979ced`, then split into the two categories); `brain/memory/` folded into knowledge skills.
 - Baseline/Incubating switch (`c1f337e`): turns and reflection no longer commit; `/undo` is gone and `/retry` is conversation-only. Each turn stretch is framed by working-tree snapshots (`brain.snapshot`, scratch index); `runtime._settle_brain` stores the diff as a `brain` event without a commit and restores a reflection turn's disallowed paths to the turn's starting snapshot, not to `HEAD`.
 - Git guard: one layer, a `PreToolUse` hook on `Bash` (`agent.brain_git_write`), plus a notice when `HEAD` moved to a commit the harness did not make (`brain.own_head`). There is no `pre-commit` token hook and no `brain.lock` file lock beyond the existing in-process `brain.lock`.
 - Admin `#inbox`: whole-file and batch commit, edit-and-commit, discard with a `git apply` patch saved in `data/brain-archive/`, nav count. No pinning, no telemetry badges, no proposals queue.
@@ -46,10 +46,10 @@ Read this before the sections below: where they differ, this section is what the
     ├── IDENTITY.md               # Tier 2 (human-approve only)
     ├── SOUL.md                   # Tier 2 (human-approve only)
     ├── MEMORY.md                 # Tier 1 (concise shared memory index)
-    ├── memory/<topic>.md         # Tier 1 (atomic topics, projects, notes)
     ├── users/<name>.md           # Tier 1 (lightweight per-user profile & preferences, incl. emi.md)
-    ├── skills/<name>/            # Tier 1 (SKILL.md, references/, evals/)
+    ├── skills/actions/<name>/    # Tier 1 (SKILL.md, references/, evals/)
     │   └── scripts/              # Tier 2 (executable scripts inside a skill)
+    ├── skills/knowledge/<name>/  # Tier 1 (SKILL.md, references/; topic facts formerly in memory/)
     ├── scripts/                  # Tier 2 (standalone helper scripts)
     ├── prompts/                  # Tier 2 (harness.md, voice.md, etc.)
     ├── subagents/                # Tier 2 (custom subagent definitions, if used)
@@ -71,10 +71,10 @@ Single pure module classifying any brain-relative POSIX path into `(tier, human_
 | `.git` or `.git/**` | `forbidden` | No | Hard-blocked (PreToolUse + post-turn HEAD check) |
 | `rules/**`, `hooks/**`, `config/**` | `tier3` | No (human approve in `#inbox`) | Hard-blocked; must use `propose_brain_change` -> `data/proposals/<id>/` |
 | `SOUL.md`, `IDENTITY.md` | `tier2` | No (`human_only=True`, always escalated) | Allowed unstaged (Incubating) |
-| `skills/*/scripts/**`, `scripts/**`, `prompts/**`, `subagents/**`, `evals/**` | `tier2` | Yes, after passing evals / regression checks | Allowed unstaged (Incubating) |
-| `MEMORY.md`, `memory/**`, `users/**`, `skills/**` (non-script) | `tier1` | Yes, after meeting thresholds (+ A/B eval for new skills, hygiene for memory) | Allowed unstaged (Incubating) |
+| `skills/actions/*/scripts/**`, `scripts/**`, `prompts/**`, `subagents/**`, `evals/**` | `tier2` | Yes, after passing evals / regression checks | Allowed unstaged (Incubating) |
+| `MEMORY.md`, `users/**`, `skills/**` (non-script) | `tier1` | Yes, after meeting thresholds (+ A/B eval for new skills, hygiene for memory) | Allowed unstaged (Incubating) |
 
-Any other path inside `brain/` defaults to `tier2` (requires explicit regression/review before promotion). Shipped skills live read-only in `src/skills/<name>/` (including `pris-development` and `skill-creator`) and are symlinked flat alongside `brain/skills/<name>/` into `workspace/.claude/skills/` by `skills.sync_workspace_skills()`.
+Any other path inside `brain/` defaults to `tier2` (requires explicit regression/review before promotion). Shipped skills live read-only in `src/skills/<name>/` (including `pris-development` and `skill-creator`) and are symlinked flat alongside `brain/skills/actions/<name>/` and `brain/skills/knowledge/<name>/` into `workspace/.claude/skills/` by `skills.sync_workspace_skills()`.
 
 ---
 

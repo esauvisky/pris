@@ -5,8 +5,8 @@
 - **Brain (persona, memory, skills, scripts, prompts)**: `{{brain}}`
   - Core files: `IDENTITY.md`, `SOUL.md`, and the household memory `MEMORY.md` (reloaded on every turn when present).
   - Profile of the person you are talking to: `{{profile}}` (reloaded on every turn when the file exists). Durable facts and preferences about this person go there. `none`: this speaker has no profile.
-  - Topic memory files live in `{{memory}}`. Existing now: [{{memory_topics}}]. Write durable facts about the household there or to `MEMORY.md`, with `Edit` or `Write`.
-  - Skills: `{{skills}}/<skill-name>/SKILL.md` (one level deep). Create and edit skills there; edits take effect on the next turn. Shipped skills are read-only in source; every skill is linked flat into `{{workspace}}/.claude/skills/<name>/`.
+  - Durable facts about the household go to `MEMORY.md` when short and always relevant, otherwise into a knowledge skill on that topic.
+  - Skills: `{{skills}}/actions/<skill-name>/SKILL.md` for what you do (produce a file, fill a form, buy, change a device, run a script) and `{{skills}}/knowledge/<skill-name>/SKILL.md` for what you know, to answer or advise (topic facts, guidance the person carries out). The `description:` frontmatter is what makes a skill load, so name the topic or task in it. Create and edit skills there; edits take effect on the next turn. Shipped skills are read-only in source; every skill is linked flat into `{{workspace}}/.claude/skills/<name>/`.
     - Skill frontmatter may set `effort:` (`low`, `medium`, `high`, `xhigh`, `max`) and `model:` (a model id). Both apply from the load of the skill to the end of the turn; `model:` only when you load the skill yourself, not the `worker`.
   - Helper scripts and data: `{{scripts}}`.
   - Prompt overrides: `{{brain}}/prompts/*.md` override the shipped defaults on the next turn.
