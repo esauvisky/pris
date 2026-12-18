@@ -313,10 +313,14 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
         # The decision model's verdicts for this request, asked at once. Each use is optional by design.
         judge_session = not mergeable and conv_id is not None and not busy and dec is not None and dec.voice_new_probability is not None
         effort_conv_id = None if busy or expired else conv_id
-        new_session, effort, estimate = await asyncio.gather(
+        check_abliterated = (
+            dec is not None and dec.abliterate_probability is not None and cfg.agents["voice"].abliterated_model is not None
+        )
+        new_session, effort, estimate, abliterated = await asyncio.gather(
             decision.starts_new_session(cfg, conv_id, prompt, dec.voice_new_probability) if judge_session else _none(),
             decision.pick_effort(cfg, effort_conv_id, prompt) if dec is not None and dec.efforts is not None else _none(),
             _estimate_seconds(cfg, prompt) if dec is not None and dec.voice_opener is not None else _none(),
+            decision.needs_abliterated(cfg, effort_conv_id, prompt) if check_abliterated else _none(),
         )
         if not mergeable:
             if conv_id is None or busy or expired or (judge_session and new_session):
@@ -354,6 +358,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             model=None,
             effort=effort,
             title=" ".join(prompt.split())[:120],
+            abliterated=abliterated is True,
         )
         # Subscribed before anything awaits, so no text delta of the new turn is missed.
         deltas = subscribe_deltas(conv_id) if stream_mode else None

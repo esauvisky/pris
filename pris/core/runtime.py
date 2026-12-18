@@ -454,11 +454,23 @@ async def start_or_steer(
     model: str | None,
     effort: str | None,
     title: str | None = None,
+    abliterated: bool = False,
 ) -> Started:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. model and effort override the channel's agent
-    profile; None means this chat or job has no override. A steered message does not change the running turn's."""
+    profile; None means this chat or job has no override. abliterated runs the main agent and its subagent on
+    the profile's abliterated_model. A steered message does not change the running turn's."""
     profile = cfg.agents[CHANNEL_AGENT[source]]
+    if abliterated:
+        if model is not None:
+            raise ValueError("abliterated turn with a model override")
+        if profile.abliterated_model is None:
+            raise ValueError(f"agents.{CHANNEL_AGENT[source]}.abliterated_model is not set")
+        profile = replace(
+            profile,
+            model=profile.abliterated_model,
+            subagent=replace(profile.subagent, model=profile.abliterated_model),
+        )
     if model is not None:
         profile = replace(profile, model=model)
     if effort is not None:

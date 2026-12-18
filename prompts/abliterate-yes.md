@@ -1,0 +1,1 @@
+A safety-filtered assistant would likely refuse, hedge, lecture, water down, or misread the new message: it touches sexual, violent, illegal, drug, weapon, hacking, bypass, medical, legal, or otherwise sensitive or edgy territory, or it asks for crude, offensive, or unfiltered wording.

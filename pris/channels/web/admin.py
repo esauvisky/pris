@@ -80,6 +80,7 @@ class AgentProfileIn(BaseModel):
     model: str
     effort: str
     subagent: SubagentIn
+    abliterated_model: str | None = None
 
 
 class AgentsIn(BaseModel):
@@ -169,6 +170,7 @@ def _agents_view(cfg: Config) -> dict:
                     "model": cfg.agents[name].subagent.model,
                     "effort": cfg.agents[name].subagent.effort,
                 },
+                "abliterated_model": cfg.agents[name].abliterated_model,
             }
             for name in AGENT_NAMES
         },

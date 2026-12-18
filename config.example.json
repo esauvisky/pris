@@ -138,6 +138,7 @@
       "delay_message": "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes."
     },
     "voice_follow_up_probability": 0.5,
+    "abliterate_probability": 0.5,
     "efforts": ["low", "medium", "high"],
     "refresh": {
       "url": "https://decision.example.com/auth/device/token",

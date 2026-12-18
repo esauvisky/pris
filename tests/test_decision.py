@@ -815,3 +815,101 @@ def test_voice_checks_new_session_on_idle_and_skips_when_busy(monkeypatch):
         assert db.get_chat_state("voice")["active_conversation_id"] == c2
 
     asyncio.run(play())
+
+
+def test_abliterate_check_switches_at_the_threshold_and_scrubs(monkeypatch):
+    cfg = load_config()
+    conversation_id = str(uuid.uuid4())
+    db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
+    db.append_event(conversation_id, {"type": "user", "text": "earlier question"})
+    asked = _answering(monkeypatch, {"ABLITERATED": 0.5, "NORMAL": 0.5})
+    assert asyncio.run(decision.needs_abliterated(cfg, conversation_id, f"spicy ask {cfg.decision.access_token}")) is True
+    state, criteria = asked[0]
+    assert set(criteria) == {"ABLITERATED", "NORMAL"} and "earlier question" in state and "spicy ask" in state
+    assert cfg.decision.access_token not in state
+    _answering(monkeypatch, {"ABLITERATED": 0.49, "NORMAL": 0.51})
+    assert asyncio.run(decision.needs_abliterated(cfg, None, "weather tomorrow")) is False
+
+
+def test_abliterated_turn_switches_main_and_subagent_model(admin, monkeypatch):
+    from pris.core import runtime, users
+
+    raw = copy.deepcopy(load_config().raw)
+    raw["agents"]["chat"]["abliterated_model"] = "uncensored-x"
+    cfg = save_config(raw)
+    seen = []
+
+    class FakeTurn:
+        def __init__(self, **kw):
+            seen.append(kw["profile"])
+            self.profile = kw["profile"]
+
+    async def fake_drive(cid, run):
+        return None
+
+    monkeypatch.setattr(runtime, "Turn", FakeTurn)
+    monkeypatch.setattr(runtime, "_drive", fake_drive)
+    monkeypatch.setattr(runtime.db, "mark_turn_running", lambda cid: None)
+
+    async def play():
+        cid = str(uuid.uuid4())
+        started = await runtime.start_or_steer(
+            cfg, cid, source="telegram", actor=users.actor_for_user(admin), prompt="x", images=[],
+            user_event={"type": "user", "text": "x", "images": [], "files": [], "at": 0.0},
+            model=None, effort=None, abliterated=True,
+        )
+        runtime.RUNS.pop(cid)
+        return started
+
+    started = asyncio.run(play())
+    assert started.model == "uncensored-x"
+    assert seen[0].model == "uncensored-x" and seen[0].subagent.model == "uncensored-x"
+
+    raw["agents"]["chat"]["abliterated_model"] = ""
+    with pytest.raises(ValueError):
+        save_config(raw)
+
+
+def test_admin_agents_roundtrip_abliterated_model(admin_client):
+    view = admin_client.get("/api/admin/agents").json()
+    assert view["agents"]["voice"]["abliterated_model"] is None
+    agents = view["agents"]
+    agents["voice"] = agents["voice"] | {"abliterated_model": "uncensored-x"}
+    saved = admin_client.put("/api/admin/agents", json={"agents": agents})
+    assert saved.status_code == 200 and saved.json()["agents"]["voice"]["abliterated_model"] == "uncensored-x"
+    assert load_config().agents["voice"].abliterated_model == "uncensored-x"
+    agents["voice"]["abliterated_model"] = None
+    admin_client.put("/api/admin/agents", json={"agents": agents})
+    assert load_config().agents["voice"].abliterated_model is None
+
+
+def test_voice_runs_abliterated_when_the_model_says_so(monkeypatch):
+    from pris.channels import voice
+    from pris.core import runtime
+
+    raw = copy.deepcopy(load_config().raw)
+    raw["agents"]["voice"]["abliterated_model"] = "uncensored-x"
+    cfg = save_config(raw)
+    monkeypatch.setattr(voice, "_slots", {})
+    monkeypatch.setattr(voice, "_last_conv_id", None)
+    flags = []
+
+    async def fake_start(c, cid, **kw):
+        flags.append(kw["abliterated"])
+        return runtime.Started(cid, 0, False, {}, "m", "low")
+
+    verdicts = iter([True, False])
+    monkeypatch.setattr(decision, "needs_abliterated", lambda *a: asyncio.sleep(0, result=next(verdicts)))
+    monkeypatch.setattr(decision, "starts_new_session", lambda *a: asyncio.sleep(0, result=True))
+    monkeypatch.setattr(decision, "pick_effort", lambda *a: asyncio.sleep(0, result="low"))
+    monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
+    monkeypatch.setattr(voice, "start_or_steer", fake_start)
+    monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
+
+    async def play():
+        await voice._begin_turn(cfg, "say something filthy", stream_mode=False)
+        voice._slots[voice._last_conv_id].answered_at = 1.0
+        await voice._begin_turn(cfg, "what time is it", stream_mode=False)
+
+    asyncio.run(play())
+    assert flags == [True, False]

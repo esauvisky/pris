@@ -1359,7 +1359,14 @@ async function renderAgents(seq) {
     const subEffort = el("select", null, data.efforts.map((ef) => el("option", { value: ef, textContent: ef })));
     subEffort.value = prof.subagent.effort;
 
-    controls[name] = { mainModel, mainEffort, subModel, subEffort };
+    const ablModel = el("input", {
+      type: "text",
+      list: "agents-models-list",
+      placeholder: "None",
+      value: prof.abliterated_model !== null ? prof.abliterated_model : "",
+    });
+
+    controls[name] = { mainModel, mainEffort, subModel, subEffort, ablModel };
 
     return el(
       "section",
@@ -1372,6 +1379,7 @@ async function renderAgents(seq) {
         el("div", { className: "field" }, el("label", { textContent: "Effort" }), mainEffort),
         el("div", { className: "field" }, el("label", { textContent: "Subagent model" }), subModel),
         el("div", { className: "field" }, el("label", { textContent: "Subagent effort" }), subEffort),
+        el("div", { className: "field full" }, el("label", { textContent: "Abliterated model (main and subagent, when the decision model expects a refusal or a worse answer)" }), ablModel),
       ),
     );
   });
@@ -1395,6 +1403,7 @@ async function renderAgents(seq) {
                 model: c.subModel.value.trim(),
                 effort: c.subEffort.value,
               },
+              abliterated_model: c.ablModel.value.trim() === "" ? null : c.ablModel.value.trim(),
             };
           }
           await api("/api/admin/agents", { method: "PUT", body: { agents } });
@@ -4126,6 +4135,9 @@ async function renderConfig(seq) {
   const fuProb = probInput(decOn ? cfg.decision.voice_follow_up_probability : 0.5);
   const useFu = decUse("Voice: reopen the mic when a late answer expects a reply (replaces 'ends with ?')", decOn && cfg.decision.voice_follow_up_probability !== null,
     [el("div", { className: "field" }, el("label", { textContent: "Follow-up at YES probability" }), fuProb)]);
+  const ablProb = probInput(decOn && cfg.decision.abliterate_probability !== null ? cfg.decision.abliterate_probability : 0.5);
+  const useAbl = decUse("Telegram and voice: run on the profile's abliterated model when a refusal or a worse answer is likely (a chat's /model still wins; set the model in Agents)", decOn && cfg.decision.abliterate_probability !== null,
+    [el("div", { className: "field" }, el("label", { textContent: "Abliterated at ABLITERATED probability" }), ablProb)]);
   const effortBoxes = cfg.efforts.map((e) => {
     const box = el("input", { type: "checkbox", checked: decOn && cfg.decision.efforts !== null ? cfg.decision.efforts.includes(e) : ["low", "medium", "high"].includes(e) });
     return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
@@ -4150,6 +4162,7 @@ async function renderConfig(seq) {
     useVc.node,
     useOp.node,
     useFu.node,
+    useAbl.node,
     useEf.node,
   );
   decEnabled.addEventListener("change", () => { decFields.hidden = !decEnabled.checked; });
@@ -4189,6 +4202,7 @@ async function renderConfig(seq) {
                     }
                   : null,
                 voice_follow_up_probability: useFu.box.checked ? Number(fuProb.value) : null,
+                abliterate_probability: useAbl.box.checked ? Number(ablProb.value) : null,
                 efforts: useEf.box.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
               }
             : { enabled: false };

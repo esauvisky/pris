@@ -188,6 +188,21 @@ async def starts_new_session(cfg: Config, conversation_id: str, message: str, th
     return probabilities["NEW"] >= threshold
 
 
+async def needs_abliterated(cfg: Config, conversation_id: str | None, message: str) -> bool:
+    """Whether a filtered model would likely refuse, misread or answer `message` worse: ABLITERATED at
+    cfg.decision.abliterate_probability or above."""
+    probabilities = await ask(
+        cfg,
+        "abliterate-route",
+        {"ABLITERATED": "abliterate-yes", "NORMAL": "abliterate-no"},
+        history=_history(conversation_id),
+        message=_line(message, MESSAGE_CHARS),
+    )
+    threshold = cfg.decision.abliterate_probability
+    log.info("Abliterate check of conversation %s: ABLITERATED %.2f, switches at %.2f", conversation_id, probabilities["ABLITERATED"], threshold)
+    return probabilities["ABLITERATED"] >= threshold
+
+
 async def pick_effort(cfg: Config, conversation_id: str | None, message: str) -> str:
     """The effort, of cfg.decision.efforts, that the model finds most fitting for answering `message`."""
     probabilities = await ask(

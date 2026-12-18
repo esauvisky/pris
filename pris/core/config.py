@@ -70,6 +70,9 @@ class AgentProfile:
     model: str
     effort: str  # one of EFFORTS
     subagent: SubagentProfile
+    # Optional by design: the model the main agent and its subagent run on when the decision model finds a
+    # request likely to be refused, misread or answered worse by the normal one. None: never switched.
+    abliterated_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +196,8 @@ class DecisionConfig:
     voice_opener: VoiceOpenerDecisionConfig | None
     # A late voice answer goes to voice.follow_up at this probability that it expects a reply, instead of "ends with ?".
     voice_follow_up_probability: float | None
+    # A Telegram or voice turn runs on its profile's abliterated_model at this ABLITERATED probability or above.
+    abliterate_probability: float | None
     # The efforts a Telegram or voice turn may get, picked per message; a chat's /effort override still wins.
     efforts: tuple[str, ...] | None
 
@@ -388,10 +393,14 @@ def _parse_agents(raw_agents: dict) -> dict[str, AgentProfile]:
             # worker on the main model.
             if not isinstance(model, str) or not model:
                 raise ValueError(f"{path} must be a model id, found {model!r}")
+        abliterated = raw["abliterated_model"] if "abliterated_model" in raw else None
+        if abliterated is not None and (not isinstance(abliterated, str) or not abliterated):
+            raise ValueError(f"agents.{name}.abliterated_model must be a model id or null, found {abliterated!r}")
         agents[name] = AgentProfile(
             model=raw["model"],
             effort=raw["effort"],
             subagent=SubagentProfile(model=raw_sub["model"], effort=raw_sub["effort"]),
+            abliterated_model=abliterated,
         )
     return agents
 
@@ -634,6 +643,7 @@ def _parse_decision(raw_dec) -> DecisionConfig:
         voice_new_probability=_optional_probability(raw_dec, "voice_new_probability"),
         voice_opener=None if raw_opener is None else _parse_voice_opener_decision(raw_opener),
         voice_follow_up_probability=_optional_probability(raw_dec, "voice_follow_up_probability"),
+        abliterate_probability=_optional_probability(raw_dec, "abliterate_probability"),
         # Kept in EFFORTS order, lowest first, whatever order the config lists them in.
         efforts=None if raw_efforts is None else tuple(e for e in EFFORTS if e in raw_efforts),
         refresh=None if raw_refresh is None else DecisionRefreshConfig(
@@ -925,6 +935,7 @@ def masked_config_view(cfg: Config) -> dict:
                 "delay_message": cfg.decision.voice_opener.delay_message,
             },
             "voice_follow_up_probability": cfg.decision.voice_follow_up_probability,
+            "abliterate_probability": cfg.decision.abliterate_probability,
             "efforts": None if cfg.decision.efforts is None else list(cfg.decision.efforts),
             "refresh": None if refresh is None else {
                 "url": refresh.url,
@@ -1351,7 +1362,7 @@ def _update_config_sections(patch: dict) -> Config:
                 raise ValueError("decision must be an object")
             fields = (
                 "url", "model", "access_token", "refresh", "voice_new_probability",
-                "voice_opener", "voice_follow_up_probability", "efforts",
+                "voice_opener", "voice_follow_up_probability", "abliterate_probability", "efforts",
             )
             for field in fields:
                 if field not in dec:
