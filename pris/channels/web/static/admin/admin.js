@@ -13,6 +13,10 @@ const navScrim = document.getElementById("nav-scrim");
 
 let me = null;
 let renderSeq = 0;
+// The open page's unsaved-changes test, or null when it has none: asked before leaving the page.
+let unsaved = null;
+// The address of the page that is drawn.
+let currentHash = "";
 let teardownFns = [];
 
 class AuthRedirectError extends Error {}
@@ -44,15 +48,9 @@ function el(tag, attrs, ...children) {
       else node.setAttribute(k, v === true ? "" : String(v));
     }
   }
-  for (const child of children) {
-    if (child === null || child === undefined || child === false) continue;
-    if (Array.isArray(child)) {
-      for (const item of child) {
-        if (item !== null && item !== undefined && item !== false) node.append(item);
-      }
-    } else {
-      node.append(child);
-    }
+  // Children may be nested lists: a list of panels inside a list of page parts.
+  for (const child of children.flat(Infinity)) {
+    if (child !== null && child !== undefined && child !== false) node.append(child);
   }
   return node;
 }
@@ -206,17 +204,18 @@ function clearBanner() {
   banner.replaceChildren();
 }
 
-function showBanner(kind, message) {
+// action: a button offered with the message (a restart after a save that needs one), or null.
+function showBanner(kind, message, action = null) {
   banner.className = `banner-${kind}`;
-  banner.replaceChildren(
-    el("div", { className: "banner-msg", textContent: message }),
-    el("button", {
-      type: "button",
-      className: "banner-close",
-      "aria-label": "Dismiss",
-      onClick: clearBanner,
-    }),
-  );
+  const parts = [el("div", { className: "banner-msg", textContent: message })];
+  if (action !== null) parts.push(action);
+  parts.push(el("button", {
+    type: "button",
+    className: "banner-close",
+    "aria-label": "Dismiss",
+    onClick: clearBanner,
+  }));
+  banner.replaceChildren(...parts);
   banner.hidden = false;
 }
 
@@ -264,7 +263,7 @@ async function api(path, opts) {
   return r.json();
 }
 
-// Proxy model catalog is optional on #models and #cron: a 502 shows a terse notice while allowing typed model ids.
+// The gateway's model list is optional wherever a model is picked: without it a notice shows and model ids are typed.
 async function fetchModelsOptional() {
   try {
     const data = await api("/api/admin/models");
@@ -316,6 +315,7 @@ function createKvEditor(initialMap, { keyPlaceholder, valuePlaceholder, addLabel
         type: "button",
         className: "btn btn-ghost btn-sm",
         textContent: "Remove",
+        "data-edits": true,
         onClick: () => row.remove(),
       }),
     );
@@ -332,6 +332,7 @@ function createKvEditor(initialMap, { keyPlaceholder, valuePlaceholder, addLabel
     type: "button",
     className: "btn btn-ghost btn-sm",
     textContent: addLabel,
+    "data-edits": true,
     onClick: () => addRow("", ""),
   });
 
@@ -351,7 +352,560 @@ function createKvEditor(initialMap, { keyPlaceholder, valuePlaceholder, addLabel
 }
 
 // ============================================================
-// Section 1: #status
+// Section 1: shared setup UI (explanations, fields, model picker, settings form)
+// ============================================================
+
+let uiSeq = 0;
+
+// Puts a top-layer popover next to its anchor: below it when there is room, above it otherwise.
+function placePopover(pop, anchor, matchWidth) {
+  const r = anchor.getBoundingClientRect();
+  if (matchWidth) pop.style.width = `${Math.max(r.width, 260)}px`;
+  const below = window.innerHeight - r.bottom - 12;
+  const above = r.top - 12;
+  const fitsBelow = below >= Math.min(pop.scrollHeight, 220) || below >= above;
+  pop.style.maxHeight = `${Math.max(120, Math.min(360, fitsBelow ? below : above))}px`;
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8));
+  pop.style.left = `${left}px`;
+  pop.style.top = fitsBelow ? `${r.bottom + 4}px` : `${Math.max(8, r.top - pop.offsetHeight - 4)}px`;
+}
+
+// An (i) button that opens a short explanation. The popover is the browser's own: Escape and a click elsewhere close it.
+function info(text, about) {
+  const pop = el("div", { className: "info-pop", popover: "auto", role: "note", textContent: text });
+  const btn = el("button", { type: "button", className: "info-btn", "aria-label": `About: ${about}` });
+  btn.popoverTargetElement = pop;
+  pop.addEventListener("toggle", (e) => {
+    if (e.newState === "open") placePopover(pop, btn, false);
+  });
+  return el("span", { className: "info" }, btn, pop);
+}
+
+// A scrolled page moves the anchor away from under an open explanation.
+window.addEventListener("scroll", (e) => {
+  for (const pop of document.querySelectorAll(".info-pop:popover-open")) {
+    if (!pop.contains(e.target)) pop.hidePopover();
+  }
+}, true);
+
+// A labelled control. opts: help (text behind an (i)), hint (text under the control), full (spans the grid).
+function field(label, control, opts = {}) {
+  const id = `f-${++uiSeq}`;
+  const direct = control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement;
+  const target = direct ? control : control.querySelector("[data-field-input]");
+  let labelNode;
+  if (target !== null) {
+    target.id = id;
+    labelNode = el("label", { for: id, textContent: label });
+  } else {
+    // A group of controls (a list editor, a set of checkboxes) is named as a group.
+    labelNode = el("span", { className: "label", id, textContent: label });
+    control.setAttribute("role", "group");
+    control.setAttribute("aria-labelledby", id);
+  }
+  return el(
+    "div",
+    { className: opts.full === true ? "field full" : "field" },
+    el("div", { className: "field-label" }, labelNode, opts.help !== undefined ? info(opts.help, label) : null),
+    control,
+    opts.hint !== undefined ? el("span", { className: "hint", textContent: opts.hint }) : null,
+  );
+}
+
+// A checkbox with its label and, optionally, an explanation.
+function check(box, label, help) {
+  return el(
+    "div",
+    { className: "check-row" },
+    el("label", { className: "check-field" }, box, el("span", { textContent: label })),
+    help !== undefined ? info(help, label) : null,
+  );
+}
+
+// A panel of a settings page. opts: intro (one sentence on what it is for), restart (its settings apply on a
+// restart), actions (buttons in its head), id.
+function panel(title, opts, ...body) {
+  return el(
+    "section",
+    { className: "card", id: opts.id, "data-restart": opts.restart === true ? "" : null },
+    el(
+      "div",
+      { className: "card-head" },
+      el("div", { className: "badge-row" }, el("h2", { textContent: title }), opts.restart === true ? badge("applies on restart", "muted") : null),
+      opts.actions !== undefined ? el("div", { className: "head-actions" }, opts.actions) : null,
+    ),
+    opts.intro !== undefined ? el("p", { className: "card-intro", textContent: opts.intro }) : null,
+    el("div", { className: "card-body" }, body),
+  );
+}
+
+// Settings most people never touch, folded until asked for.
+function advanced(...body) {
+  return el(
+    "details",
+    { className: "card advanced" },
+    el("summary", { className: "card-head" }, el("h2", { textContent: "Advanced" })),
+    el("div", { className: "card-body" }, body),
+  );
+}
+
+// A part of a form that exists only while its switch is on.
+function switched(box, body) {
+  body.hidden = !box.checked;
+  box.addEventListener("change", () => { body.hidden = !box.checked; });
+  return body;
+}
+
+function pageHead(title, intro, badges, actions) {
+  return el(
+    "div",
+    { className: "page-head" },
+    el(
+      "div",
+      { className: "page-title" },
+      el("div", { className: "badge-row" }, el("h1", { textContent: title }), badges),
+      intro !== null ? el("p", { className: "page-intro", textContent: intro }) : null,
+    ),
+    actions !== null ? el("div", { className: "head-actions" }, actions) : null,
+  );
+}
+
+function restartWhenIdleButton() {
+  const btn = el("button", {
+    type: "button",
+    className: "btn btn-sm",
+    textContent: "Restart when idle",
+    onClick: () => runAction(btn, async () => {
+      const res = await api("/api/admin/restart", { method: "POST" });
+      showOk(res.running_turns > 0
+        ? `Restart scheduled; waiting for ${res.running_turns} running turn${res.running_turns === 1 ? "" : "s"}.`
+        : "Restart scheduled.");
+    }),
+  });
+  return btn;
+}
+
+// One form per settings page. A save bar appears once something changed; leaving with unsaved changes asks first.
+// save() writes the page; rerender() draws it again from what the server stored. A change inside a panel marked
+// data-restart makes the saved notice offer a restart.
+function settingsForm(children, save, rerender) {
+  let dirty = false;
+  let needsRestart = false;
+  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save changes" });
+  const bar = el(
+    "div",
+    { className: "save-bar", hidden: true },
+    el("span", { className: "save-bar-text", textContent: "Unsaved changes" }),
+    el("button", {
+      type: "button",
+      className: "btn btn-ghost",
+      textContent: "Discard",
+      onClick: () => {
+        dirty = false;
+        rerender().catch(showError);
+      },
+    }),
+    saveBtn,
+  );
+  const touch = (e) => {
+    // The search box of a model picker's list and similar helpers are marked as not part of the settings.
+    if (e.target.closest("[data-no-dirty]") !== null) return;
+    dirty = true;
+    bar.hidden = false;
+    if (e.target.closest("[data-restart]") !== null) needsRestart = true;
+  };
+  const form = el(
+    "form",
+    {
+      className: "stack settings-form",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(saveBtn, async () => {
+          await save();
+          dirty = false;
+          const restart = needsRestart;
+          await rerender();
+          if (restart) showBanner("ok", "Saved. Takes effect after a restart.", restartWhenIdleButton());
+          else showOk("Saved.");
+        });
+      },
+      onInput: touch,
+      onChange: touch,
+      // Buttons that add or remove a row change the settings without an input event.
+      onClick: (e) => {
+        if (e.target.closest("[data-edits]") !== null) touch(e);
+      },
+    },
+    children,
+    bar,
+  );
+  unsaved = () => dirty;
+  registerTeardown(() => { unsaved = null; });
+  return form;
+}
+
+// A text field that offers every model the gateway lists. Opening it shows all of them, whatever the field holds;
+// typing filters the list. A model the gateway does not list can still be typed, and is flagged.
+// opts: placeholder, required. With an empty models list (gateway unreachable) it is a plain text field.
+function modelPicker(models, value, opts = {}) {
+  const listId = `mp-${++uiSeq}`;
+  const input = el("input", {
+    type: "text",
+    className: "inline-input mono",
+    value,
+    placeholder: opts.placeholder,
+    required: opts.required === true,
+    autocomplete: "off",
+    spellcheck: "false",
+    "data-field-input": true,
+  });
+  const flag = el("span", { className: "hint picker-flag", hidden: true, textContent: "Not in the gateway's list." });
+  const node = el("div", { className: "picker" }, input, flag);
+  const syncFlag = () => {
+    const v = input.value.trim();
+    flag.hidden = models.length === 0 || v === "" || models.includes(v);
+  };
+  syncFlag();
+  if (models.length === 0) return { node, input };
+
+  // A press inside the list (its count line, its padding) leaves the focus in the field, so the list stays open.
+  const list = el("div", { className: "picker-list", popover: "manual", id: listId, role: "listbox", "aria-label": "Models", onPointerdown: (e) => e.preventDefault() });
+  node.append(list);
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", listId);
+  input.setAttribute("aria-expanded", "false");
+
+  let open = false;
+  let filter = "";
+  let shown = [];
+  let active = -1;
+
+  function draw() {
+    const terms = filter.toLowerCase().split(/\s+/).filter((t) => t !== "");
+    shown = models.filter((m) => terms.every((t) => m.toLowerCase().includes(t)));
+    if (active >= shown.length) active = shown.length - 1;
+    const current = input.value.trim();
+    const nodes = [
+      el("div", {
+        className: "picker-count",
+        textContent: filter === "" ? `${models.length} models from the gateway` : `${shown.length} of ${models.length} models`,
+      }),
+      ...shown.map((m, i) => el("div", {
+        className: i === active ? "picker-opt active" : "picker-opt",
+        role: "option",
+        id: `${listId}-${i}`,
+        "aria-selected": String(m === current),
+        textContent: m,
+        onClick: () => choose(m),
+      })),
+    ];
+    if (shown.length === 0) nodes.push(el("div", { className: "picker-none", textContent: "No listed model matches. What you typed is kept." }));
+    list.replaceChildren(...nodes);
+    if (active >= 0) input.setAttribute("aria-activedescendant", `${listId}-${active}`);
+    else input.removeAttribute("aria-activedescendant");
+  }
+
+  function scrollToActive() {
+    if (active < 0) return;
+    list.children[active + 1].scrollIntoView({ block: "nearest" });
+  }
+
+  const reposition = (e) => {
+    if (!list.isConnected) {
+      close();
+      return;
+    }
+    if (e.type === "scroll" && list.contains(e.target)) return;
+    placePopover(list, input, true);
+  };
+
+  function show() {
+    if (open) return;
+    open = true;
+    filter = "";
+    active = models.indexOf(input.value.trim());
+    draw();
+    list.showPopover();
+    placePopover(list, input, true);
+    scrollToActive();
+    input.setAttribute("aria-expanded", "true");
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+  }
+
+  function close() {
+    if (!open) return;
+    open = false;
+    window.removeEventListener("scroll", reposition, true);
+    window.removeEventListener("resize", reposition);
+    if (list.isConnected) list.hidePopover();
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+
+  function choose(model) {
+    input.value = model;
+    syncFlag();
+    close();
+    // The form hears a change like one typed by hand.
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  input.addEventListener("focus", show);
+  input.addEventListener("click", show);
+  input.addEventListener("blur", close);
+  input.addEventListener("input", () => {
+    syncFlag();
+    show();
+    filter = input.value.trim();
+    active = filter === "" ? -1 : 0;
+    draw();
+    placePopover(list, input, true);
+    scrollToActive();
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        show();
+        return;
+      }
+      if (shown.length === 0) return;
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      active = (active + step + shown.length) % shown.length;
+      draw();
+      scrollToActive();
+    } else if (e.key === "Enter" && open) {
+      // Enter picks from the list; it saves the page only once the list is closed.
+      e.preventDefault();
+      if (active >= 0) choose(shown[active]);
+      else close();
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault();
+      close();
+    }
+  });
+  return { node, input };
+}
+
+function modelListNotice(modelRes) {
+  return modelRes.error !== null
+    ? el("div", { className: "inline-notice notice-warn", textContent: `The gateway's model list could not be read (${modelRes.error}). Type model ids by hand.` })
+    : null;
+}
+
+// What a channel does with the models: the roles and efforts of its two agents, and the questions it asks the
+// decision model before a turn. Every channel page shows these two panels. Returns them and a reader of the
+// channel's entry in config.json["channels"].
+function channelBehavior(name, roles, notes) {
+  const ch = roles.channels[name];
+  const roleNames = Object.keys(roles.models);
+  const roleSelect = (value) => {
+    const s = el("select", null, roleNames.map((r) => el("option", { value: r, textContent: `${r} · ${roles.models[r].model}` })));
+    s.value = value;
+    return s;
+  };
+  const effortSelect = (value) => {
+    const s = el("select", null, roles.efforts.map((e) => el("option", { value: e, textContent: e })));
+    s.value = value;
+    return s;
+  };
+  const threshold = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: String(value) });
+  const thresholdHelp = "A probability from 0.01 to 1. Lower: the option triggers more often.";
+
+  const mainRole = roleSelect(ch.main.role);
+  const mainEffort = effortSelect(ch.main.effort);
+  const subRole = roleSelect(ch.subagent.role);
+  const subEffort = effortSelect(ch.subagent.effort);
+  const effortHelp = "How much the model reasons before it answers. Higher is slower and costs more. A model that does not accept the chosen effort runs the nearest one above it.";
+  const modelPanel = panel(
+    "Model and effort",
+    { intro: `Which model answers here and how hard it thinks. A role is a named model, set in Models. ${notes.model}` },
+    el(
+      "div",
+      { className: "form-grid" },
+      field("Main agent", mainRole, { help: "The agent that reads the message and writes the answer." }),
+      field("Main agent effort", mainEffort, { help: effortHelp }),
+      field("Subagent", subRole, { help: "The helper the main agent hands side work to, such as long searches. Usually a faster, cheaper role." }),
+      field("Subagent effort", subEffort, { help: effortHelp }),
+    ),
+  );
+
+  // One smart option: a switch, what it does, and its settings while it is on. Without a decision model an option
+  // that is off cannot be switched on.
+  const options = [];
+  const option = (label, on, text, criteria, fields) => {
+    const box = el("input", { type: "checkbox", checked: on, disabled: !roles.decision_on && !on });
+    const body = switched(box, el("div", { className: "form-grid option-body" }, fields));
+    options.push(el(
+      "div",
+      { className: "option" },
+      el("label", { className: "check-field option-title" }, box, el("span", { textContent: label })),
+      el("p", { className: "option-text" }, text, " ", el("a", { href: `#prompts/${criteria}`, textContent: "Edit its criteria" }), "."),
+      body,
+    ));
+    return box;
+  };
+
+  const effortBoxes = roles.efforts.map((e) => {
+    const box = el("input", { type: "checkbox", checked: ch.efforts !== null ? ch.efforts.includes(e) : ["low", "medium", "high"].includes(e) });
+    return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
+  });
+  const useEfforts = option(
+    "Pick the effort for each message",
+    ch.efforts !== null,
+    "The decision model reads the message and picks one of the efforts below. Off: every message runs at the effort set above. An effort set in a chat with /effort still wins.",
+    "effort-route",
+    [field("Efforts to pick from", el("div", { className: "check-group" }, effortBoxes.map((b) => b.node)), { full: true, help: "Only the ones the turn's model accepts are offered. Pick at least two." })],
+  );
+
+  const ablRole = roleSelect(ch.abliterate !== null ? ch.abliterate.role : roleNames.includes("abliterated") ? "abliterated" : roleNames[0]);
+  const ablProb = threshold(ch.abliterate !== null ? ch.abliterate.probability : 0.5);
+  const useAbl = option(
+    "Switch to the abliterated role when a refusal is likely",
+    ch.abliterate !== null,
+    "The decision model judges whether a filtered model would refuse, hedge or answer worse. At the threshold or above, the whole turn (main agent and subagent) runs on the role below. Off: every turn runs on the roles above. A model set in a chat with /model still wins.",
+    "abliterate-route",
+    [
+      field("Role to switch to", ablRole, { help: "A role whose model answers without a content filter. Add one in Models, usually named abliterated." }),
+      field("Threshold", ablProb, { help: thresholdHelp }),
+    ],
+  );
+
+  const extraReads = [];
+  if (name === "voice") {
+    const newProb = threshold(ch.new_probability !== null ? ch.new_probability : 0.5);
+    const useNew = option(
+      "Start a new conversation when the topic changes",
+      ch.new_probability !== null,
+      "The decision model judges whether a request continues the last conversation or starts a new one. Off: a request continues the last conversation unless 20 minutes have passed.",
+      "session-route",
+      [field("Threshold", newProb, { help: thresholdHelp })],
+    );
+    const opener = openerFields(ch.opener);
+    const useOpener = option(
+      "Choose the opener by how long the answer will take",
+      ch.opener !== null,
+      "The decision model estimates the answer time. Quick answers get no opener, medium ones a normal opener, long ones a sentence saying the answer will be announced later. Off: every request gets a normal opener and waits for the time set under Speaking.",
+      "voice-duration-route",
+      opener.fields,
+    );
+    const followProb = threshold(ch.follow_up_probability !== null ? ch.follow_up_probability : 0.5);
+    const useFollow = option(
+      "Reopen the microphone when a late answer expects a reply",
+      ch.follow_up_probability !== null,
+      "The decision model judges whether a late answer asks for a reply; if so it goes to the follow-up webhook. Off: only a late answer that ends with a question mark does.",
+      "voice-follow-up-route",
+      [field("Threshold", followProb, { help: thresholdHelp })],
+    );
+    extraReads.push(() => ({
+      new_probability: useNew.checked ? Number(newProb.value) : null,
+      opener: useOpener.checked ? opener.read() : null,
+      follow_up_probability: useFollow.checked ? Number(followProb.value) : null,
+    }));
+  }
+  if (name === "reflect") {
+    const closeProb = threshold(ch.close_topic_probability !== null ? ch.close_topic_probability : 0.8);
+    const useClose = option(
+      "Offer only finished Telegram topics for closing",
+      ch.close_topic_probability !== null,
+      "Reflection closes Telegram topics that are done. The decision model scores each open topic, and only those at the threshold or above are offered to it. Off: every open topic is offered. Only matters with Telegram topics on.",
+      "topic-close-route",
+      [field("Threshold", closeProb, { help: thresholdHelp })],
+    );
+    extraReads.push(() => ({ close_topic_probability: useClose.checked ? Number(closeProb.value) : null }));
+  }
+
+  const smartPanel = panel(
+    "Smart options",
+    { intro: "Each one asks the decision model a question before a turn starts. With an option off, the fixed rule named in its text applies." },
+    roles.decision_on
+      ? null
+      : el("p", { className: "inline-notice notice-warn" }, "These need a decision model. ", el("a", { href: "#models", textContent: "Set one up in Models" }), "."),
+    options,
+  );
+
+  const read = () => {
+    const out = {
+      main: { role: mainRole.value, effort: mainEffort.value },
+      subagent: { role: subRole.value, effort: subEffort.value },
+      efforts: useEfforts.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
+      abliterate: useAbl.checked ? { role: ablRole.value, probability: Number(ablProb.value) } : null,
+    };
+    for (const readExtra of extraReads) Object.assign(out, readExtra());
+    return out;
+  };
+  return { panels: [modelPanel, smartPanel], read };
+}
+
+// The voice opener option: the openers by estimated answer time. Returns its fields and a reader of its value.
+function openerFields(op) {
+  const secondsInput = (value) => el("input", { type: "number", step: "1", min: "1", value: String(value) });
+  const opSilent = secondsInput(op !== null ? op.silent_below_seconds : 10);
+  const opWait = secondsInput(op !== null ? op.wait_up_to_seconds : 30);
+  const opDelay = el("input", { type: "text", value: op !== null ? op.delay_message : "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes." });
+  // Openers for longer estimates: each covers estimates up to its seconds; the last one covers the rest.
+  const longRows = [];
+  const longHost = el("div", { className: "stack tight" });
+  const drawLong = () => {
+    longHost.replaceChildren(...longRows.map((row, i) => {
+      const last = i === longRows.length - 1;
+      row.upTo.hidden = last;
+      row.unit.hidden = last;
+      row.label.textContent = last ? "longer" : "up to";
+      row.remove.disabled = longRows.length === 1;
+      return row.node;
+    }));
+  };
+  const addLong = (upTo, text) => {
+    const row = {
+      upTo: el("input", { type: "number", className: "inline-input opener-seconds", step: "1", min: "1", "aria-label": "Seconds", value: upTo === null ? "" : String(upTo) }),
+      label: el("span", { className: "muted opener-label" }),
+      unit: el("span", { className: "muted", textContent: "s" }),
+      text: el("input", { type: "text", className: "inline-input", "aria-label": "Opener text", value: text }),
+    };
+    row.remove = el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Remove", "data-edits": true, onClick: () => {
+      longRows.splice(longRows.indexOf(row), 1);
+      drawLong();
+    } });
+    row.node = el("div", { className: "opener-row" }, row.label, row.upTo, row.unit, row.text, row.remove);
+    longRows.push(row);
+  };
+  (op !== null ? op.long_openers : [
+    { up_to_seconds: 90, text: "[fast] Sure, but this will probably take me a minute or so." },
+    { up_to_seconds: 240, text: "[fast] Sure, this will take about three minutes, so hold tight." },
+    { up_to_seconds: null, text: "[fast] Sure, this will take a while. I'll tell you when it's done." },
+  ]).forEach((o) => addLong(o.up_to_seconds, o.text));
+  drawLong();
+  const addLongBtn = el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Add opener", "data-edits": true, onClick: () => {
+    // The new row goes before the last one, which keeps covering every longer estimate.
+    const last = longRows.pop();
+    addLong(null, "");
+    longRows.push(last);
+    drawLong();
+  } });
+  return {
+    fields: [
+      field("No opener below (seconds)", opSilent, { help: "An answer estimated to take less than this is spoken with no opener in front." }),
+      field("Wait for the answer up to (seconds)", opWait, { help: "Up to this estimate a normal opener is spoken and the request waits for the answer. Longer estimates use the sentences below and the answer is announced later." }),
+      field("Longer answers: say this, then announce the answer when it is ready", el("div", null, longHost, el("div", { className: "row-add" }, addLongBtn)), { full: true }),
+      field("Said when an awaited answer runs late", opDelay, { full: true, help: "Spoken when the wait runs out with no answer yet. {{minutes}} is the model's estimate of the minutes still needed. The answer then goes to the announce webhook." }),
+    ],
+    read: () => ({
+      silent_below_seconds: Number(opSilent.value),
+      wait_up_to_seconds: Number(opWait.value),
+      long_openers: longRows.map((row, i) => ({
+        up_to_seconds: i === longRows.length - 1 ? null : Number(row.upTo.value),
+        text: row.text.value.trim(),
+      })),
+      delay_message: opDelay.value.trim(),
+    }),
+  };
+}
+
+// ============================================================
+// Section 2: #status
 // ============================================================
 
 async function renderStatus(seq) {
@@ -431,7 +985,7 @@ async function renderStatus(seq) {
     el(
       "tr",
       null,
-      el("td", { className: "mono", textContent: name }),
+      el("td", null, el("a", { href: `#${CHANNEL_PAGES.find((p) => p.name === name).route}`, textContent: CHANNEL_PAGES.find((p) => p.name === name).title })),
       el("td", null, stateBadge(ch.state)),
       el("td", null, ch.configured ? "Yes" : el("span", { className: "muted", textContent: "No" })),
       el("td", null, ch.detail !== null ? el("span", { className: "mono", textContent: ch.detail }) : el("span", { className: "muted", textContent: "—" })),
@@ -456,7 +1010,7 @@ async function renderStatus(seq) {
             null,
             el("th", { textContent: "Channel" }),
             el("th", { textContent: "State" }),
-            el("th", { textContent: "Configured" }),
+            el("th", { textContent: "On" }),
             el("th", { textContent: "Detail" }),
             el("th", { textContent: "Updated" }),
           ),
@@ -852,7 +1406,1384 @@ async function renderStatus(seq) {
 }
 
 // ============================================================
-// Section 2: #users
+// Section 3: setup pages (#setup, #models, #integrations, #system)
+// ============================================================
+
+// The channel pages: route -> name in config.json["channels"] and in the status view.
+const CHANNEL_PAGES = [
+  { route: "web", name: "web", title: "Web" },
+  { route: "telegram", name: "telegram", title: "Telegram" },
+  { route: "voice", name: "voice", title: "Voice" },
+  { route: "webhooks", name: "webhook", title: "Webhooks" },
+  { route: "schedule", name: "cron", title: "Schedule" },
+  { route: "reflection", name: "reflect", title: "Reflection" },
+];
+
+// The dot next to each channel in the sidebar: lit while the channel is switched on.
+async function syncChannelDots() {
+  const st = await api("/api/admin/status");
+  for (const page of CHANNEL_PAGES) {
+    const dot = nav.querySelector(`a[data-route="${page.route}"] .nav-dot`);
+    const on = st.channels[page.name].configured;
+    dot.classList.toggle("on", on);
+    dot.title = on ? "On" : "Off";
+  }
+}
+
+function channelStateBadges(state) {
+  return [
+    state.configured ? badge("on", "ok") : badge("off", "muted"),
+    state.configured && state.state !== "ok" && state.state !== "up" && state.state !== "connected" ? stateBadge(state.state) : null,
+    state.detail !== null ? el("span", { className: "mono muted state-detail", textContent: state.detail }) : null,
+  ];
+}
+
+// ---------- #setup: what is set up, what is missing, what is optional ----------
+
+async function renderOverview(seq) {
+  const [cfg, roles, modelRes, usersData, promptData, st] = await Promise.all([
+    api("/api/admin/config"),
+    api("/api/admin/roles"),
+    fetchModelsOptional(),
+    api("/api/admin/users"),
+    api("/api/admin/prompts"),
+    api("/api/admin/status"),
+  ]);
+  if (seq !== renderSeq) return;
+
+  // state: "ok" (done), "todo" (needed and missing), "on" / "off" (optional).
+  const row = (state, title, text, href, linkLabel) => el(
+    "li",
+    { className: `check-item check-${state}` },
+    el("span", { className: "check-mark", "aria-hidden": "true" }),
+    el(
+      "div",
+      { className: "check-main" },
+      el("div", { className: "badge-row" }, el("strong", { textContent: title }), badge({ ok: "ready", todo: "to do", on: "on", off: "off" }[state], { ok: "ok", todo: "warn", on: "ok", off: "muted" }[state])),
+      el("div", { className: "check-text", textContent: text }),
+    ),
+    el("a", { className: "btn btn-ghost btn-sm", href, textContent: linkLabel }),
+  );
+
+  const unlisted = modelRes.error === null
+    ? roles.required_roles.filter((r) => !modelRes.models.includes(roles.models[r].model))
+    : [];
+  const adminsWithTelegram = usersData.users.filter((u) => u.is_admin && u.telegram_id !== null);
+  const soul = promptData.persona.find((p) => p.name === "SOUL.md");
+  const required = [
+    modelRes.error === null
+      ? row("ok", "Model gateway", `Reachable, ${modelRes.models.length} models listed.`, "#models", "Models")
+      : row("todo", "Model gateway", `Its model list could not be read: ${modelRes.error}. Check the URL and key.`, "#models", "Models"),
+    unlisted.length === 0
+      ? row("ok", "Models", roles.required_roles.map((r) => `${r}: ${roles.models[r].model}`).join(" · "), "#models", "Models")
+      : row("todo", "Models", `The gateway does not list the model of: ${unlisted.join(", ")}. Pick one it serves.`, "#models", "Models"),
+    cfg.telegram.enabled
+      ? row("ok", "Telegram bot", "On. Browsers are linked to accounts through it, and admins get notices and approval buttons there.", "#telegram", "Telegram")
+      : row("todo", "Telegram bot", "Off. Without it no new browser can be linked to an account, admins get no notices, and scheduled jobs cannot deliver.", "#telegram", "Telegram"),
+    adminsWithTelegram.length > 0
+      ? row("ok", "Admin account", `${adminsWithTelegram.map((u) => u.name).join(", ")} can sign in and gets the admin notices.`, "#users", "Users")
+      : row("todo", "Admin account", "No admin has a Telegram id, so nobody receives notices or purchase approvals. Add the id to an admin.", "#users", "Users"),
+    soul.exists
+      ? row("ok", "Persona", "SOUL.md is written. IDENTITY.md and MEMORY.md complete who Pris is and what it remembers.", "#persona", "Persona")
+      : row("todo", "Persona", "SOUL.md is missing. It says how Pris behaves, and every turn needs it.", "#persona", "Persona"),
+  ];
+
+  const optional = (on, title, text, href, linkLabel) => row(on ? "on" : "off", title, text, href, linkLabel);
+  const abliterates = Object.values(roles.channels).some((ch) => ch.abliterate !== null);
+  const mcpCount = Object.keys(cfg.mcp_servers).length;
+  const optionals = [
+    optional(cfg.decision.enabled, "Decision model", "A fast classifier that lets channels pick the effort per message, route around refusals and judge voice requests. Without it every channel follows fixed rules.", "#models", "Models"),
+    optional(abliterates, "Abliterated role", "A model without a content filter that a channel switches to when a refusal is likely. Needs the decision model.", "#models", "Models"),
+    optional(st.channels.voice.configured, "Voice", "An endpoint for a voice assistant, so Pris can be spoken to and answer aloud.", "#voice", "Voice"),
+    optional(cfg.speech.enabled, "Speech", "Transcribes voice notes and audio files, and lets Pris send spoken replies.", "#integrations", "Integrations"),
+    optional(st.channels.webhook.configured, "Webhooks", "Lets other systems start a Pris turn over HTTP.", "#webhooks", "Webhooks"),
+    optional(st.channels.cron.configured, "Schedule", "Jobs that run a prompt on a schedule and deliver the answer to Telegram.", "#schedule", "Schedule"),
+    optional(st.channels.reflect.configured, "Reflection", "Once a night Pris reads the day's conversations and updates its memory, profiles and skills.", "#reflection", "Reflection"),
+    optional(mcpCount > 0, "MCP servers", mcpCount > 0 ? `${mcpCount} connected: tools from your own systems that every turn can call.` : "Tool servers that connect Pris to your own systems.", "#integrations", "Integrations"),
+    optional(cfg.browser.enabled, "Remote browser", "A link to watch and steer the browser Pris drives.", "#integrations", "Integrations"),
+  ];
+
+  const todo = required.filter((r) => r.classList.contains("check-todo")).length;
+  view.replaceChildren(
+    pageHead(
+      "Setup overview",
+      todo === 0
+        ? "Everything Pris needs is in place. The optional parts below add abilities; each works on its own."
+        : `${todo} required ${todo === 1 ? "step is" : "steps are"} left before Pris works end to end.`,
+      null,
+      null,
+    ),
+    el(
+      "div",
+      { className: "stack" },
+      el("section", { className: "card" }, el("div", { className: "card-head" }, el("h2", { textContent: "Required" })), el("ul", { className: "check-list" }, required)),
+      el("section", { className: "card" }, el("div", { className: "card-head" }, el("h2", { textContent: "Optional" })), el("ul", { className: "check-list" }, optionals)),
+    ),
+  );
+}
+
+// ---------- #models: the gateway, the roles, the decision model ----------
+
+async function renderModels(seq) {
+  const [roles, modelRes, cfg] = await Promise.all([api("/api/admin/roles"), fetchModelsOptional(), api("/api/admin/config")]);
+  if (seq !== renderSeq) return;
+  // A save re-renders this page under the same seq: end the previous render's sign-in poll loop.
+  runTeardowns();
+  const rerender = () => renderModels(seq);
+
+  // --- gateway
+  const llmUrl = el("input", { type: "url", required: true, value: cfg.llm.base_url });
+  const llmKey = el("input", { type: "text", className: "mono", required: true, value: cfg.llm.api_key });
+  const gatewayPanel = panel(
+    "Model gateway",
+    { intro: "The API that serves every model Pris uses. Its model list fills the pickers below." },
+    el(
+      "div",
+      { className: "form-grid" },
+      field("Base URL", llmUrl, { help: "An Anthropic-compatible endpoint. Its /v1/models list names the models and the efforts each one accepts." }),
+      field("API key", llmKey, { hint: `Leave ${SECRET_MASK} to keep the current key.` }),
+    ),
+    modelRes.error === null
+      ? el("p", { className: "inline-notice notice-ok", textContent: `Reachable: ${modelRes.models.length} models listed.` })
+      : modelListNotice(modelRes),
+  );
+
+  // --- roles
+  // A role a channel uses cannot be removed here; switch the channel to another role first.
+  const usedBy = {};
+  for (const [channel, ch] of Object.entries(roles.channels)) {
+    for (const role of [ch.main.role, ch.subagent.role].concat(ch.abliterate !== null ? [ch.abliterate.role] : [])) {
+      if (!(role in usedBy)) usedBy[role] = new Set();
+      usedBy[role].add(CHANNEL_PAGES.find((p) => p.name === channel).title);
+    }
+  }
+  const rows = [];
+  const rowsHost = el("div", { className: "role-rows" });
+  const drawRows = () => rowsHost.replaceChildren(...rows.map((r) => r.node));
+  const addRow = (name, role) => {
+    const required = roles.required_roles.includes(name);
+    const used = name in usedBy;
+    const nameInput = el("input", { type: "text", className: "inline-input mono", required: true, readOnly: required, value: name, placeholder: "e.g. background", "aria-label": "Role name" });
+    const picker = modelPicker(modelRes.models, role.model, { required: true, placeholder: "model id" });
+    picker.input.setAttribute("aria-label", "Model");
+    const sampling = el("input", {
+      type: "text",
+      className: "inline-input mono",
+      "aria-label": "Sampling (JSON)",
+      placeholder: '{"temperature": 0.7, "top_p": 0.9}',
+      value: role.sampling !== null ? JSON.stringify(role.sampling) : "",
+    });
+    const samplingRow = el("div", { className: "role-sampling", hidden: role.sampling === null }, el("span", { className: "muted", textContent: "Sampling" }), sampling);
+    const row = { name: nameInput, model: picker.input, sampling };
+    const samplingBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Sampling",
+      "aria-expanded": String(role.sampling !== null),
+      onClick: () => {
+        samplingRow.hidden = !samplingRow.hidden;
+        samplingBtn.setAttribute("aria-expanded", String(!samplingRow.hidden));
+        if (!samplingRow.hidden) sampling.focus();
+      },
+    });
+    const removeBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Remove",
+      "data-edits": true,
+      disabled: required || used,
+      title: required ? "Every config sets this role." : used ? "A channel uses this role. Switch the channel to another role first." : "",
+      onClick: () => {
+        rows.splice(rows.indexOf(row), 1);
+        drawRows();
+      },
+    });
+    row.node = el(
+      "div",
+      { className: "role-row" },
+      nameInput,
+      picker.node,
+      el("span", { className: "role-used muted", textContent: used ? [...usedBy[name]].join(", ") : "not used yet" }),
+      el("div", { className: "role-actions" }, samplingBtn, removeBtn),
+      samplingRow,
+    );
+    rows.push(row);
+  };
+  for (const [name, role] of Object.entries(roles.models)) addRow(name, role);
+  drawRows();
+  const rolesPanel = panel(
+    "Roles",
+    {
+      intro: `A role is a name for a model. Channels pick roles, so swapping a model here changes it everywhere the role is used. ${roles.required_roles.join(" and ")} always exist; add others, such as abliterated, as you need them.`,
+      actions: el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: "Add role",
+        "data-edits": true,
+        onClick: () => {
+          addRow("", { model: "", sampling: null });
+          drawRows();
+          rows[rows.length - 1].name.focus();
+        },
+      }),
+    },
+    el(
+      "div",
+      { className: "role-row role-head muted" },
+      el("span", { textContent: "Role" }),
+      el("span", { textContent: "Model" }),
+      el("span", { className: "role-used" }, "Used by"),
+      el("span", { className: "role-actions role-actions-head" }, el("span", { textContent: "Sampling" }), info("Sampling is optional JSON (temperature, top_p, top_k and similar) sent with every request of a turn whose main agent runs on the role. Leave it empty for the model's defaults. Claude models refuse a temperature other than 1 while thinking is on.", "Sampling")),
+    ),
+    rowsHost,
+  );
+
+  // --- decision model: how to reach it. Each channel page says whether and how it uses it.
+  const decOn = cfg.decision.enabled;
+  // decision.refresh is null for an access token that does not expire.
+  const decRefresh = decOn ? cfg.decision.refresh : null;
+  const decEnabled = el("input", { type: "checkbox", checked: decOn });
+  const decUrl = el("input", { type: "url", value: decOn ? cfg.decision.url : "" });
+  const decModel = modelPicker(modelRes.models, decOn ? cfg.decision.model : "", { placeholder: "decision model id" });
+  const decToken = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.access_token : "" });
+  const decRefEnabled = el("input", { type: "checkbox", checked: decRefresh !== null });
+  const decRefUrl = el("input", { type: "url", value: decRefresh !== null ? decRefresh.url : "" });
+  const decRefDevice = el("input", { type: "url", value: decRefresh !== null ? decRefresh.device_url : "" });
+  const decRefClient = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.client_id : "" });
+  const decRefToken = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.refresh_token : "" });
+  const decRefExpires = el("input", { type: "text", className: "mono", placeholder: "2026-01-31T12:00:00Z", value: decRefresh !== null ? decRefresh.expires_at : "" });
+
+  // A new device sign-in replaces both tokens, for a login that was revoked or a first setup.
+  const signInStatus = el("div", { className: "muted sign-in-status" });
+  const signInBtn = el("button", { type: "button", className: "btn", textContent: "Sign in again" });
+  let signInCancelled = false;
+  let signInTimer = null;
+  let signInWake = null;
+  registerTeardown(() => {
+    signInCancelled = true;
+    if (signInTimer !== null) clearTimeout(signInTimer);
+    if (signInWake !== null) signInWake();
+  });
+  signInBtn.addEventListener("click", () => runAction(signInBtn, async () => {
+    const login = await api("/api/admin/decision/login", { method: "POST" });
+    if (signInCancelled || seq !== renderSeq) return;
+    signInStatus.replaceChildren(
+      el("span", { textContent: "Approve this sign-in, code " }),
+      el("strong", { className: "mono", textContent: login.user_code }),
+      el("span", { textContent: ": " }),
+      el("a", { href: login.url, target: "_blank", rel: "noopener noreferrer", textContent: login.url }),
+    );
+    const deadline = Date.now() + login.expires_in * 1000;
+    let intervalMs = login.interval * 1000;
+    while (Date.now() < deadline && !signInCancelled && seq === renderSeq) {
+      await new Promise((resolve) => {
+        signInWake = resolve;
+        signInTimer = setTimeout(() => { signInTimer = null; signInWake = null; resolve(); }, intervalMs);
+      });
+      if (signInCancelled || seq !== renderSeq) return;
+      const poll = await api(`/api/admin/decision/login/${login.id}/poll`, { method: "POST" });
+      if (signInCancelled || seq !== renderSeq) return;
+      if (poll.approved) {
+        await renderModels(seq);
+        showOk("Decision model signed in.");
+        return;
+      }
+      if (poll.slow_down) intervalMs += 5000;
+    }
+    if (!signInCancelled && seq === renderSeq) {
+      signInStatus.textContent = "The sign-in expired before it was approved.";
+    }
+  }));
+
+  const decRefFields = switched(decRefEnabled, el(
+    "div",
+    { className: "form-grid option-body" },
+    field("Token URL", decRefUrl, { full: true, help: "Where a new access token is requested with the refresh token." }),
+    field("Device sign-in URL", decRefDevice, { full: true, help: "Where Sign in again starts a new login when the stored one was revoked." }),
+    field("Client ID", decRefClient),
+    field("Refresh token", decRefToken, { help: "Replaced on every refresh. Never reuse an old one: the provider then revokes the whole login." }),
+    field("Access token expires", decRefExpires, { full: true, hint: "ISO 8601 with offset." }),
+    // Sign-in needs stored refresh settings, so it shows once they are saved.
+    decRefresh !== null ? el("div", { className: "field full" }, el("div", null, signInBtn), signInStatus) : null,
+  ));
+  const decFields = switched(decEnabled, el(
+    "div",
+    { className: "option-body" },
+    el(
+      "div",
+      { className: "form-grid" },
+      field("Decision URL", decUrl, { full: true, help: "A System One decision endpoint: it answers with the probability of each option, not with text." }),
+      field("Model", decModel.node, { help: "The picker lists every model of the gateway; only decision models work here." }),
+      field("Access token", decToken, { hint: `Leave ${SECRET_MASK} to keep the current token.` }),
+    ),
+    el("div", { className: "option" }, check(decRefEnabled, "Refresh the access token before it expires", "For a token that expires: Pris replaces it a few minutes before the end. Off: the token is used as it is until you change it."), decRefFields),
+  ));
+  const decisionPanel = panel(
+    "Decision model",
+    { intro: "Optional. A small, fast classifier that answers pick-one questions before a turn starts: which effort, whether a refusal is likely, whether a voice request starts a new conversation. Each channel page switches its uses on under Smart options. Off: every channel follows fixed rules." },
+    check(decEnabled, "Use a decision model"),
+    decFields,
+  );
+
+  // --- advanced
+  const llmEfforts = el("textarea", {
+    className: "mono",
+    placeholder: '{"glm-5.4": ["low", "high", "max"]}',
+    value: Object.keys(cfg.llm.efforts).length === 0 ? "" : JSON.stringify(cfg.llm.efforts, null, 2),
+  });
+  const advancedPanel = advanced(
+    field("Efforts per model (JSON: model id to accepted efforts)", llmEfforts, {
+      full: true,
+      help: "Only for models whose accepted efforts the gateway does not describe. An entry here wins over the gateway's. A turn runs an effort its model does not accept as the nearest one above, and the decision model only picks among accepted ones.",
+    }),
+  );
+
+  const form = settingsForm(
+    [gatewayPanel, rolesPanel, decisionPanel, advancedPanel],
+    async () => {
+      const models = {};
+      for (const r of rows) {
+        const name = r.name.value.trim();
+        if (name in models) throw new Error(`Role ${name} is listed twice.`);
+        models[name] = {
+          model: r.model.value.trim(),
+          sampling: r.sampling.value.trim() === "" ? null : JSON.parse(r.sampling.value),
+        };
+      }
+      const decision = decEnabled.checked
+        ? {
+            enabled: true,
+            url: decUrl.value.trim(),
+            model: decModel.input.value.trim(),
+            access_token: decToken.value.trim(),
+            refresh: decRefEnabled.checked
+              ? {
+                  url: decRefUrl.value.trim(),
+                  device_url: decRefDevice.value.trim(),
+                  client_id: decRefClient.value.trim(),
+                  refresh_token: decRefToken.value.trim(),
+                  expires_at: decRefExpires.value.trim(),
+                }
+              : null,
+          }
+        : { enabled: false };
+      await api("/api/admin/config", {
+        method: "PUT",
+        body: {
+          llm: {
+            base_url: llmUrl.value.trim(),
+            api_key: llmKey.value,
+            efforts: llmEfforts.value.trim() === "" ? {} : JSON.parse(llmEfforts.value),
+          },
+          models,
+          decision,
+        },
+      });
+    },
+    rerender,
+  );
+
+  view.replaceChildren(
+    pageHead("Models", "Which models Pris runs on. Channels choose among the roles set here.", null, null),
+    form,
+  );
+}
+
+// ---------- #integrations: MCP servers, speech, remote browser, .env ----------
+
+async function renderIntegrations(seq) {
+  let [cfg, envData] = await Promise.all([api("/api/admin/config"), api("/api/admin/env")]);
+  if (seq !== renderSeq) return;
+  runTeardowns();
+  const rerender = () => renderIntegrations(seq);
+
+  // --- MCP servers: each add, edit and remove saves on its own.
+  const mcpFormHost = el("div");
+  const mcpListHost = el("div");
+
+  function rawMcpMap() {
+    const out = {};
+    for (const [name, entry] of Object.entries(cfg.mcp_servers)) {
+      out[name] = { ...entry.spec };
+    }
+    return out;
+  }
+
+  function openMcpForm(editName) {
+    const isEdit = editName !== null;
+    const spec = isEdit ? cfg.mcp_servers[editName].spec : {};
+    // Transport is stdio when command is present, otherwise explicit spec.type (http/sse).
+    const initialTransport = !isEdit ? "stdio" : ("command" in spec ? "stdio" : spec.type);
+
+    const nameInput = el("input", { type: "text", required: true, disabled: isEdit, value: isEdit ? editName : "", placeholder: "my-server" });
+    const transports = ["stdio", "http", "sse"];
+    if (!transports.includes(initialTransport)) transports.push(initialTransport);
+    const transportSelect = el("select", null, transports.map((t) => el("option", { value: t, textContent: t })));
+    transportSelect.value = initialTransport;
+
+    const cmdInput = el("input", { type: "text", className: "mono", value: "command" in spec ? spec.command : "" });
+    const argsInput = el("textarea", {
+      className: "mono",
+      placeholder: "One argument per line",
+      value: Array.isArray(spec.args) ? spec.args.join("\n") : "",
+    });
+    const envEditor = createKvEditor(spec.env !== undefined && spec.env !== null ? spec.env : {}, {
+      keyPlaceholder: "ENV_KEY",
+      valuePlaceholder: "Value",
+      addLabel: "Add env var",
+    });
+    const urlInput = el("input", { type: "url", className: "mono", value: "url" in spec ? spec.url : "" });
+    const headersEditor = createKvEditor(spec.headers !== undefined && spec.headers !== null ? spec.headers : {}, {
+      keyPlaceholder: "Header",
+      valuePlaceholder: "Value",
+      addLabel: "Add header",
+    });
+    // subagent defaults to true when omitted (matching pris/core/agent.py and pris/core/status.py).
+    const subagentCheck = el("input", { type: "checkbox", checked: spec.subagent !== false });
+
+    const stdioBox = el(
+      "div",
+      { className: "form-grid full" },
+      field("Command", cmdInput, { full: true, help: "The program Pris starts for every turn and talks to over its standard input and output." }),
+      field("Arguments (one per line)", argsInput, { full: true }),
+      field("Environment variables", envEditor, { full: true }),
+    );
+    const remoteBox = el(
+      "div",
+      { className: "form-grid full" },
+      field("URL", urlInput, { full: true }),
+      field("Headers", headersEditor, { full: true }),
+    );
+    function syncTransport() {
+      const isStdio = transportSelect.value === "stdio";
+      stdioBox.hidden = !isStdio;
+      remoteBox.hidden = isStdio;
+      urlInput.disabled = isStdio;
+    }
+    transportSelect.addEventListener("change", syncTransport);
+    syncTransport();
+
+    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save server" : "Add server" });
+    const form = el(
+      "form",
+      {
+        className: "subsection",
+        onSubmit: (e) => {
+          e.preventDefault();
+          runAction(saveBtn, async () => {
+            const srvName = isEdit ? editName : nameInput.value.trim();
+            if (srvName === "" || srvName === "pris") throw new Error("Invalid MCP server name.");
+            const nextSpec = {};
+            if (isEdit) {
+              const managed = new Set(["command", "args", "env", "type", "url", "headers", "subagent"]);
+              for (const [k, v] of Object.entries(spec)) {
+                if (!managed.has(k)) nextSpec[k] = v;
+              }
+            }
+            if (transportSelect.value === "stdio") {
+              const cmd = cmdInput.value.trim();
+              if (cmd === "") throw new Error("Command is required for stdio server.");
+              nextSpec.command = cmd;
+              const args = argsInput.value.split("\n").map((s) => s.trim()).filter((s) => s !== "");
+              if (args.length > 0) nextSpec.args = args;
+              const envMap = envEditor.readMap();
+              if (Object.keys(envMap).length > 0) nextSpec.env = envMap;
+            } else {
+              const u = urlInput.value.trim();
+              if (u === "") throw new Error("URL is required for remote server.");
+              nextSpec.type = transportSelect.value;
+              nextSpec.url = u;
+              const hdrMap = headersEditor.readMap();
+              if (Object.keys(hdrMap).length > 0) nextSpec.headers = hdrMap;
+            }
+            nextSpec.subagent = subagentCheck.checked;
+
+            const map = rawMcpMap();
+            map[srvName] = nextSpec;
+            cfg = await api("/api/admin/config", { method: "PUT", body: { mcp_servers: map } });
+            showOk(`Saved MCP server "${srvName}".`);
+            mcpFormHost.replaceChildren();
+            drawMcpTable();
+          });
+        },
+      },
+      el("h3", { className: "subsection-title", textContent: isEdit ? `Edit MCP server: ${editName}` : "Add MCP server" }),
+      el(
+        "div",
+        { className: "form-grid" },
+        field("Name", nameInput, { help: "Tools appear to the model as mcp__<name>__<tool>." }),
+        field("Transport", transportSelect, { help: "stdio: a local program Pris starts. http or sse: a server reached by URL." }),
+        stdioBox,
+        remoteBox,
+        el("div", { className: "field full" }, check(subagentCheck, "Available to the subagent", "Off: only the main agent can call this server's tools.")),
+      ),
+      el(
+        "div",
+        { className: "head-actions form-actions" },
+        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => mcpFormHost.replaceChildren() }),
+        saveBtn,
+      ),
+    );
+    mcpFormHost.replaceChildren(form);
+    (isEdit ? transportSelect : nameInput).focus();
+  }
+
+  function drawMcpTable() {
+    const entries = Object.entries(cfg.mcp_servers);
+    if (entries.length === 0) {
+      mcpListHost.replaceChildren(el("div", { className: "empty-state", textContent: "No MCP server yet. Add one to give Pris tools from your own systems: a home automation hub, a calendar, anything that speaks MCP." }));
+      return;
+    }
+    const rows = entries.map(([name, entry]) => {
+      const spec = entry.spec;
+      const transport = "command" in spec ? "stdio" : ("type" in spec ? spec.type : "unknown");
+      const endpoint = "command" in spec ? spec.command : ("url" in spec ? spec.url : "—");
+      const delBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        textContent: "Remove",
+        onClick: () => {
+          if (!confirm(`Remove MCP server "${name}"?`)) return;
+          runAction(delBtn, async () => {
+            const map = rawMcpMap();
+            delete map[name];
+            cfg = await api("/api/admin/config", { method: "PUT", body: { mcp_servers: map } });
+            showOk(`Removed MCP server "${name}".`);
+            mcpFormHost.replaceChildren();
+            drawMcpTable();
+          });
+        },
+      });
+      return el(
+        "tr",
+        null,
+        el("td", { className: "mono", textContent: name }),
+        el("td", { className: "mono muted", textContent: transport }),
+        el("td", { className: "mono cell-clip", title: endpoint, textContent: endpoint }),
+        el("td", null, spec.subagent !== false ? "Main and subagent" : "Main only"),
+        el(
+          "td",
+          null,
+          el(
+            "div",
+            { className: "badge-row" },
+            stateBadge(entry.state),
+            entry.error !== null ? el("span", { className: "mono cell-error", textContent: entry.error }) : null,
+          ),
+        ),
+        el(
+          "td",
+          { className: "actions" },
+          el(
+            "div",
+            { className: "actions-inner" },
+            el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Edit", onClick: () => openMcpForm(name) }),
+            delBtn,
+          ),
+        ),
+      );
+    });
+    mcpListHost.replaceChildren(
+      el(
+        "div",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "admin-table" },
+          el(
+            "thead",
+            null,
+            el(
+              "tr",
+              null,
+              el("th", { textContent: "Name" }),
+              el("th", { textContent: "Type" }),
+              el("th", { textContent: "Command / URL" }),
+              el("th", { textContent: "Used by" }),
+              el("th", { textContent: "State" }),
+              el("th", { className: "actions", textContent: "Actions" }),
+            ),
+          ),
+          el("tbody", null, rows),
+        ),
+      ),
+    );
+  }
+
+  const mcpCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("h2", { textContent: "MCP servers" }),
+      el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Add server", onClick: () => openMcpForm(null) }),
+    ),
+    el("p", { className: "card-intro", textContent: "External tool servers. Every turn can call their tools, which is how Pris reaches your own systems. Each change here is saved at once." }),
+    mcpListHost,
+    el("div", { className: "card-body" }, mcpFormHost),
+  );
+  drawMcpTable();
+
+  // --- speech
+  const speechOn = cfg.speech.enabled;
+  const spEnabled = el("input", { type: "checkbox", checked: speechOn });
+  const spGroqKey = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.groq_api_key !== null ? cfg.speech.groq_api_key : "" });
+  const spGroqModel = el("input", { type: "text", value: speechOn && cfg.speech.groq_stt_model !== null ? cfg.speech.groq_stt_model : "" });
+  const spLang = el("input", { type: "text", value: speechOn && cfg.speech.stt_language !== null ? cfg.speech.stt_language : "", placeholder: "Auto-detect when blank" });
+  const spElKey = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.elevenlabs_api_key !== null ? cfg.speech.elevenlabs_api_key : "" });
+  const spElVoice = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.elevenlabs_voice_id !== null ? cfg.speech.elevenlabs_voice_id : "" });
+  const spElModel = el("input", { type: "text", value: speechOn && cfg.speech.elevenlabs_model_id !== null ? cfg.speech.elevenlabs_model_id : "" });
+  const speechPanel = panel(
+    "Speech",
+    { intro: "Optional. Turns audio into text and text into audio: voice notes and audio files are transcribed with Groq, and Pris can send spoken replies with ElevenLabs. Either half works without the other. Off: audio messages are not transcribed and Pris cannot speak." },
+    check(spEnabled, "Use speech services"),
+    switched(spEnabled, el(
+      "div",
+      { className: "option-body" },
+      el("h3", { className: "subsection-title", textContent: "Speech to text (Groq)" }),
+      el(
+        "div",
+        { className: "form-grid" },
+        field("API key", spGroqKey, { hint: "Blank: nothing is transcribed." }),
+        field("Model", spGroqModel, { hint: "For example whisper-large-v3-turbo." }),
+        field("Spoken language", spLang, { help: "A language code such as pt or en, to help transcription. Blank: detected per recording." }),
+      ),
+      el(
+        "div",
+        { className: "subsection" },
+        el("h3", { className: "subsection-title", textContent: "Text to speech (ElevenLabs)" }),
+        el(
+          "div",
+          { className: "form-grid" },
+          field("API key", spElKey, { hint: "Blank: no spoken replies." }),
+          field("Voice ID", spElVoice, { help: "The id of the ElevenLabs voice Pris speaks with." }),
+          field("Model ID", spElModel, { hint: "For example eleven_v3." }),
+        ),
+      ),
+    )),
+  );
+
+  // --- remote browser
+  const brOn = cfg.browser.enabled;
+  const brEnabled = el("input", { type: "checkbox", checked: brOn });
+  const brUrl = el("input", { type: "url", value: brOn ? cfg.browser.novnc_url : "" });
+  const brPass = el("input", { type: "text", className: "mono", value: brOn && cfg.browser.vnc_password !== null ? cfg.browser.vnc_password : "" });
+  const browserPanel = panel(
+    "Remote browser",
+    { intro: "Optional. A link to the screen of the browser Pris drives, shown in the chat header and in this sidebar, so you can watch or take over (log in, solve a captcha). Off: the link is hidden; the browser itself is not affected." },
+    check(brEnabled, "Show the remote browser link"),
+    switched(brEnabled, el(
+      "div",
+      { className: "form-grid option-body" },
+      field("noVNC URL", brUrl, { full: true, help: "The address of the noVNC page that shows the browser. It opens in its own tab." }),
+      field("VNC password", brPass, { full: true, hint: "Blank: the view asks for none." }),
+    )),
+  );
+
+  const form = settingsForm(
+    [speechPanel, browserPanel],
+    async () => {
+      await api("/api/admin/config", {
+        method: "PUT",
+        body: {
+          speech: spEnabled.checked
+            ? {
+                enabled: true,
+                groq_api_key: trimOrNull(spGroqKey.value),
+                groq_stt_model: trimOrNull(spGroqModel.value),
+                stt_language: trimOrNull(spLang.value),
+                elevenlabs_api_key: trimOrNull(spElKey.value),
+                elevenlabs_voice_id: trimOrNull(spElVoice.value),
+                elevenlabs_model_id: trimOrNull(spElModel.value),
+              }
+            : { enabled: false },
+          browser: brEnabled.checked
+            ? { enabled: true, novnc_url: brUrl.value.trim(), vnc_password: trimOrNull(brPass.value) }
+            : { enabled: false },
+        },
+      });
+      await syncMe();
+    },
+    rerender,
+  );
+
+  // --- .env variables: each row saves on its own.
+  const envTableHost = el("div");
+  const newEnvKey = el("input", { type: "text", className: "mono", required: true, placeholder: "VAR_NAME" });
+  const newEnvVal = el("input", { type: "password", className: "mono", required: true, placeholder: "Value" });
+  const addEnvBtn = el("button", { type: "submit", className: "btn btn-primary btn-sm", textContent: "Add variable" });
+
+  function drawEnvTable() {
+    if (envData.entries.length === 0) {
+      envTableHost.replaceChildren(el("div", { className: "empty-state", textContent: "No variable yet. Add the keys your scripts and skills read from the environment." }));
+      return;
+    }
+    const rows = envData.entries.map((entry) => {
+      const valInput = el("input", { type: "password", className: "inline-input mono", value: entry.value, "aria-label": `Value for ${entry.key}` });
+      const saveBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: "Update",
+        onClick: () => runAction(saveBtn, async () => {
+          await api(`/api/admin/env/${encodeURIComponent(entry.key)}`, { method: "PUT", body: { value: valInput.value } });
+          envData = await api("/api/admin/env");
+          showOk(`Updated ${entry.key}.`);
+          drawEnvTable();
+        }),
+      });
+      const delBtn = el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        textContent: "Delete",
+        onClick: () => {
+          if (!confirm(`Delete .env variable "${entry.key}"?`)) return;
+          runAction(delBtn, async () => {
+            await api(`/api/admin/env/${encodeURIComponent(entry.key)}`, { method: "DELETE" });
+            envData = await api("/api/admin/env");
+            showOk(`Deleted ${entry.key}.`);
+            drawEnvTable();
+          });
+        },
+      });
+      return el(
+        "tr",
+        null,
+        el("td", { className: "mono", textContent: entry.key }),
+        el("td", null, valInput),
+        el("td", { className: "muted mono", textContent: `${entry.length} chars` }),
+        el("td", { className: "actions" }, el("div", { className: "actions-inner" }, saveBtn, delBtn)),
+      );
+    });
+    envTableHost.replaceChildren(
+      el(
+        "div",
+        { className: "table-wrap" },
+        el(
+          "table",
+          { className: "admin-table" },
+          el(
+            "thead",
+            null,
+            el(
+              "tr",
+              null,
+              el("th", { textContent: "Key" }),
+              el("th", { textContent: "Value (masked)" }),
+              el("th", { textContent: "Length" }),
+              el("th", { className: "actions", textContent: "Actions" }),
+            ),
+          ),
+          el("tbody", null, rows),
+        ),
+      ),
+    );
+  }
+
+  const addEnvForm = el(
+    "form",
+    {
+      className: "card-body form-grid env-add",
+      onSubmit: (e) => {
+        e.preventDefault();
+        runAction(addEnvBtn, async () => {
+          const k = newEnvKey.value.trim();
+          await api(`/api/admin/env/${encodeURIComponent(k)}`, { method: "PUT", body: { value: newEnvVal.value } });
+          newEnvKey.value = "";
+          newEnvVal.value = "";
+          envData = await api("/api/admin/env");
+          showOk(`Saved ${k} in .env.`);
+          drawEnvTable();
+        });
+      },
+    },
+    field("New key", newEnvKey),
+    field("Value", newEnvVal),
+    el("div", { className: "field" }, addEnvBtn),
+  );
+  const envCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("div", { className: "badge-row" }, el("h2", { textContent: ".env variables" }), badge("applies on restart", "muted"))),
+    el("p", { className: "card-intro", textContent: "Secrets and settings for the shell Pris runs commands in. Scripts, skills and MCP servers read them from the environment, and their values are removed from logs and transcripts." }),
+    envTableHost,
+    addEnvForm,
+  );
+  drawEnvTable();
+
+  view.replaceChildren(
+    pageHead("Integrations", "What Pris is connected to besides the model: tools, speech, the remote browser and the secrets its scripts use.", null, null),
+    el("div", { className: "stack" }, mcpCard, form, envCard),
+  );
+}
+
+// ---------- #system: time, sessions, restart ----------
+
+async function renderSystem(seq) {
+  const [cfg, st] = await Promise.all([api("/api/admin/config"), api("/api/admin/status")]);
+  if (seq !== renderSeq) return;
+  runTeardowns();
+  const rerender = () => renderSystem(seq);
+
+  const tzInput = el("input", { type: "text", required: true, value: cfg.timezone });
+  const resetHour = el("input", { type: "number", min: "0", max: "23", required: true, value: String(cfg.session_reset.at_hour) });
+  const resetIdle = el("input", { type: "number", min: "1", required: true, value: String(cfg.session_reset.idle_minutes) });
+  const form = settingsForm(
+    [
+      panel(
+        "Time",
+        { intro: "The time zone that schedules, the nightly reflection and the daily session reset run in." },
+        el("div", { className: "form-grid" }, field("Time zone", tzInput, { hint: "An IANA name, for example America/Sao_Paulo." })),
+      ),
+      panel(
+        "Sessions",
+        { intro: "A session is one stretch of conversation the model remembers. A chat starts a fresh session after it sat idle, and once a day. Telegram topics keep one session each and are never reset; older sessions stay searchable." },
+        el(
+          "div",
+          { className: "form-grid" },
+          field("New session after idle (minutes)", resetIdle, { help: "A message sent after this many minutes without one starts a new session." }),
+          field("Daily reset hour (0 to 23)", resetHour, { help: "The first message after this hour starts a new session, even in a busy chat." }),
+        ),
+      ),
+    ],
+    async () => {
+      await api("/api/admin/config", {
+        method: "PUT",
+        body: {
+          timezone: tzInput.value.trim(),
+          session_reset: { at_hour: Number(resetHour.value), idle_minutes: Number(resetIdle.value) },
+        },
+      });
+    },
+    rerender,
+  );
+
+  const cancelBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    textContent: "Cancel restart",
+    onClick: () => runAction(cancelBtn, async () => {
+      await api("/api/admin/restart", { method: "DELETE" });
+      await renderSystem(seq);
+      showOk("Restart cancelled.");
+    }),
+  });
+  const restartBtn = el("button", {
+    type: "button",
+    className: "btn btn-danger",
+    textContent: "Restart when idle",
+    onClick: () => {
+      if (!confirm("Restart Pris once no turns are running?")) return;
+      runAction(restartBtn, async () => {
+        const res = await api("/api/admin/restart", { method: "POST" });
+        await renderSystem(seq);
+        showOk(res.running_turns > 0
+          ? `Restart scheduled; waiting for ${res.running_turns} running turn${res.running_turns === 1 ? "" : "s"}.`
+          : "Restart scheduled.");
+      });
+    },
+  });
+  const restartCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Restart" })),
+    el("p", { className: "card-intro", textContent: "Settings marked \"applies on restart\" take effect here. Pris waits until no turn is running, restarts, and goes back to the previous version by itself if the new one does not come up healthy." }),
+    el(
+      "div",
+      { className: "card-body restart-body" },
+      el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Running since" }), timeEl(st.started_at)),
+      // null when the process was not started by the supervisor, which records the commit it runs.
+      st.running_commit !== null
+        ? el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Version" }), el("span", { className: "mono", textContent: st.running_commit.slice(0, 7) }))
+        : null,
+      st.restart !== null
+        ? el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Restart" }), stateBadge(st.restart.status), st.restart.status === "pending" ? cancelBtn : null)
+        : restartBtn,
+    ),
+  );
+
+  view.replaceChildren(
+    pageHead("System", "Settings of the whole service, and its restart.", null, null),
+    el("div", { className: "stack" }, form, restartCard),
+  );
+}
+
+// ============================================================
+// Section 4: channel pages (#web, #telegram, #voice, #webhooks, #reflection; #schedule is with its jobs)
+// ============================================================
+
+async function loadChannelPage() {
+  const [cfg, roles, st] = await Promise.all([api("/api/admin/config"), api("/api/admin/roles"), api("/api/admin/status")]);
+  return { cfg, roles, st };
+}
+
+// Saves a channel page in one write: the channel's section of config.json and its entry in "channels".
+async function saveChannelPage(patch) {
+  await api("/api/admin/config", { method: "PUT", body: patch });
+  await syncChannelDots();
+}
+
+async function renderWebChannel(seq) {
+  const { cfg, roles, st } = await loadChannelPage();
+  if (seq !== renderSeq) return;
+  runTeardowns();
+
+  const webHost = el("input", { type: "text", required: true, value: cfg.web.host });
+  const webPort = el("input", { type: "number", required: true, value: String(cfg.web.port) });
+  const webUrl = el("input", { type: "url", placeholder: "https://pris.example.com", value: cfg.web.url !== null ? cfg.web.url : "" });
+  const webTitle = el("input", { type: "text", required: true, value: cfg.web.title });
+  const webExamples = el("textarea", { placeholder: "One starter prompt per line", value: cfg.web.examples.join("\n") });
+  const behavior = channelBehavior("web", roles, { model: "In a chat, /model and /effort override the main agent for that chat." });
+
+  const form = settingsForm(
+    [
+      panel(
+        "Connection",
+        { restart: true, intro: "Where the chat and this admin panel are served." },
+        el(
+          "div",
+          { className: "form-grid" },
+          field("Host", webHost, { help: "The address to listen on. 127.0.0.1: this machine only, for use behind a reverse proxy. 0.0.0.0: every network interface." }),
+          field("Port", webPort),
+          field("Public URL", webUrl, { full: true, help: "The address people open the chat at. Telegram answers and notices use it to link to the inbox and to this panel. Blank: they name the page instead of linking it." }),
+        ),
+      ),
+      panel(
+        "Chat page",
+        { intro: "What a visitor sees before the first message." },
+        el(
+          "div",
+          { className: "form-grid" },
+          field("Title", webTitle),
+          field("Starter prompts", webExamples, { full: true, hint: "One per line. Shown as suggestions in an empty chat." }),
+        ),
+      ),
+      ...behavior.panels,
+    ],
+    () => saveChannelPage({
+      web: {
+        host: webHost.value.trim(),
+        port: Number(webPort.value),
+        title: webTitle.value.trim(),
+        examples: webExamples.value.split("\n").map((s) => s.trim()).filter((s) => s !== ""),
+        url: trimOrNull(webUrl.value),
+      },
+      channels: { web: behavior.read() },
+    }),
+    () => renderWebChannel(seq),
+  );
+
+  view.replaceChildren(
+    pageHead(
+      "Web",
+      "The chat in the browser, and this admin panel. It cannot be switched off from here: you are using it. A browser chats only after it is linked to an account through the Telegram bot.",
+      channelStateBadges(st.channels.web),
+      el("a", { className: "btn btn-ghost", href: "/", textContent: "Open chat" }),
+    ),
+    form,
+  );
+}
+
+async function renderTelegramChannel(seq) {
+  const { cfg, roles, st } = await loadChannelPage();
+  if (seq !== renderSeq) return;
+  runTeardowns();
+
+  const on = cfg.telegram.enabled;
+  const enabled = el("input", { type: "checkbox", checked: on });
+  const token = el("input", { type: "text", className: "mono", value: on ? cfg.telegram.bot_token : "", placeholder: "123456:ABC..." });
+  const home = el("input", { type: "text", className: "mono", value: on ? cfg.telegram.home_channel : "", placeholder: "<chat id> or <chat id>:<topic id>" });
+  const topics = el("input", { type: "checkbox", checked: on ? cfg.telegram.topics : true });
+  const behavior = channelBehavior("telegram", roles, { model: "In a chat, /model and /effort override the main agent for that chat or topic." });
+
+  const form = settingsForm(
+    [
+      panel(
+        "Telegram bot",
+        { restart: true, intro: "Off: the bot does not start. No new browser can be linked to an account, admins get no notices or purchase approvals, and scheduled jobs cannot deliver." },
+        check(enabled, "Run the Telegram bot"),
+      ),
+      switched(enabled, el(
+        "div",
+        { className: "stack" },
+        panel(
+          "Connection",
+          { restart: true, intro: "The bot serves only people whose Telegram id belongs to an account in Users, and ignores everybody else." },
+          el(
+            "div",
+            { className: "form-grid" },
+            field("Bot token", token, { help: "From @BotFather when you create the bot.", hint: on ? `Leave ${SECRET_MASK} to keep the current token.` : undefined }),
+            field("Home chat", home, { help: "Where a scheduled job delivers when it names no chat of its own. A chat id, or a chat id and topic id joined by a colon." }),
+            el("div", { className: "field full" }, check(topics, "One topic per conversation in private chats", "On: every new conversation with the bot opens its own named topic, and each topic keeps one session for good. Off: a private chat is one stream, and a new session starts after idle time or once a day.")),
+          ),
+        ),
+        ...behavior.panels,
+      )),
+    ],
+    () => saveChannelPage({
+      telegram: enabled.checked
+        ? { enabled: true, bot_token: token.value, home_channel: home.value.trim(), topics: topics.checked }
+        : { enabled: false },
+      channels: { telegram: behavior.read() },
+    }),
+    () => renderTelegramChannel(seq),
+  );
+
+  view.replaceChildren(
+    pageHead(
+      "Telegram",
+      "A Telegram bot: private chats, groups and topics. It is also how a browser gets linked to an account, and where admins receive notices and approve purchases.",
+      channelStateBadges(st.channels.telegram),
+      null,
+    ),
+    form,
+  );
+}
+
+// One outgoing webhook of the voice channel: a switch and, while on, its URL, headers and JSON body.
+function voiceHook(stored, label, help, bodyHelp) {
+  const on = stored !== null;
+  const box = el("input", { type: "checkbox", checked: on });
+  const url = el("input", { type: "url", value: on ? stored.url : "" });
+  const headers = createKvEditor(on ? stored.headers : {}, { keyPlaceholder: "Header name", valuePlaceholder: "Header value", addLabel: "Add header" });
+  const body = el("textarea", { className: "mono", value: JSON.stringify(on ? stored.body : { message: "{{message}}" }, null, 2) });
+  const node = el(
+    "div",
+    { className: "option" },
+    check(box, label, help),
+    switched(box, el(
+      "div",
+      { className: "form-grid option-body" },
+      field("URL", url, { full: true }),
+      field("Headers", headers, { full: true, hint: `A stored header value shows as ${SECRET_MASK}; leave it to keep it.` }),
+      field("Body (JSON)", body, { full: true, help: bodyHelp }),
+    )),
+  );
+  const read = () => {
+    if (!box.checked) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(body.value);
+    } catch (err) {
+      throw new Error(`${label}: the body must be valid JSON (${err.message}).`);
+    }
+    return { url: url.value.trim(), headers: headers.readMap(), body: parsed };
+  };
+  return { node, read };
+}
+
+async function renderVoiceChannel(seq) {
+  const { cfg, roles, st } = await loadChannelPage();
+  if (seq !== renderSeq) return;
+  runTeardowns();
+
+  const on = cfg.voice.enabled;
+  const enabled = el("input", { type: "checkbox", checked: on });
+  const host = el("input", { type: "text", value: on ? cfg.voice.host : "127.0.0.1" });
+  const port = el("input", { type: "number", value: on ? String(cfg.voice.port) : "8645" });
+  const key = el("input", { type: "text", className: "mono", value: on ? cfg.voice.api_key : "" });
+  const openers = el("textarea", { placeholder: "One opener per line", value: on ? cfg.voice.openers.join("\n") : "" });
+  const wait = el("input", { type: "number", step: "any", min: "0", value: on ? String(cfg.voice.wait_seconds) : "12" });
+  const merge = el("input", { type: "number", step: "any", min: "0", placeholder: "4", value: on && cfg.voice.merge_seconds !== null ? String(cfg.voice.merge_seconds) : "" });
+  const confirmSeconds = el("input", { type: "number", step: "any", min: "0", placeholder: "2", value: on && cfg.voice.confirm_seconds !== null ? String(cfg.voice.confirm_seconds) : "" });
+  const messageHelp = "{{message}} is replaced with the text of the late answer.";
+  const announce = voiceHook(on ? cfg.voice.announce : null, "Announce a late answer", "Called with the answer once it is ready, so your voice system can speak it.", messageHelp);
+  const followUp = voiceHook(on ? cfg.voice.follow_up : null, "Announce and listen for a reply", "Called instead of the one above when the late answer expects a reply, so the satellite can reopen its microphone after speaking.", messageHelp);
+  const working = voiceHook(on ? cfg.voice.working : null, "Signal that Pris is still working", "Called when work on a late answer starts and again when it ends, for a light or a sound that shows Pris is busy.", "{{message}} is replaced with on when the work starts and off when it ends.");
+  const behavior = channelBehavior("voice", roles, { model: "Voice answers are spoken, so a fast role matters more here than anywhere else." });
+
+  const form = settingsForm(
+    [
+      panel(
+        "Voice endpoint",
+        { restart: true, intro: "Off: the port is not opened and no voice request is answered." },
+        check(enabled, "Serve the voice endpoint"),
+      ),
+      switched(enabled, el(
+        "div",
+        { className: "stack" },
+        panel(
+          "Connection",
+          { restart: true, intro: "Point your voice assistant at this address. It speaks two protocols: OpenAI style at /v1/chat/completions, and Ollama style at /api/chat, which streams the answer sentence by sentence into speech." },
+          el(
+            "div",
+            { className: "form-grid" },
+            field("Host", host, { help: "The address to listen on. 127.0.0.1: this machine only. 0.0.0.0: every network interface." }),
+            field("Port", port),
+            field("API key", key, { help: "The bearer key the voice assistant sends. It identifies the device, not a person: voice turns never run as an admin.", hint: on ? `Leave ${SECRET_MASK} to keep the current key.` : undefined }),
+          ),
+        ),
+        panel(
+          "Speaking",
+          { intro: "A request is answered with a short opener at once, so the speaker hears something while Pris works on the answer." },
+          el(
+            "div",
+            { className: "form-grid" },
+            field("Openers", openers, { full: true, hint: "One per line; one is picked at random. Tags such as [fast] are passed on to the speech engine." }),
+            field("Wait for the answer (seconds)", wait, { help: "How long a request stays open for its answer. An answer that takes longer is a late answer: the request ends and the answer is delivered through the webhooks below." }),
+          ),
+        ),
+        panel(
+          "Late answers",
+          { intro: "An answer that was not ready in time is sent to your voice system when it arrives. Each of these calls an address you choose, for example an automation that speaks a text." },
+          announce.node,
+          followUp.node,
+          working.node,
+        ),
+        ...behavior.panels,
+        advanced(
+          el(
+            "div",
+            { className: "form-grid" },
+            field("Merge window (seconds)", merge, { help: "A request that arrives while the previous one is unanswered, or within this time of its reply, is taken as the rest of the same sentence: the earlier turn stops and both run as one request.", hint: "Blank: 4." }),
+            field("Hold actions for (seconds)", confirmSeconds, { help: "A tool that changes something waits this long, with no newer request, before it runs. This keeps half a sentence from acting. Reading and thinking are not delayed.", hint: "Blank: 2." }),
+          ),
+        ),
+      )),
+    ],
+    () => saveChannelPage({
+      voice: enabled.checked
+        ? {
+            enabled: true,
+            host: host.value.trim(),
+            port: Number(port.value),
+            api_key: key.value,
+            wait_seconds: Number(wait.value),
+            openers: openers.value.split("\n").map((s) => s.trim()).filter((s) => s !== ""),
+            merge_seconds: merge.value === "" ? null : Number(merge.value),
+            confirm_seconds: confirmSeconds.value === "" ? null : Number(confirmSeconds.value),
+            announce: announce.read(),
+            follow_up: followUp.read(),
+            working: working.read(),
+          }
+        : { enabled: false },
+      channels: { voice: behavior.read() },
+    }),
+    () => renderVoiceChannel(seq),
+  );
+
+  view.replaceChildren(
+    pageHead(
+      "Voice",
+      "An HTTP endpoint for a voice assistant, such as a smart speaker. Pris answers in sentences made to be spoken, and tells the speaker when an answer will take a while.",
+      channelStateBadges(st.channels.voice),
+      el("a", { className: "btn btn-ghost", href: "#prompts/voice", textContent: "Voice prompt" }),
+    ),
+    form,
+  );
+}
+
+async function renderWebhooksChannel(seq) {
+  const [{ cfg, roles, st }, usersData, recent] = await Promise.all([
+    loadChannelPage(),
+    api("/api/admin/user-names"),
+    api("/api/admin/history?source=webhook&limit=5"),
+  ]);
+  if (seq !== renderSeq) return;
+  runTeardowns();
+
+  const on = cfg.webhook.enabled;
+  const enabled = el("input", { type: "checkbox", checked: on });
+  const host = el("input", { type: "text", value: on ? cfg.webhook.host : "127.0.0.1" });
+  const port = el("input", { type: "number", value: on ? String(cfg.webhook.port) : "8650" });
+  const hooksHost = el("div", { className: "stack tight" });
+  const hookRows = [];
+  const noHooks = el("p", { className: "quiet-line", textContent: "No hook yet. Add one for each system that should be able to start a turn." });
+  const syncEmpty = () => { noHooks.hidden = hookRows.length > 0; };
+  function addHook(name, hook) {
+    const nameInput = el("input", { type: "text", className: "mono", value: name, placeholder: "doorbell" });
+    const token = el("input", { type: "text", className: "mono", value: hook.token });
+    const userSel = el(
+      "select",
+      null,
+      usersData.users.map((u) => el("option", { value: u.name, textContent: u.name, selected: u.name.toLowerCase() === hook.user.toLowerCase() })),
+    );
+    const tpl = el("textarea", { className: "mono", value: hook.prompt_template });
+    const toTg = el("input", { type: "checkbox", checked: hook.announce_to_telegram });
+    const example = el("code", { className: "hook-example mono" });
+    const syncExample = () => {
+      example.textContent = `curl -X POST http://${host.value.trim()}:${port.value}/hook/${nameInput.value.trim()} -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"event": "..."}'`;
+    };
+    for (const input of [nameInput, host, port]) input.addEventListener("input", syncExample);
+    syncExample();
+    const row = { nameInput, token, userSel, tpl, toTg };
+    const block = el(
+      "div",
+      { className: "hook-block" },
+      el(
+        "div",
+        { className: "form-grid" },
+        field("Name", nameInput, { help: "Part of the address: POST /hook/<name>. Letters, digits, - and _." }),
+        field("Token", token, { help: "The caller sends it as Authorization: Bearer <token>. A wrong token and an unknown name both answer 401.", hint: hook.token === SECRET_MASK ? `Leave ${SECRET_MASK} to keep the current token.` : undefined }),
+        field("Runs as", userSel, { help: "The turn runs as this account, with its profile and its rights." }),
+        field("Prompt", tpl, { full: true, help: "What Pris is told when the hook is called. {{body}} is replaced with the JSON the caller sent." }),
+        el("div", { className: "field full" }, check(toTg, "Send the answer to the admins on Telegram", "Off: the answer is only kept in History. Notices about a failed turn go to the admins either way.")),
+        el("div", { className: "field full" }, el("span", { className: "label", textContent: "Call it like this" }), example),
+      ),
+      el("div", { className: "hook-foot" }, el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        textContent: "Remove hook",
+        "data-edits": true,
+        onClick: () => {
+          block.remove();
+          hookRows.splice(hookRows.indexOf(row), 1);
+          syncEmpty();
+        },
+      })),
+    );
+    hookRows.push(row);
+    hooksHost.append(block);
+    syncEmpty();
+  }
+  if (on) for (const [n, h] of Object.entries(cfg.webhook.hooks)) addHook(n, h);
+  syncEmpty();
+  const behavior = channelBehavior("webhook", roles, { model: "Every call starts a new conversation on these roles." });
+
+  const form = settingsForm(
+    [
+      panel(
+        "Webhooks",
+        { restart: true, intro: "Off: the port is not opened and no hook can be called." },
+        check(enabled, "Accept webhook calls"),
+      ),
+      switched(enabled, el(
+        "div",
+        { className: "stack" },
+        panel(
+          "Connection",
+          { restart: true, intro: "Hooks are served on a port of their own, apart from the web chat, so it can be opened to other machines without exposing the chat." },
+          el(
+            "div",
+            { className: "form-grid" },
+            field("Host", host, { help: "The address to listen on. 127.0.0.1: this machine only. 0.0.0.0: every network interface." }),
+            field("Port", port),
+          ),
+        ),
+        panel(
+          "Hooks",
+          {
+            intro: "One hook per caller. A call answers at once with the id of the conversation it started; the turn then runs in the background.",
+            actions: el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              textContent: "Add hook",
+              "data-edits": true,
+              onClick: () => addHook("", { token: "", user: usersData.users[0].name, prompt_template: "{{body}}", announce_to_telegram: false }),
+            }),
+          },
+          noHooks,
+          hooksHost,
+        ),
+        ...behavior.panels,
+      )),
+    ],
+    () => {
+      let webhook = { enabled: false };
+      if (enabled.checked) {
+        const hooks = {};
+        for (const r of hookRows) {
+          hooks[r.nameInput.value.trim()] = {
+            token: r.token.value,
+            user: r.userSel.value,
+            prompt_template: r.tpl.value,
+            announce_to_telegram: r.toTg.checked,
+          };
+        }
+        webhook = { enabled: true, host: host.value.trim(), port: Number(port.value), hooks };
+      }
+      return saveChannelPage({ webhook, channels: { webhook: behavior.read() } });
+    },
+    () => renderWebhooksChannel(seq),
+  );
+
+  const recentCard = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Recent calls" })),
+    recent.conversations.length === 0
+      ? el("div", { className: "empty-state", textContent: "No hook has been called yet. Each call shows up here and in History." })
+      : el(
+          "div",
+          { className: "card-body stack tight" },
+          recent.conversations.map((c) => el(
+            "div",
+            { className: "badge-row" },
+            el("a", { href: `#history/${encodeURIComponent(c.id)}`, className: "mono", textContent: c.id.slice(0, 12) }),
+            el("span", { textContent: c.title !== null ? c.title : "" }),
+          )),
+        ),
+  );
+
+  view.replaceChildren(
+    pageHead(
+      "Webhooks",
+      "Lets other systems start a Pris turn over HTTP. Each hook is an address with its own token: the JSON it receives is placed in the hook's prompt, and Pris runs it as the chosen user. Use it for a doorbell event, a form submission, an alert Pris should react to.",
+      channelStateBadges(st.channels.webhook),
+      null,
+    ),
+    el("div", { className: "stack" }, form, recentCard),
+  );
+}
+
+async function renderReflectionChannel(seq) {
+  const [{ cfg, roles, st }, run] = await Promise.all([loadChannelPage(), api("/api/admin/reflection")]);
+  if (seq !== renderSeq) return;
+  runTeardowns();
+
+  const enabled = el("input", { type: "checkbox", checked: cfg.reflection.enabled });
+  const at = el("input", { type: "time", className: "mono", value: cfg.reflection.at !== null ? cfg.reflection.at : "04:30" });
+  const behavior = channelBehavior("reflect", roles, { model: "Reflection reads a whole day at once, so a strong model and a high effort pay off." });
+  const runBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    textContent: run.running ? "Reflection is running" : "Run reflection now",
+    disabled: run.running,
+    onClick: () => runAction(runBtn, async () => {
+      await api("/api/admin/reflection/run", { method: "POST" });
+      await renderReflectionChannel(seq);
+      showOk("Reflection started. Its changes will wait in Inbox.");
+    }),
+  });
+
+  const form = settingsForm(
+    [
+      panel(
+        "Nightly reflection",
+        { restart: true, intro: "Off: Pris still learns what a turn writes down on its own, but nothing reviews the day." },
+        check(enabled, "Reflect every night"),
+      ),
+      switched(enabled, el(
+        "div",
+        { className: "stack" },
+        panel(
+          "When",
+          { intro: `Days without a conversation are skipped. Times are in ${cfg.timezone}.` },
+          el("div", { className: "form-grid" }, field("Run at", at, { hint: "Pick an hour when nobody is talking to Pris." })),
+        ),
+        ...behavior.panels,
+      )),
+    ],
+    () => saveChannelPage({
+      reflection: { enabled: enabled.checked, at: at.value.trim() },
+      channels: { reflect: behavior.read() },
+    }),
+    () => renderReflectionChannel(seq),
+  );
+
+  view.replaceChildren(
+    pageHead(
+      "Reflection",
+      "Once a night Pris reads the day's conversations and updates what it knows: its memory, each person's profile and its own skills. Nothing is committed: every change waits in Inbox for your approval.",
+      channelStateBadges(st.channels.reflect),
+      [el("a", { className: "btn btn-ghost", href: "#prompts/reflect", textContent: "Reflection prompt" }), runBtn],
+    ),
+    form,
+  );
+}
+
+// ============================================================
+// Section 5: #users
 // ============================================================
 
 // Form that sets or clears an account's Telegram id. onDone runs after a save, onCancel on Cancel.
@@ -1335,428 +3266,6 @@ async function renderUserProfile(seq, userId) {
 }
 
 // ============================================================
-// Section 3: #models and #channels
-// ============================================================
-
-async function renderModels(seq) {
-  const [data, modelRes, cfg] = await Promise.all([api("/api/admin/roles"), fetchModelsOptional(), api("/api/admin/config")]);
-  if (seq !== renderSeq) return;
-  // A save re-renders this page under the same seq: end the previous render's sign-in poll loop.
-  runTeardowns();
-
-  const datalist = el("datalist", { id: "roles-models-list" }, modelRes.models.map((id) => el("option", { value: id })));
-  // A role a channel uses cannot be removed here; switch the channel to another role first.
-  const used = new Set(Object.values(data.channels).flatMap((ch) =>
-    [ch.main.role, ch.subagent.role].concat(ch.abliterate !== null ? [ch.abliterate.role] : [])));
-  // One row per role: name, model, sampling, remove.
-  const grid = "display:grid;grid-template-columns:minmax(120px,180px) minmax(160px,1fr) minmax(200px,1.4fr) auto;gap:8px;align-items:center";
-  const rows = [];
-  const host = el("div", { className: "stack", style: "gap:8px" });
-  const draw = () => host.replaceChildren(
-    el("div", { className: "muted", style: grid },
-      el("span", { textContent: "Role" }),
-      el("span", { textContent: "Model" }),
-      el("span", { textContent: "Sampling (JSON, sent with every request of a turn whose main agent runs on the role)" }),
-      el("span")),
-    ...rows.map((r) => r.node),
-  );
-  const addRow = (name, role) => {
-    const required = data.required_roles.includes(name);
-    const row = {
-      name: el("input", { type: "text", className: "mono", required: true, readOnly: required, value: name, placeholder: "e.g. background" }),
-      model: el("input", { type: "text", list: "roles-models-list", required: true, value: role.model }),
-      sampling: el("input", {
-        type: "text",
-        className: "mono",
-        placeholder: 'Model defaults, e.g. {"temperature": 0.7, "top_p": 0.9}',
-        value: role.sampling !== null ? JSON.stringify(role.sampling) : "",
-      }),
-    };
-    const remove = el("button", {
-      type: "button",
-      className: "btn",
-      textContent: "Remove",
-      disabled: required || used.has(name),
-      title: required ? "Every config sets this role." : used.has(name) ? "A channel uses this role." : "",
-      onClick: () => { rows.splice(rows.indexOf(row), 1); draw(); },
-    });
-    // .field gives the inputs the panel's input style.
-    row.node = el("div", { style: grid }, ...[row.name, row.model, row.sampling].map((input) => el("div", { className: "field" }, input)), remove);
-    rows.push(row);
-  };
-  for (const [name, role] of Object.entries(data.models)) addRow(name, role);
-  draw();
-
-  const addBtn = el("button", { type: "button", className: "btn", textContent: "Add role", onClick: () => { addRow("", { model: "", sampling: null }); draw(); } });
-  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save models" });
-  const form = el(
-    "form",
-    {
-      className: "stack",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(saveBtn, async () => {
-          const models = {};
-          for (const r of rows) {
-            const name = r.name.value.trim();
-            if (name in models) throw new Error(`Role ${name} is listed twice.`);
-            models[name] = {
-              model: r.model.value.trim(),
-              sampling: r.sampling.value.trim() === "" ? null : JSON.parse(r.sampling.value),
-            };
-          }
-          await api("/api/admin/roles", { method: "PUT", body: { models } });
-          showOk("Models saved.");
-          await renderModels(seq);
-        });
-      },
-    },
-    el("div", { className: "inline-notice", textContent: `${data.required_roles.join(" and ")} are required; abliterated and any other role are optional. Each channel picks its roles in Channels.` }),
-    modelRes.error !== null
-      ? el("div", { className: "inline-notice", textContent: `Proxy model list unavailable (${modelRes.error}). Type model IDs directly.` })
-      : null,
-    datalist,
-    el(
-      "section",
-      { className: "card" },
-      el("div", { className: "card-head" }, el("h2", { textContent: "Roles" })),
-      el("div", { className: "card-body" }, host),
-      el("div", { className: "card-foot" }, addBtn, saveBtn),
-    ),
-  );
-
-  view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Models" })),
-    el("div", { className: "stack" }, form, renderDecisionCard(cfg, seq)),
-  );
-}
-
-// The voice opener option: the openers by estimated answer time. Returns its fields and a reader of its value.
-function openerFields(op) {
-  const secondsInput = (value) => el("input", { type: "number", step: "1", min: "1", value: String(value) });
-  const opSilent = secondsInput(op !== null ? op.silent_below_seconds : 10);
-  const opWait = secondsInput(op !== null ? op.wait_up_to_seconds : 30);
-  const opDelay = el("input", { type: "text", value: op !== null ? op.delay_message : "[fast] Sorry for the wait, this will probably take {{minutes}} more minutes." });
-  // Openers for longer estimates: each covers estimates up to its seconds; the last one covers the rest.
-  const longRows = [];
-  const longHost = el("div", { className: "stack" });
-  const drawLong = () => {
-    longHost.replaceChildren(...longRows.map((row, i) => {
-      const last = i === longRows.length - 1;
-      row.upTo.hidden = last;
-      row.unit.hidden = last;
-      row.label.textContent = last ? "longer" : "up to";
-      return row.node;
-    }));
-  };
-  const addLong = (upTo, text) => {
-    const row = {
-      upTo: el("input", { type: "number", step: "1", min: "1", value: upTo === null ? "" : String(upTo), style: "max-width:110px" }),
-      label: el("span", { className: "muted", style: "white-space:nowrap;min-width:52px" }),
-      unit: el("span", { className: "muted", textContent: "s" }),
-      text: el("input", { type: "text", value: text }),
-    };
-    const remove = el("button", { type: "button", className: "btn", textContent: "Remove", onClick: () => {
-      if (longRows.length === 1) return;
-      longRows.splice(longRows.indexOf(row), 1);
-      drawLong();
-    } });
-    row.node = el("div", { className: "badge-row", style: "flex-wrap:nowrap;gap:8px" }, row.label, row.upTo, row.unit, row.text, remove);
-    longRows.push(row);
-  };
-  (op !== null ? op.long_openers : [
-    { up_to_seconds: 90, text: "[fast] Sure, but this will probably take me a minute or so." },
-    { up_to_seconds: 240, text: "[fast] Sure, this will take about three minutes, so hold tight." },
-    { up_to_seconds: null, text: "[fast] Sure, this will take a while. I'll tell you when it's done." },
-  ]).forEach((o) => addLong(o.up_to_seconds, o.text));
-  drawLong();
-  const addLongBtn = el("button", { type: "button", className: "btn", textContent: "Add opener", onClick: () => {
-    // The new row goes before the last one, which keeps covering every longer estimate.
-    const last = longRows.pop();
-    addLong(null, "");
-    longRows.push(last);
-    drawLong();
-  } });
-  return {
-    fields: [
-      el("div", { className: "field" }, el("label", { textContent: "No opener below (seconds)" }), opSilent),
-      el("div", { className: "field" }, el("label", { textContent: "Opener and wait up to (seconds)" }), opWait),
-      el("div", { className: "field full" }, el("label", { textContent: "Longer: say this, then announce the answer when ready" }), longHost, el("div", { style: "margin-top:6px" }, addLongBtn)),
-      el("div", { className: "field full" }, el("label", { textContent: "Said when an awaited answer runs past the wait ({{minutes}} = model estimate)" }), opDelay),
-    ],
-    read: () => ({
-      silent_below_seconds: Number(opSilent.value),
-      wait_up_to_seconds: Number(opWait.value),
-      long_openers: longRows.map((row, i) => ({
-        up_to_seconds: i === longRows.length - 1 ? null : Number(row.upTo.value),
-        text: row.text.value.trim(),
-      })),
-      delay_message: opDelay.value.trim(),
-    }),
-  };
-}
-
-async function renderChannels(seq) {
-  const data = await api("/api/admin/roles");
-  if (seq !== renderSeq) return;
-
-  const roleNames = Object.keys(data.models);
-  const roleSelect = (value) => {
-    const s = el("select", null, roleNames.map((r) => el("option", { value: r, textContent: `${r} (${data.models[r].model})` })));
-    s.value = value;
-    return s;
-  };
-  const effortSelect = (value) => {
-    const s = el("select", null, data.efforts.map((e) => el("option", { value: e, textContent: e })));
-    s.value = value;
-    return s;
-  };
-  const probInput = (value) => el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: String(value) });
-  // Each option is switched on its own and asks the decision model: without one, none can be switched on.
-  const option = (label, on, fields) => {
-    const box = el("input", { type: "checkbox", checked: on, disabled: !data.decision_on && !on });
-    const body = el("div", { className: "form-grid", style: "margin-top:8px", hidden: !on }, ...fields);
-    box.addEventListener("change", () => { body.hidden = !box.checked; });
-    return { box, node: el("div", { style: "margin-top:14px" }, el("label", { className: "check-field" }, box, el("span", { textContent: label })), body) };
-  };
-  const probOption = (label, fieldLabel, value, fallback) => {
-    const input = probInput(value !== null ? value : fallback);
-    const opt = option(label, value !== null, [el("div", { className: "field" }, el("label", { textContent: fieldLabel }), input)]);
-    return { node: opt.node, read: () => (opt.box.checked ? Number(input.value) : null) };
-  };
-
-  const readers = {};
-  const cards = data.channel_names.map((name) => {
-    const ch = data.channels[name];
-    const mainRole = roleSelect(ch.main.role);
-    const mainEffort = effortSelect(ch.main.effort);
-    const subRole = roleSelect(ch.subagent.role);
-    const subEffort = effortSelect(ch.subagent.effort);
-
-    const effortBoxes = data.efforts.map((e) => {
-      const box = el("input", { type: "checkbox", checked: ch.efforts !== null ? ch.efforts.includes(e) : ["low", "medium", "high"].includes(e) });
-      return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
-    });
-    const useEf = option("Let the decision model pick the effort per message (a chat's /effort still wins)", ch.efforts !== null, [
-      el("div", { className: "field full" }, el("label", { textContent: "Efforts to pick from (only those the turn's model accepts are offered)" }), el("div", { className: "badge-row" }, ...effortBoxes.map((b) => b.node))),
-    ]);
-    const ablRole = roleSelect(ch.abliterate !== null ? ch.abliterate.role : roleNames.includes("abliterated") ? "abliterated" : roleNames[0]);
-    const ablProb = probInput(ch.abliterate !== null ? ch.abliterate.probability : 0.5);
-    const useAbl = option("Ask the decision model whether to run on an abliterated role, when a refusal or a worse answer is likely (a chat's /model still wins)", ch.abliterate !== null, [
-      el("div", { className: "field" }, el("label", { textContent: "Role (main agent and subagent)" }), ablRole),
-      el("div", { className: "field" }, el("label", { textContent: "At ABLITERATED probability" }), ablProb),
-    ]);
-
-    const extras = [];
-    const extraReads = [];
-    if (name === "voice") {
-      const fresh = probOption("Start a new conversation for a new topic (replaces the 20-minute cutoff)", "New conversation at NEW probability", ch.new_probability, 0.5);
-      const opener = openerFields(ch.opener);
-      const useOp = option("Pick the opener by the estimated answer time", ch.opener !== null, opener.fields);
-      const followUp = probOption("Reopen the mic when a late answer expects a reply (replaces 'ends with ?')", "Follow-up at YES probability", ch.follow_up_probability, 0.5);
-      extras.push(fresh.node, useOp.node, followUp.node);
-      extraReads.push(() => ({
-        new_probability: fresh.read(),
-        opener: useOp.box.checked ? opener.read() : null,
-        follow_up_probability: followUp.read(),
-      }));
-    }
-    if (name === "reflect") {
-      const close = probOption("Offer only the Telegram topics likely finished for closing (otherwise every open topic is offered)", "Offer at CLOSE probability", ch.close_topic_probability, 0.8);
-      extras.push(close.node);
-      extraReads.push(() => ({ close_topic_probability: close.read() }));
-    }
-
-    readers[name] = () => {
-      const out = {
-        main: { role: mainRole.value, effort: mainEffort.value },
-        subagent: { role: subRole.value, effort: subEffort.value },
-        efforts: useEf.box.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
-        abliterate: useAbl.box.checked ? { role: ablRole.value, probability: Number(ablProb.value) } : null,
-      };
-      for (const read of extraReads) Object.assign(out, read());
-      return out;
-    };
-
-    return el(
-      "section",
-      { className: "card" },
-      el("div", { className: "card-head" }, el("h2", { className: "mono", textContent: name })),
-      el(
-        "div",
-        { className: "card-body" },
-        el(
-          "div",
-          { className: "form-grid" },
-          el("div", { className: "field" }, el("label", { textContent: "Main agent role" }), mainRole),
-          el("div", { className: "field" }, el("label", { textContent: "Main agent effort" }), mainEffort),
-          el("div", { className: "field" }, el("label", { textContent: "Subagent role" }), subRole),
-          el("div", { className: "field" }, el("label", { textContent: "Subagent effort" }), subEffort),
-        ),
-        el("h3", { className: "subsection-title", style: "margin-top:18px", textContent: "Decision model" }),
-        useEf.node,
-        useAbl.node,
-        ...extras,
-      ),
-    );
-  });
-
-  const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save channels" });
-  const form = el(
-    "form",
-    {
-      className: "stack",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(saveBtn, async () => {
-          const channels = {};
-          for (const name of data.channel_names) channels[name] = readers[name]();
-          await api("/api/admin/channels", { method: "PUT", body: { channels } });
-          showOk("Channels saved.");
-          await renderChannels(seq);
-        });
-      },
-    },
-    data.decision_on
-      ? null
-      : el("div", { className: "inline-notice", textContent: "The decision model options need a decision model: set one up in Models." }),
-    cards,
-    el("div", { className: "head-actions", style: "justify-content:flex-end" }, saveBtn),
-  );
-
-  view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Channels" })),
-    form,
-  );
-}
-
-// The decision model's connection: how to reach it. Each channel says whether and how it uses it (#channels).
-function renderDecisionCard(cfg, seq) {
-  const decOn = cfg.decision.enabled;
-  // decision.refresh is null for an access token that does not expire.
-  const decRefresh = decOn ? cfg.decision.refresh : null;
-  const decEnabled = el("input", { type: "checkbox", checked: decOn });
-  const decUrl = el("input", { type: "url", value: decOn ? cfg.decision.url : "" });
-  const decModel = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.model : "" });
-  const decToken = el("input", { type: "text", className: "mono", value: decOn ? cfg.decision.access_token : "" });
-  const decRefEnabled = el("input", { type: "checkbox", checked: decRefresh !== null });
-  const decRefUrl = el("input", { type: "url", value: decRefresh !== null ? decRefresh.url : "" });
-  const decRefDevice = el("input", { type: "url", value: decRefresh !== null ? decRefresh.device_url : "" });
-  const decRefClient = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.client_id : "" });
-  const decRefToken = el("input", { type: "text", className: "mono", value: decRefresh !== null ? decRefresh.refresh_token : "" });
-  const decRefExpires = el("input", { type: "text", className: "mono", placeholder: "2026-01-31T12:00:00Z", value: decRefresh !== null ? decRefresh.expires_at : "" });
-  const decRefFields = el(
-    "div",
-    { className: "form-grid", style: "margin-top:12px", hidden: decRefresh === null },
-    el("div", { className: "field full" }, el("label", { textContent: "Token URL" }), decRefUrl),
-    el("div", { className: "field full" }, el("label", { textContent: "Device sign-in URL" }), decRefDevice),
-    el("div", { className: "field" }, el("label", { textContent: "Client ID" }), decRefClient),
-    el("div", { className: "field" }, el("label", { textContent: "Refresh token" }), decRefToken),
-    el("div", { className: "field full" }, el("label", { textContent: "Access token expires (ISO 8601 with offset)" }), decRefExpires),
-  );
-  decRefEnabled.addEventListener("change", () => { decRefFields.hidden = !decRefEnabled.checked; });
-  // A new device sign-in replaces both tokens, for a login that was revoked or a first setup.
-  const signInStatus = el("div", { className: "muted", style: "margin-top:8px" });
-  const signInBtn = el("button", { type: "button", className: "btn", textContent: "Sign in again" });
-  let signInCancelled = false;
-  let signInTimer = null;
-  let signInWake = null;
-  registerTeardown(() => {
-    signInCancelled = true;
-    if (signInTimer !== null) clearTimeout(signInTimer);
-    if (signInWake !== null) signInWake();
-  });
-  signInBtn.addEventListener("click", () => runAction(signInBtn, async () => {
-    const login = await api("/api/admin/decision/login", { method: "POST" });
-    if (signInCancelled || seq !== renderSeq) return;
-    signInStatus.replaceChildren(
-      el("span", { textContent: "Approve this sign-in, code " }),
-      el("strong", { className: "mono", textContent: login.user_code }),
-      el("span", { textContent: ": " }),
-      el("a", { href: login.url, target: "_blank", rel: "noopener noreferrer", textContent: login.url }),
-    );
-    const deadline = Date.now() + login.expires_in * 1000;
-    let intervalMs = login.interval * 1000;
-    while (Date.now() < deadline && !signInCancelled && seq === renderSeq) {
-      await new Promise((resolve) => {
-        signInWake = resolve;
-        signInTimer = setTimeout(() => { signInTimer = null; signInWake = null; resolve(); }, intervalMs);
-      });
-      if (signInCancelled || seq !== renderSeq) return;
-      const poll = await api(`/api/admin/decision/login/${login.id}/poll`, { method: "POST" });
-      if (signInCancelled || seq !== renderSeq) return;
-      if (poll.approved) {
-        showOk("Decision model signed in.");
-        await renderModels(seq);
-        return;
-      }
-      if (poll.slow_down) intervalMs += 5000;
-    }
-    if (!signInCancelled && seq === renderSeq) {
-      signInStatus.textContent = "The sign-in expired before it was approved.";
-    }
-  }));
-
-  const decFields = el(
-    "div",
-    { hidden: !decOn },
-    el(
-      "div",
-      { className: "form-grid", style: "margin-top:12px" },
-      el("div", { className: "field full" }, el("label", { textContent: "Decision URL" }), decUrl),
-      el("div", { className: "field" }, el("label", { textContent: "Model" }), decModel),
-      el("div", { className: "field" }, el("label", { textContent: "Access token" }), decToken),
-    ),
-    el("label", { className: "check-field", style: "margin-top:12px" }, decRefEnabled, el("span", { textContent: "Refresh the access token before it expires" })),
-    decRefFields,
-    decRefresh !== null ? el("div", { style: "margin-top:10px" }, signInBtn, signInStatus) : null,
-  );
-  decEnabled.addEventListener("change", () => { decFields.hidden = !decEnabled.checked; });
-  const decSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save decision model" });
-  const decisionCard = el(
-    "form",
-    {
-      className: "card",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(decSaveBtn, async () => {
-          const patch = decEnabled.checked
-            ? {
-                enabled: true,
-                url: decUrl.value.trim(),
-                model: decModel.value.trim(),
-                access_token: decToken.value.trim(),
-                refresh: decRefEnabled.checked
-                  ? {
-                      url: decRefUrl.value.trim(),
-                      device_url: decRefDevice.value.trim(),
-                      client_id: decRefClient.value.trim(),
-                      refresh_token: decRefToken.value.trim(),
-                      expires_at: decRefExpires.value.trim(),
-                    }
-                  : null,
-              }
-            : { enabled: false };
-          await api("/api/admin/config", { method: "PUT", body: { decision: patch } });
-          showOk("Decision model settings saved.");
-          await renderModels(seq);
-        });
-      },
-    },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Decision model" })),
-    el(
-      "div",
-      { className: "card-body" },
-      el("label", { className: "check-field" }, decEnabled, el("span", { textContent: "Use a decision model (System One)" })),
-      decFields,
-    ),
-    el("div", { className: "card-foot" }, decSaveBtn),
-  );
-
-  return decisionCard;
-}
-
-// ============================================================
 // File workbench: resizable list | history | editor columns with a side-by-side change view
 // (shared by #prompts, #skills and #memory)
 // ============================================================
@@ -2024,8 +3533,10 @@ function createWorkbench(pageKey, listPanel) {
   let openSeq = 0;
 
   view.classList.add("view-wide");
+  unsaved = () => isDirty();
   registerTeardown(() => {
     view.classList.remove("view-wide");
+    unsaved = null;
     closeMain();
   });
 
@@ -2246,104 +3757,55 @@ function createWorkbench(pageKey, listPanel) {
 }
 
 // ============================================================
-// Section 4: #prompts
+// Section 6: #persona and #prompts
 // ============================================================
 
-async function renderPrompts(seq) {
+const PERSONA_HELP = {
+  "IDENTITY.md": "Who Pris is: its name and role.",
+  "SOUL.md": "How Pris behaves: tone, values and rules.",
+  "MEMORY.md": "Lasting facts every turn starts with. Reflection adds to it.",
+};
+
+async function renderPersona(seq, param) {
   let listing = await api("/api/admin/prompts");
   if (seq !== renderSeq) return;
-
-  // part: which file of a prompt is open: its base ("override"), its "extra" text or its "command" script.
-  let selected = null; // { kind: "persona" | "prompt", name: string, part?: string }
-  if (listing.persona.length > 0) selected = { kind: "persona", name: listing.persona[0].name };
-  else if (listing.prompts.length > 0) selected = { kind: "prompt", name: listing.prompts[0].name };
+  let selected = param !== null ? param : listing.persona[0].name;
 
   const listScroll = el("div", { className: "list-scroll" });
-  const wb = createWorkbench("prompts", el("section", { className: "card list-panel" }, listScroll));
+  const wb = createWorkbench("persona", el("section", { className: "card list-panel" }, listScroll));
 
   function drawList() {
-    listScroll.replaceChildren();
-    listScroll.append(el("div", { className: "list-group-title", textContent: "Persona files" }));
-    for (const p of listing.persona) {
-      const active = selected !== null && selected.kind === "persona" && selected.name === p.name;
-      const sizeLabel = p.size < 1024
-        ? `${p.size} B`
-        : p.size < 1024 * 1024
-          ? `${(p.size / 1024).toFixed(1)} KB`
-          : `${(p.size / (1024 * 1024)).toFixed(1)} MB`;
-      const b = p.required ? badge("required", "accent") : (p.exists ? badge(sizeLabel, "muted") : badge("missing", "warn"));
-      listScroll.append(
-        el(
-          "button",
-          {
-            type: "button",
-            className: "list-btn",
-            "aria-current": active ? "true" : "false",
-            onClick: () => selectItem("persona", p.name),
-          },
-          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: p.name }), b),
-        ),
-      );
-    }
-
-    listScroll.append(el("div", { className: "list-group-title", textContent: "Prompts" }));
-    for (const pr of listing.prompts) {
-      const active = selected !== null && selected.kind === "prompt" && selected.name === pr.name;
-      const statusBadge = pr.has_override
-        ? badge(pr.has_shipped ? "override" : "custom", "accent")
-        : badge("default", "muted");
-      listScroll.append(
-        el(
-          "button",
-          {
-            type: "button",
-            className: "list-btn",
-            "aria-current": active ? "true" : "false",
-            onClick: () => selectItem("prompt", pr.name),
-          },
-          el(
-            "div",
-            { className: "list-btn-top" },
-            el("span", { className: "list-btn-title mono", textContent: pr.name }),
-            el("span", { className: "badge-row" }, statusBadge, pr.has_extra ? badge("+extra", "accent") : null, pr.has_command ? badge("+command", "accent") : null),
-          ),
-        ),
-      );
-    }
+    listScroll.replaceChildren(...listing.persona.map((p) => el(
+      "button",
+      {
+        type: "button",
+        className: "list-btn",
+        "aria-current": p.name === selected ? "true" : "false",
+        onClick: () => {
+          if (wb.confirmDiscard()) open(p.name).catch(showError);
+        },
+      },
+      el(
+        "div",
+        { className: "list-btn-top" },
+        el("span", { className: "list-btn-title mono", textContent: p.name }),
+        p.exists ? null : badge("missing", "warn"),
+      ),
+      el("div", { className: "list-btn-snippet", textContent: PERSONA_HELP[p.name] }),
+    )));
   }
 
-  async function selectItem(kind, name, part = "override") {
-    if (!wb.confirmDiscard()) return;
-    try {
-      await openItem(kind, name, part);
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  async function openItem(kind, name, part = "override") {
-    selected = { kind, name, part };
+  async function open(name) {
+    selected = name;
+    setHash(`#persona/${encodeURIComponent(name)}`);
     drawList();
-    const doc = kind === "persona" ? await personaDoc(name) : await promptDoc(name, part);
-    if (seq !== renderSeq) return;
-    await wb.open(doc);
-  }
-
-  async function reload(kind, name, part = "override") {
-    listing = await api("/api/admin/prompts");
-    await openItem(kind, name, part);
-  }
-
-  async function personaDoc(name) {
     const url = `/api/admin/persona/${encodeURIComponent(name)}`;
     const p = await api(url);
-    const badges = [];
-    if (p.required) badges.push(badge("required", "accent"));
-    if (!p.exists) badges.push(badge("not created yet", "warn"));
-    return {
+    if (seq !== renderSeq) return;
+    await wb.open({
       title: p.name,
-      badges,
-      note: null,
+      badges: [p.required ? badge("required", "accent") : null, p.exists ? null : badge("not created yet", "warn")],
+      note: el("div", { className: "muted wb-note", textContent: PERSONA_HELP[p.name] }),
       content: p.content,
       readOnly: false,
       saveLabel: "Save",
@@ -2355,46 +3817,270 @@ async function renderPrompts(seq) {
         const res = await api(url, { method: "PUT", body: { content } });
         return res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
       },
-      reload: () => reload("persona", name),
+      reload: async () => {
+        listing = await api("/api/admin/prompts");
+        await open(name);
+      },
+    });
+  }
+
+  view.replaceChildren(
+    pageHead(
+      "Persona",
+      "The three files every turn starts with, for everyone. What Pris knows about each person is in their profile, edited in Users.",
+      null,
+      el("a", { className: "btn btn-ghost", href: "#users", textContent: "Profiles in Users" }),
+    ),
+    wb.root,
+  );
+  drawList();
+  await open(selected);
+}
+
+const PROMPT_GROUPS = [
+  { key: "system", title: "System prompts", help: "What a turn is told about itself and its job: the harness rules, the channel it runs on, and the turns Pris starts by itself, such as scheduled jobs, reflection and searches." },
+  { key: "decision", title: "Decision criteria", help: "What the decision model is asked. Each family is one question: a route prompt that states it, and one prompt per possible answer." },
+  { key: "tools", title: "Tool descriptions", help: "How each tool is described to the model: when to call it and what its arguments mean." },
+  { key: "wrappers", title: "Message wrappers", help: "Text put around what a person sent before the model reads it: an attached file, a transcribed voice note, a quoted reply." },
+];
+
+// The families of decision criteria, as the server names them (brain.PROMPT_DECISION_FAMILIES).
+const PROMPT_FAMILIES = {
+  effort: { title: "Effort", text: "Which effort a message needs." },
+  abliterate: { title: "Abliterated role", text: "Whether a filtered model would refuse or answer worse." },
+  "voice-session": { title: "Voice: new conversation", text: "Whether a voice request starts a new conversation." },
+  "voice-duration": { title: "Voice: answer time", text: "How long a voice request will take, to choose its opener." },
+  "voice-delay": { title: "Voice: late answer", text: "How many more minutes a late voice answer needs." },
+  "voice-follow-up": { title: "Voice: follow-up", text: "Whether a late voice answer expects a reply." },
+  "topic-close": { title: "Topic closing", text: "Whether a Telegram topic is finished." },
+};
+
+const PROMPT_PARTS = [
+  { key: "override", label: "Prompt" },
+  { key: "extra", label: "Extra text" },
+  { key: "command", label: "Extra command" },
+];
+
+async function renderPrompts(seq, param) {
+  let listing = await api("/api/admin/prompts");
+  if (seq !== renderSeq) return;
+
+  // part: which file of a prompt is open: its text ("override"), its "extra" text or its "command" script.
+  let selected = { name: param !== null ? param : "harness", part: "override" };
+  let filterText = "";
+  let customisedOnly = false;
+  // Families of decision criteria the reader has unfolded.
+  const openFamilies = new Set();
+
+  const filterInput = el("input", { type: "search", placeholder: "Filter prompts", "aria-label": "Filter prompts" });
+  const customisedCheck = el("input", { type: "checkbox" });
+  const listScroll = el("div", { className: "list-scroll" });
+  const wb = createWorkbench(
+    "prompts",
+    el(
+      "section",
+      { className: "card list-panel" },
+      el(
+        "div",
+        { className: "list-controls field" },
+        filterInput,
+        check(customisedCheck, "Customised only", "Shows the prompts this deployment changed: an override, an extra, or a prompt with no shipped default."),
+      ),
+      listScroll,
+    ),
+  );
+
+  const isCustomised = (p) => p.has_override || p.has_extra || p.has_command;
+
+  function promptRow(p) {
+    return el(
+      "button",
+      {
+        type: "button",
+        className: "list-btn",
+        "aria-current": p.name === selected.name ? "true" : "false",
+        onClick: () => selectPrompt(p.name, "override"),
+      },
+      el(
+        "div",
+        { className: "list-btn-top" },
+        el("span", { className: "list-btn-title mono", textContent: p.name }),
+        el(
+          "span",
+          { className: "badge-row" },
+          p.has_override ? badge(p.has_shipped ? "override" : "custom", "accent") : null,
+          p.has_extra || p.has_command ? badge("+extra", "accent") : null,
+        ),
+      ),
+    );
+  }
+
+  function drawList() {
+    const q = filterText.toLowerCase();
+    const visible = listing.prompts.filter((p) => p.name.toLowerCase().includes(q) && (!customisedOnly || isCustomised(p)));
+    const narrowed = q !== "" || customisedOnly;
+    listScroll.replaceChildren();
+    for (const group of PROMPT_GROUPS) {
+      const items = visible.filter((p) => p.group === group.key);
+      if (items.length === 0) continue;
+      listScroll.append(el("div", { className: "list-group-title" }, el("span", { textContent: group.title }), info(group.help, group.title)));
+      if (group.key !== "decision") {
+        listScroll.append(...items.map(promptRow));
+        continue;
+      }
+      for (const [family, meta] of Object.entries(PROMPT_FAMILIES)) {
+        const members = items.filter((p) => p.family === family);
+        if (members.length === 0) continue;
+        const customised = members.filter(isCustomised).length;
+        // A family opens for the prompt that is open, for a filter, and when the reader opened it.
+        const open = narrowed || openFamilies.has(family) || members.some((p) => p.name === selected.name);
+        const details = el(
+          "details",
+          { className: "list-family", open },
+          el(
+            "summary",
+            null,
+            el("span", { className: "list-family-title", textContent: meta.title }),
+            el("span", { className: "list-family-count", textContent: customised > 0 ? `${members.length} · ${customised} customised` : String(members.length) }),
+          ),
+          el("div", { className: "list-family-text", textContent: meta.text }),
+          members.map(promptRow),
+        );
+        details.addEventListener("toggle", () => {
+          if (details.open) openFamilies.add(family);
+          else openFamilies.delete(family);
+        });
+        listScroll.append(details);
+      }
+    }
+    if (visible.length === 0) {
+      listScroll.append(el("div", { className: "empty-state", textContent: customisedOnly && q === "" ? "Nothing is customised: every prompt is on its shipped default." : "No prompt matches." }));
+    }    const current = listScroll.querySelector('.list-btn[aria-current="true"]');
+    if (current !== null) current.scrollIntoView({ block: "nearest" });
+  }
+
+  async function selectPrompt(name, part) {
+    if (!wb.confirmDiscard()) return;
+    try {
+      await openPrompt(name, part);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function openPrompt(name, part) {
+    selected = { name, part };
+    setHash(`#prompts/${encodeURIComponent(name)}`);
+    drawList();
+    const url = `/api/admin/prompts/${encodeURIComponent(name)}`;
+    const pr = await api(url);
+    if (seq !== renderSeq) return;
+    await wb.open(part === "override" ? promptDoc(name, pr, url) : additionDoc(name, part, pr, url));
+  }
+
+  async function reload(name, part) {
+    listing = await api("/api/admin/prompts");
+    await openPrompt(name, part);
+  }
+
+  // The three files of a prompt open one at a time; these switch between them and show which ones exist.
+  function partTabs(name, part, pr) {
+    const state = {
+      override: pr.shipped === null ? "custom" : pr.override !== null ? "overridden" : "default",
+      extra: pr.extra !== null ? "set" : "none",
+      command: pr.command !== null ? "set" : "none",
+    };
+    return el(
+      "div",
+      { className: "seg", role: "group", "aria-label": "Parts of this prompt" },
+      PROMPT_PARTS.map((p) => el(
+        "button",
+        {
+          type: "button",
+          className: "seg-btn",
+          "aria-pressed": String(p.key === part),
+          onClick: () => {
+            if (p.key !== part) selectPrompt(name, p.key);
+          },
+        },
+        el("span", { textContent: p.label }),
+        el("span", { className: state[p.key] === "none" || state[p.key] === "default" ? "seg-state" : "seg-state seg-state-on", textContent: state[p.key] }),
+      )),
+    );
+  }
+
+  function placeholderRow(pr) {
+    return pr.placeholders.length > 0
+      ? el(
+          "div",
+          { className: "placeholders" },
+          el("span", { className: "muted", textContent: "Filled in by Pris:" }),
+          pr.placeholders.map((ph) => badge(`{{${ph}}}`, "muted")),
+        )
+      : null;
+  }
+
+  function promptDoc(name, pr, url) {
+    const resetBtn = el("button", {
+      type: "button",
+      className: "btn btn-danger",
+      disabled: pr.override === null || pr.shipped === null,
+      textContent: "Reset to default",
+      onClick: () => {
+        if (!confirm(`Remove your override of "${name}" and go back to the shipped default?`)) return;
+        runAction(resetBtn, async () => {
+          const res = await api(url, { method: "DELETE" });
+          await reload(name, "override");
+          showOk(res.commit !== null ? `Reset ${name} to default (${res.commit.slice(0, 7)}).` : `Reset ${name} to default.`);
+        });
+      },
+    });
+    const explain = pr.shipped === null
+      ? "A prompt of this deployment: there is no shipped default behind it."
+      : pr.override !== null
+        ? "Your override replaces the shipped default, so shipped updates to this prompt no longer reach it. Compare the two under History."
+        : "This is the shipped default. Saving stores your version as an override, and shipped updates then stop reaching it. To add facts of your own and keep the updates, use Extra text.";
+    return {
+      title: pr.name,
+      badges: [],
+      note: el("div", { className: "wb-note" }, partTabs(name, "override", pr), el("div", { className: "muted", textContent: explain }), placeholderRow(pr)),
+      // Without an override the editor starts from the shipped default, so editing begins from it.
+      content: pr.override !== null ? pr.override : pr.shipped,
+      readOnly: false,
+      saveLabel: pr.shipped === null ? "Save" : "Save override",
+      actions: [resetBtn],
+      history: { kind: "prompt", name },
+      historyEmptyText: pr.override !== null ? "No changes recorded yet." : "No override yet: this prompt uses the shipped default.",
+      base: pr.shipped !== null ? { label: "Shipped default", content: pr.shipped } : null,
+      save: async (content) => {
+        const res = await api(url, { method: "PUT", body: { content } });
+        return res.commit !== null ? `Saved prompt ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
+      },
+      reload: () => reload(name, "override"),
     };
   }
 
-  // The three files of a prompt open one at a time; these buttons switch between them.
-  function promptPartTabs(name, part, pr) {
-    const parts = [
-      ["override", "Base"],
-      ["extra", pr.extra !== null ? "Extra" : "Extra (none)"],
-      ["command", pr.command !== null ? "Command" : "Command (none)"],
-    ];
-    return parts.map(([key, label]) => el("button", {
-      type: "button",
-      className: key === part ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm",
-      disabled: key === part,
-      textContent: label,
-      onClick: () => selectItem("prompt", name, key),
-    }));
-  }
-
-  // An extra is appended after the base on every load: .extra.md text (with the base's placeholders), or the output
-  // of the .extra.sh command, run each time (generated data that has to be current).
-  function promptAdditionDoc(name, part, pr, url) {
+  // An extra is appended after the prompt on every load: .extra.md text (with the prompt's placeholders), or the
+  // output of the .extra.sh command, run each time (generated data that has to be current).
+  function additionDoc(name, part, pr, url) {
     const partUrl = `${url}/${part}`;
     const current = pr[part];
+    const what = part === "extra" ? "extra text" : "extra command";
     const deleteBtn = el("button", {
       type: "button",
       className: "btn btn-danger",
       disabled: current === null,
-      textContent: part === "extra" ? "Delete extra" : "Delete command",
+      textContent: `Delete ${what}`,
       onClick: () => {
-        if (!confirm(`Delete the ${part} of "${name}"?`)) return;
+        if (!confirm(`Delete the ${what} of "${name}"?`)) return;
         runAction(deleteBtn, async () => {
           const res = await api(partUrl, { method: "DELETE" });
-          showOk(res.commit !== null ? `Deleted ${name} ${part} (${res.commit.slice(0, 7)}).` : `Deleted ${name} ${part}.`);
-          await reload("prompt", name, part);
+          await reload(name, part);
+          showOk(res.commit !== null ? `Deleted the ${what} of ${name} (${res.commit.slice(0, 7)}).` : `Deleted the ${what} of ${name}.`);
         });
       },
     });
-    const output = el("pre", { className: "mono", hidden: true, style: "max-height:240px;overflow:auto;white-space:pre-wrap" });
+    const output = el("pre", { className: "mono command-output", hidden: true });
     const runBtn = part === "command"
       ? el("button", {
           type: "button",
@@ -2408,85 +4094,52 @@ async function renderPrompts(seq) {
           }),
         })
       : null;
-    const note = part === "extra"
-      ? el("div", { className: "muted", textContent: "Appended after the base prompt on every load; takes the base's placeholders." })
-      : el("div", null, el("div", { className: "muted", textContent: "A shell script run on every load of this prompt; its output is appended as it is." }), output);
+    const explain = part === "extra"
+      ? "Text added after the prompt every time it is loaded; it can use the prompt's placeholders. The prompt itself stays on the shipped default, so its updates still arrive. Use it for facts of this deployment."
+      : "A shell script run every time the prompt is loaded (10 second limit); what it prints is added after the prompt. Use it for data that has to be current, such as a list of devices. A failing script fails the turn.";
     return {
-      title: `${pr.name} ${part}`,
-      badges: promptPartTabs(name, part, pr),
-      note,
+      title: pr.name,
+      badges: [],
+      note: el("div", { className: "wb-note" }, partTabs(name, part, pr), el("div", { className: "muted", textContent: explain }), part === "extra" ? placeholderRow(pr) : output),
       content: current !== null ? current : "",
       readOnly: false,
-      saveLabel: part === "extra" ? "Save extra" : "Save command",
+      saveLabel: `Save ${what}`,
       actions: [runBtn, deleteBtn].filter((b) => b !== null),
       history: { kind: "prompt", name },
       historyEmptyText: "No changes recorded yet.",
-      base: { label: "Base prompt", content: pr.override !== null ? pr.override : pr.shipped },
+      base: { label: "The prompt", content: pr.override !== null ? pr.override : pr.shipped },
       save: async (content) => {
         const res = await api(partUrl, { method: "PUT", body: { content } });
-        return res.commit !== null ? `Saved ${name} ${part} (${res.commit.slice(0, 7)}).` : `No changes in ${name} ${part}.`;
+        return res.commit !== null ? `Saved the ${what} of ${name} (${res.commit.slice(0, 7)}).` : `No changes in the ${what} of ${name}.`;
       },
-      reload: () => reload("prompt", name, part),
+      reload: () => reload(name, part),
     };
   }
 
-  async function promptDoc(name, part) {
-    const url = `/api/admin/prompts/${encodeURIComponent(name)}`;
-    const pr = await api(url);
-    if (part !== "override") return promptAdditionDoc(name, part, pr, url);
-    const resetBtn = el("button", {
-      type: "button",
-      className: "btn btn-danger",
-      disabled: !pr.has_override || pr.shipped === null,
-      textContent: "Reset to default",
-      onClick: () => {
-        if (!confirm(`Remove override for "${name}" and restore shipped default?`)) return;
-        runAction(resetBtn, async () => {
-          const res = await api(url, { method: "DELETE" });
-          showOk(res.commit !== null ? `Reset ${name} to default (${res.commit.slice(0, 7)}).` : `Reset ${name} to default.`);
-          await reload("prompt", name);
-        });
-      },
-    });
-    const placeholderRow = pr.placeholders.length > 0
-      ? el(
-          "div",
-          { className: "placeholders" },
-          el("span", { className: "muted", textContent: "Placeholders:" }),
-          pr.placeholders.map((ph) => badge(`{{${ph}}}`, "muted")),
-        )
-      : null;
-    return {
-      title: pr.name,
-      badges: [pr.has_override ? badge(pr.shipped !== null ? "override" : "custom", "accent") : badge("default", "muted"), ...promptPartTabs(name, part, pr)],
-      note: placeholderRow,
-      // Without an override the editor starts from the shipped default, so editing begins from it.
-      content: pr.override !== null ? pr.override : (pr.shipped !== null ? pr.shipped : ""),
-      readOnly: false,
-      saveLabel: "Save override",
-      actions: [resetBtn],
-      history: { kind: "prompt", name },
-      historyEmptyText: pr.has_override ? "No changes recorded yet." : "No override yet: this prompt uses the shipped default.",
-      base: pr.shipped !== null ? { label: "Shipped default", content: pr.shipped } : null,
-      save: async (content) => {
-        const res = await api(url, { method: "PUT", body: { content } });
-        return res.commit !== null ? `Saved prompt ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
-      },
-      reload: () => reload("prompt", name),
-    };
-  }
+  filterInput.addEventListener("input", () => {
+    filterText = filterInput.value.trim();
+    drawList();
+  });
+  customisedCheck.addEventListener("change", () => {
+    customisedOnly = customisedCheck.checked;
+    drawList();
+  });
 
   view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Prompts & Persona" })),
+    pageHead(
+      "Prompts",
+      "Everything Pris tells the model, in four groups. Each prompt ships with a default; you can override it, or leave it and add extras that are appended to it.",
+      null,
+      null,
+    ),
     wb.root,
   );
-
   drawList();
-  if (selected !== null) await openItem(selected.kind, selected.name);
+  await openPrompt(selected.name, selected.part);
 }
 
 // ============================================================
-// Section 5: #history and #history/<conversation_id>
+// Section 7: #history and #history/<conversation_id>
 // ============================================================
 
 // Plain-words label for one step. Bash's description is optional in the tool's schema.
@@ -3043,23 +4696,20 @@ async function renderHistory(seq, selectedId) {
 }
 
 // ============================================================
-// Section 6: #cron
+// Section 8: #schedule (the cron channel and its jobs)
 // ============================================================
 
-async function renderCron(seq) {
-  const [data, modelRes, namesData, skillsData] = await Promise.all([
+async function renderSchedule(seq) {
+  const [data, modelRes, namesData, skillsData, { cfg, roles, st }] = await Promise.all([
     api("/api/admin/cron"),
     fetchModelsOptional(),
     api("/api/admin/user-names"),
     api("/api/admin/skills"),
+    loadChannelPage(),
   ]);
   if (seq !== renderSeq) return;
+  runTeardowns();
 
-  const datalist = el(
-    "datalist",
-    { id: "cron-models-list" },
-    modelRes.models.map((id) => el("option", { value: id })),
-  );
   const formHost = el("div");
 
   function openJobForm(existing) {
@@ -3112,13 +4762,8 @@ async function renderCron(seq) {
       value: isEdit ? existing.deliver_chat_id : "",
       placeholder: data.default_target !== null ? `Default (${data.default_target})` : "<chat_id> or <chat_id>:<topic_id>",
     });
-    const modelInput = el("input", {
-      type: "text",
-      id: "c-model",
-      list: "cron-models-list",
-      value: isEdit && existing.model !== null ? existing.model : "",
-      placeholder: `Default (${data.default_model})`,
-    });
+    const modelPick = modelPicker(modelRes.models, isEdit && existing.model !== null ? existing.model : "", { placeholder: `Default (${data.default_model})` });
+    const modelInput = modelPick.input;
     // A new job always has an owner; "no owner" exists only for a job whose owner was deleted or cleared.
     const ownerSelect = el(
       "select",
@@ -3192,11 +4837,11 @@ async function renderCron(seq) {
               await api("/api/admin/cron", { method: "POST", body });
               showOk(`Created job "${body.name}".`);
             }
-            await renderCron(seq);
+            await renderSchedule(seq);
           });
         },
       },
-      el("div", { className: "card-head" }, el("h2", { textContent: isEdit ? `Edit job: ${existing.name}` : "Add cron job" })),
+      el("div", { className: "card-head" }, el("h2", { textContent: isEdit ? `Edit job: ${existing.name}` : "Add job" })),
       el(
         "div",
         { className: "card-body form-grid" },
@@ -3206,7 +4851,7 @@ async function renderCron(seq) {
         runAtField,
         el("div", { className: "field" }, el("label", { for: "c-target", textContent: "Deliver target" }), targetInput),
         el("div", { className: "field" }, el("label", { for: "c-owner", textContent: "Owner (the job runs as this user)" }), ownerSelect),
-        el("div", { className: "field" }, el("label", { for: "c-model", textContent: "Model (blank = default)" }), modelInput),
+        field("Model", modelPick.node, { help: "Blank: the job runs on the main role set under Model and effort below. A model named here overrides it for this job." }),
         el("div", { className: "field full" }, el("label", { for: "c-skills", textContent: "Skills loaded before the prompt, in order (comma-separated)" }), skillsInput, skillPills),
         el("div", { className: "field full" }, el("label", { for: "c-prompt", textContent: "Prompt (this job's parameters; the procedure lives in its skills)" }), promptInput),
       ),
@@ -3223,7 +4868,7 @@ async function renderCron(seq) {
 
   let tableBody;
   if (data.jobs.length === 0) {
-    tableBody = el("div", { className: "empty-state", textContent: "No cron jobs configured." });
+    tableBody = el("div", { className: "empty-state", textContent: "No job yet. Add one here, or ask Pris in a chat to do something on a schedule: it creates the job itself." });
   } else {
     const rows = data.jobs.map((job) => {
       const enabled = Boolean(job.enabled);
@@ -3234,7 +4879,7 @@ async function renderCron(seq) {
         onClick: () => runAction(toggleBtn, async () => {
           await api(`/api/admin/cron/${encodeURIComponent(job.id)}`, { method: "PUT", body: { enabled: !enabled } });
           showOk(`${enabled ? "Disabled" : "Enabled"} job "${job.name}".`);
-          await renderCron(seq);
+          await renderSchedule(seq);
         }),
       });
       const runBtn = el("button", {
@@ -3245,7 +4890,7 @@ async function renderCron(seq) {
         onClick: () => runAction(runBtn, async () => {
           await api(`/api/admin/cron/${encodeURIComponent(job.id)}/run`, { method: "POST" });
           showOk(`Started job "${job.name}".`);
-          await renderCron(seq);
+          await renderSchedule(seq);
         }),
       });
       const delBtn = el("button", {
@@ -3257,7 +4902,7 @@ async function renderCron(seq) {
           runAction(delBtn, async () => {
             await api(`/api/admin/cron/${encodeURIComponent(job.id)}`, { method: "DELETE" });
             showOk(`Deleted job "${job.name}".`);
-            await renderCron(seq);
+            await renderSchedule(seq);
           });
         },
       });
@@ -3334,197 +4979,44 @@ async function renderCron(seq) {
     );
   }
 
-  const schedBanner = el(
-    "div",
-    { className: "card card-body", style: "display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center" },
-    el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Config:" }), data.enabled ? badge("enabled", "ok") : badge("disabled", "muted")),
-    el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Scheduler:" }), data.scheduler_running ? badge("running", "ok") : badge("stopped", "warn")),
-    el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Default model:" }), el("span", { className: "mono", textContent: data.default_model })),
-    data.default_target !== null
-      ? el("div", { className: "badge-row" }, el("span", { className: "muted", textContent: "Default target:" }), el("span", { className: "mono", textContent: data.default_target }))
-      : null,
+  const enabled = el("input", { type: "checkbox", checked: cfg.cron.enabled });
+  const behavior = channelBehavior("cron", roles, { model: "A job that names a model of its own runs on that instead of the main role." });
+  const settings = settingsForm(
+    [
+      panel(
+        "Scheduler",
+        { restart: true, intro: "Off: no job runs. The jobs are kept and run again once it is back on. It needs the Telegram bot, which delivers the answers." },
+        check(enabled, "Run scheduled jobs"),
+      ),
+      ...behavior.panels,
+    ],
+    () => saveChannelPage({ cron: { enabled: enabled.checked }, channels: { cron: behavior.read() } }),
+    () => renderSchedule(seq),
   );
 
   view.replaceChildren(
-    el(
-      "div",
-      { className: "page-head" },
-      el("h1", { textContent: "Cron" }),
-      el(
-        "div",
-        { className: "head-actions" },
+    pageHead(
+      "Schedule",
+      "Jobs that start a turn on a schedule and deliver the answer to a Telegram chat. Pris adds jobs itself when asked in a chat; this page lists and edits all of them.",
+      [...channelStateBadges(st.channels.cron), data.enabled && !data.scheduler_running ? badge("scheduler stopped", "warn") : null],
+      [
         el("button", { type: "button", className: "btn btn-ghost", textContent: "Refresh", onClick: () => navigate() }),
         el("button", { type: "button", className: "btn btn-primary", textContent: "Add job", onClick: () => openJobForm(null) }),
-      ),
+      ],
     ),
-    datalist,
     el(
       "div",
       { className: "stack" },
-      schedBanner,
-      modelRes.error !== null
-        ? el("div", { className: "inline-notice", textContent: `Proxy model list unavailable (${modelRes.error}). Type model IDs directly.` })
-        : null,
+      modelListNotice(modelRes),
       formHost,
-      el("section", { className: "card" }, tableBody),
+      el("section", { className: "card" }, el("div", { className: "card-head" }, el("h2", { textContent: "Jobs" })), tableBody),
+      settings,
     ),
   );
 }
 
 // ============================================================
-// Section 7: #brain and #brain/<sha>
-// ============================================================
-
-async function renderBrain(seq, initialSha) {
-  const limit = 50;
-  let offset = 0;
-  let commits = [];
-  let selectedSha = initialSha;
-
-  const listScroll = el("div", { className: "list-scroll" });
-  const detailHost = el("div");
-
-  function drawCommitList(hasMore) {
-    listScroll.replaceChildren();
-    if (commits.length === 0) {
-      listScroll.append(el("div", { className: "empty-state", textContent: "No commits found." }));
-      return;
-    }
-    for (const c of commits) {
-      const active = selectedSha !== null && (selectedSha === c.commit || selectedSha === c.short);
-      listScroll.append(
-        el(
-          "button",
-          {
-            type: "button",
-            className: "list-btn",
-            "aria-current": active ? "true" : "false",
-            onClick: () => {
-              selectedSha = c.commit;
-              history.replaceState(null, "", `#brain/${encodeURIComponent(c.commit)}`);
-              drawCommitList(hasMore);
-              loadCommit(c.commit);
-            },
-          },
-          el(
-            "div",
-            { className: "list-btn-top" },
-            el("span", { className: "list-btn-title", textContent: c.subject }),
-            el("span", { className: "mono muted", style: "font-size:.76rem", textContent: c.short }),
-          ),
-          el(
-            "div",
-            { className: "list-btn-meta" },
-            timeEl(c.timestamp),
-            el("span", { textContent: "·" }),
-            el("span", { textContent: `${c.files.length} file${c.files.length === 1 ? "" : "s"}` }),
-          ),
-        ),
-      );
-    }
-    if (hasMore) {
-      const moreBtn = el("button", {
-        type: "button",
-        className: "btn btn-ghost btn-sm",
-        style: "margin-top:6px",
-        textContent: "Load more",
-        onClick: () => runAction(moreBtn, async () => {
-          offset += limit;
-          await loadCommits(true);
-        }),
-      });
-      listScroll.append(moreBtn);
-    }
-  }
-
-  async function loadCommits(append) {
-    const data = await api(`/api/admin/brain/commits?limit=${limit}&offset=${offset}`);
-    if (seq !== renderSeq) return;
-    commits = append ? commits.concat(data.commits) : data.commits;
-    drawCommitList(data.commits.length === limit);
-  }
-
-  async function loadCommit(sha) {
-    detailHost.replaceChildren(el("div", { className: "card empty-state", textContent: "Loading commit..." }));
-    try {
-      const c = await api(`/api/admin/brain/commits/${encodeURIComponent(sha)}`);
-      if (seq !== renderSeq) return;
-      selectedSha = c.commit;
-      const revertBtn = el("button", {
-        type: "button",
-        className: "btn btn-danger",
-        textContent: "Revert commit",
-        onClick: () => {
-          if (!confirm(`Revert commit ${c.short} (${c.subject})?`)) return;
-          runAction(revertBtn, async () => {
-            const res = await api(`/api/admin/brain/commits/${encodeURIComponent(c.commit)}/revert`, { method: "POST" });
-            showOk(res.commit !== null ? `Reverted ${c.short} in new commit ${res.commit.slice(0, 7)}.` : `Reverted ${c.short} (no net diff).`);
-            offset = 0;
-            selectedSha = res.commit !== null ? res.commit : c.commit;
-            await loadCommits(false);
-            if (selectedSha !== null) await loadCommit(selectedSha);
-          });
-        },
-      });
-
-      detailHost.replaceChildren(
-        el(
-          "section",
-          { className: "card" },
-          el(
-            "div",
-            { className: "card-head" },
-            el(
-              "div",
-              null,
-              el("h2", { textContent: c.subject }),
-              el(
-                "div",
-                { className: "badge-row", style: "margin-top:6px" },
-                el("span", { className: "mono muted", style: "font-size:.78rem", textContent: c.commit }),
-                el("span", { className: "muted", textContent: "·" }),
-                el("span", { className: "muted", style: "font-size:.8rem", textContent: fmtTime(c.timestamp) }),
-              ),
-            ),
-            revertBtn,
-          ),
-          el(
-            "div",
-            { className: "card-body stack" },
-            el("div", { className: "badge-row" }, c.files.map((f) => badge(f, "muted"))),
-            c.diff ? renderDiffPre(c.diff) : el("div", { className: "empty-state", textContent: "Empty diff." }),
-          ),
-        ),
-      );
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Commits" })),
-    el(
-      "div",
-      { className: "split split-wide" },
-      el("section", { className: "card list-panel" }, listScroll),
-      detailHost,
-    ),
-  );
-
-  await loadCommits(false);
-  if (seq !== renderSeq) return;
-
-  if (selectedSha !== null) {
-    await loadCommit(selectedSha);
-  } else if (commits.length > 0) {
-    selectedSha = commits[0].commit;
-    drawCommitList(commits.length === limit);
-    await loadCommit(selectedSha);
-  }
-}
-
-// ============================================================
-// Section 7b: #inbox
+// Section 9: #inbox
 // ============================================================
 
 // How many uncommitted brain changes wait for a decision, shown on the nav link.
@@ -3717,18 +5209,33 @@ async function renderInbox(seq) {
 }
 
 // ============================================================
-// Section 8: #skills
+// Section 10: #knowledge and #actions (the skills, by category)
 // ============================================================
 
-async function renderSkills(seq) {
-  let { skills } = await api("/api/admin/skills");
+const SKILL_CATEGORIES = {
+  knowledge: {
+    title: "Knowledge",
+    intro: "What Pris knows: facts and guidance on a topic, used to answer or advise. Pris writes these itself as it learns; new and changed ones wait in Inbox.",
+    empty: "No knowledge yet. Pris adds a skill here when it learns a topic worth keeping, during a conversation or in its nightly reflection.",
+  },
+  actions: {
+    title: "Actions",
+    intro: "What Pris does: procedures that end in a result, such as a file, a filled form, a purchase, a changed device or a run script. Built-in ones ship with Pris and can be overridden.",
+    empty: "No action yet.",
+  },
+};
+
+async function renderSkills(seq, category, param) {
+  const meta = SKILL_CATEGORIES[category];
+  const loadSkills = async () => (await api("/api/admin/skills")).skills.filter((s) => s.category === category);
+  let skills = await loadSkills();
   if (seq !== renderSeq) return;
 
   let filterText = "";
   let unusedOnly = false;
-  let selectedName = skills.length > 0 ? skills[0].name : null;
+  let selectedName = param !== null ? param : skills.length > 0 ? skills[0].name : null;
 
-  const filterInput = el("input", { type: "search", placeholder: "Filter skills..." });
+  const filterInput = el("input", { type: "search", placeholder: `Filter ${meta.title.toLowerCase()}`, "aria-label": `Filter ${meta.title.toLowerCase()}` });
   const unusedCheck = el("input", { type: "checkbox" });
   const listScroll = el("div", { className: "list-scroll" });
   const wb = createWorkbench(
@@ -3740,7 +5247,7 @@ async function renderSkills(seq) {
         "div",
         { className: "list-controls field" },
         filterInput,
-        el("label", { className: "check-field" }, unusedCheck, el("span", { textContent: "Not used in 30 days" })),
+        check(unusedCheck, "Not used in 30 days", "For cleaning up: the ones no turn has loaded in the last 30 days, or ever. Built-in ones are left out."),
       ),
       listScroll,
     ),
@@ -3755,7 +5262,7 @@ async function renderSkills(seq) {
       // The cleanup filter. A built-in skill without an override cannot be disabled, so it is left out. null: never used.
       && (!unusedOnly || (!s.shipped && (s.last_used_at === null || s.last_used_at < cutoff))),
     );
-    if (visible.length === 0) listScroll.append(el("div", { className: "empty-state", textContent: "No skills match." }));
+    if (visible.length === 0) listScroll.append(el("div", { className: "empty-state", textContent: skills.length === 0 ? meta.empty : "Nothing matches." }));
     for (const s of visible) {
       const badges = [];
       if (s.shipped) badges.push(badge("built-in", "accent"));
@@ -3799,12 +5306,13 @@ async function renderSkills(seq) {
   }
 
   async function reload(name) {
-    ({ skills } = await api("/api/admin/skills"));
+    skills = await loadSkills();
     await openSkill(name);
   }
 
   async function openSkill(name) {
     selectedName = name;
+    setHash(`#${category}/${encodeURIComponent(name)}`);
     drawList();
     const url = `/api/admin/skills/${encodeURIComponent(name)}`;
     const s = await api(url);
@@ -3897,953 +5405,22 @@ async function renderSkills(seq) {
   });
 
   view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Skills" })),
-    el(
-      "div",
-      { className: "stack" },
-      el("div", { className: "inline-notice", textContent: "Frontmatter effort: is applied by the CLI; model: is applied by the harness for the main agent only." }),
-      wb.root,
+    pageHead(
+      meta.title,
+      meta.intro,
+      info("Every turn can load every skill that is on. A skill's frontmatter may set effort: and model: for the turn that loads it; model: applies to the main agent only. A skill switched off is loaded by nobody.", "skills"),
+      null,
     ),
+    wb.root,
   );
 
   drawList();
   if (selectedName !== null) await openSkill(selectedName);
-  else wb.empty("No skills installed.");
+  else wb.empty(meta.empty);
 }
 
 // ============================================================
-// Section 9: #config
-// ============================================================
-
-async function renderConfig(seq) {
-  let [cfg, envData, usersData] = await Promise.all([
-    api("/api/admin/config"),
-    api("/api/admin/env"),
-    api("/api/admin/user-names"),
-  ]);
-  if (seq !== renderSeq) return;
-  // A save re-renders this page under the same seq: end the previous render's sign-in poll loop.
-  runTeardowns();
-
-  // --- General card (timezone, session_reset, llm) ---
-  const tzInput = el("input", { type: "text", required: true, value: cfg.timezone });
-  const resetHour = el("input", { type: "number", min: "0", max: "23", required: true, value: String(cfg.session_reset.at_hour) });
-  const resetIdle = el("input", { type: "number", min: "1", required: true, value: String(cfg.session_reset.idle_minutes) });
-  const llmUrl = el("input", { type: "url", required: true, value: cfg.llm.base_url });
-  const llmKey = el("input", { type: "text", className: "mono", required: true, value: cfg.llm.api_key });
-  const llmEfforts = el("textarea", {
-    className: "mono",
-    placeholder: '{"glm-5.4": ["low", "high", "max"]}',
-    value: Object.keys(cfg.llm.efforts).length === 0 ? "" : JSON.stringify(cfg.llm.efforts, null, 2),
-  });
-  const genSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save general" });
-
-  const generalCard = el(
-    "form",
-    {
-      className: "card",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(genSaveBtn, async () => {
-          cfg = await api("/api/admin/config", {
-            method: "PUT",
-            body: {
-              timezone: tzInput.value.trim(),
-              session_reset: {
-                at_hour: Number(resetHour.value),
-                idle_minutes: Number(resetIdle.value),
-              },
-              llm: {
-                base_url: llmUrl.value.trim(),
-                api_key: llmKey.value,
-                efforts: llmEfforts.value.trim() === "" ? {} : JSON.parse(llmEfforts.value),
-              },
-            },
-          });
-          llmKey.value = cfg.llm.api_key;
-          showOk("General and LLM settings saved.");
-        });
-      },
-    },
-    el("div", { className: "card-head" }, el("h2", { textContent: "General & LLM" })),
-    el(
-      "div",
-      { className: "card-body form-grid" },
-      el("div", { className: "field" }, el("label", { textContent: "Timezone (IANA)" }), tzInput),
-      el("div", { className: "field" }, el("label", { textContent: "Session reset hour (0–23)" }), resetHour),
-      el("div", { className: "field" }, el("label", { textContent: "Session idle minutes" }), resetIdle),
-      el("div", { className: "field" }, el("label", { textContent: "LLM base URL" }), llmUrl),
-      el(
-        "div",
-        { className: "field" },
-        el("label", { textContent: "LLM API key" }),
-        llmKey,
-        el("span", { className: "hint", textContent: `Leave ${SECRET_MASK} to keep current key.` }),
-      ),
-      el(
-        "div",
-        { className: "field full" },
-        el("label", { textContent: "Efforts per model (JSON: model id -> accepted efforts)" }),
-        llmEfforts,
-        el("span", {
-          className: "hint",
-          textContent: "For models the gateway's /v1/models does not describe (capabilities.effort); an entry here wins. A turn runs an effort its model does not accept as the nearest one above, and the decision model only picks among accepted ones.",
-        }),
-      ),
-    ),
-    el("div", { className: "card-foot" }, genSaveBtn),
-  );
-
-  // --- Channels card (web, telegram, cron, voice + announce) ---
-  const webHost = el("input", { type: "text", required: true, value: cfg.web.host });
-  const webPort = el("input", { type: "number", required: true, value: String(cfg.web.port) });
-  const webTitle = el("input", { type: "text", required: true, value: cfg.web.title });
-  const webUrl = el("input", {
-    type: "url",
-    placeholder: "https://pris.example.com",
-    value: cfg.web.url !== null ? cfg.web.url : "",
-  });
-  const webExamples = el("textarea", {
-    placeholder: "One starter prompt per line",
-    value: cfg.web.examples.join("\n"),
-  });
-
-  const tgOn = cfg.telegram.enabled;
-  const tgEnabled = el("input", { type: "checkbox", checked: tgOn });
-  const tgToken = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.bot_token : "", placeholder: "Telegram bot token" });
-  const tgHome = el("input", { type: "text", className: "mono", value: tgOn ? cfg.telegram.home_channel : "", placeholder: "<chat_id> or <chat_id>:<topic_id>" });
-  const tgTopics = el("input", { type: "checkbox", checked: tgOn ? cfg.telegram.topics : true });
-  const tgFields = el(
-    "div",
-    { className: "form-grid", style: "margin-top:10px", hidden: !tgOn },
-    el("div", { className: "field" }, el("label", { textContent: "Bot token" }), tgToken),
-    el("div", { className: "field" }, el("label", { textContent: "Home channel" }), tgHome),
-    el("div", { className: "field full" }, el("label", { className: "check-field" }, tgTopics, el("span", { textContent: "Private chat topics (threaded mode; restart to apply)" }))),
-  );
-  tgEnabled.addEventListener("change", () => { tgFields.hidden = !tgEnabled.checked; });
-
-  const cronEnabled = el("input", { type: "checkbox", checked: cfg.cron.enabled });
-
-  const reflOn = cfg.reflection.enabled;
-  const reflEnabled = el("input", { type: "checkbox", checked: reflOn });
-  const reflAt = el("input", {
-    type: "time",
-    className: "mono",
-    value: cfg.reflection.at !== null ? cfg.reflection.at : "04:30",
-    required: reflOn,
-    disabled: !reflOn,
-  });
-  reflEnabled.addEventListener("change", () => {
-    reflAt.disabled = !reflEnabled.checked;
-    reflAt.required = reflEnabled.checked;
-  });
-  const reflRunBtn = el("button", {
-    type: "button",
-    className: "btn btn-ghost btn-sm",
-    textContent: "Run reflection now",
-    onClick: () => runAction(reflRunBtn, async () => {
-      await api("/api/admin/reflection/run", { method: "POST" });
-      showOk("Reflection started.");
-    }),
-  });
-
-  const voiceOn = cfg.voice.enabled;
-  const voiceEnabled = el("input", { type: "checkbox", checked: voiceOn });
-  const vHost = el("input", { type: "text", value: voiceOn ? cfg.voice.host : "127.0.0.1" });
-  const vPort = el("input", { type: "number", value: voiceOn ? String(cfg.voice.port) : "8645" });
-  const vKey = el("input", { type: "text", className: "mono", value: voiceOn ? cfg.voice.api_key : "" });
-  const vWait = el("input", { type: "number", step: "any", min: "0", value: voiceOn ? String(cfg.voice.wait_seconds) : "12" });
-  const vOpeners = el("textarea", {
-    placeholder: "One opener per line",
-    value: voiceOn ? cfg.voice.openers.join("\n") : "",
-  });
-
-  const vMerge = el("input", { type: "number", step: "any", min: "0", placeholder: "4", value: voiceOn && cfg.voice.merge_seconds !== null ? String(cfg.voice.merge_seconds) : "" });
-  const vConfirm = el("input", { type: "number", step: "any", min: "0", placeholder: "2", value: voiceOn && cfg.voice.confirm_seconds !== null ? String(cfg.voice.confirm_seconds) : "" });
-
-  const fuOn = voiceOn && cfg.voice.follow_up !== null;
-  const fuEnabled = el("input", { type: "checkbox", checked: fuOn });
-  const fuUrl = el("input", { type: "url", value: fuOn ? cfg.voice.follow_up.url : "" });
-  const fuHeaders = createKvEditor(fuOn ? cfg.voice.follow_up.headers : {}, {
-    keyPlaceholder: "Header name",
-    valuePlaceholder: "Header value",
-    addLabel: "Add header",
-  });
-  const fuBody = el("textarea", {
-    className: "mono",
-    value: fuOn ? JSON.stringify(cfg.voice.follow_up.body, null, 2) : JSON.stringify({ message: "{{message}}" }, null, 2),
-  });
-  const fuFields = el(
-    "div",
-    { className: "form-grid", style: "margin-top:10px", hidden: !fuOn },
-    el("div", { className: "field full" }, el("label", { textContent: "Follow-up webhook URL" }), fuUrl),
-    el("div", { className: "field full" }, el("label", { textContent: "Follow-up headers" }), fuHeaders),
-    el("div", { className: "field full" }, el("label", { textContent: "Follow-up body (JSON)" }), fuBody),
-  );
-
-  const annOn = voiceOn && cfg.voice.announce !== null;
-  const annEnabled = el("input", { type: "checkbox", checked: annOn });
-  const annUrl = el("input", { type: "url", value: annOn ? cfg.voice.announce.url : "" });
-  const annHeaders = createKvEditor(annOn ? cfg.voice.announce.headers : {}, {
-    keyPlaceholder: "Header name",
-    valuePlaceholder: "Header value",
-    addLabel: "Add header",
-  });
-  const annBody = el("textarea", {
-    className: "mono",
-    value: annOn ? JSON.stringify(cfg.voice.announce.body, null, 2) : JSON.stringify({ message: "{{message}}" }, null, 2),
-  });
-  const annFields = el(
-    "div",
-    { className: "form-grid", style: "margin-top:10px", hidden: !annOn },
-    el("div", { className: "field full" }, el("label", { textContent: "Announce webhook URL" }), annUrl),
-    el("div", { className: "field full" }, el("label", { textContent: "Announce headers" }), annHeaders),
-    el("div", { className: "field full" }, el("label", { textContent: "Announce body (JSON)" }), annBody),
-  );
-
-  const voiceFields = el(
-    "div",
-    { style: "margin-top:10px", hidden: !voiceOn },
-    el(
-      "div",
-      { className: "form-grid" },
-      el("div", { className: "field" }, el("label", { textContent: "Host" }), vHost),
-      el("div", { className: "field" }, el("label", { textContent: "Port" }), vPort),
-      el("div", { className: "field" }, el("label", { textContent: "API key" }), vKey),
-      el("div", { className: "field" }, el("label", { textContent: "Wait seconds" }), vWait),
-      el("div", { className: "field full" }, el("label", { textContent: "Openers (one per line, spoken at the start of every request)" }), vOpeners),
-      el("div", { className: "field" }, el("label", { textContent: "Merge seconds (blank = 4)" }), vMerge),
-      el("div", { className: "field" }, el("label", { textContent: "Confirm seconds (blank = 2)" }), vConfirm),
-    ),
-    el(
-      "div",
-      { style: "margin-top:12px" },
-      el("label", { className: "check-field" }, annEnabled, el("span", { textContent: "Enable late reply announce webhook" })),
-      annFields,
-    ),
-    el(
-      "div",
-      { style: "margin-top:12px" },
-      el("label", { className: "check-field" }, fuEnabled, el("span", { textContent: "Enable follow-up webhook (late reply ending with a question)" })),
-      fuFields,
-    ),
-  );
-  function syncVoice() {
-    const vOn = voiceEnabled.checked;
-    const aOn = annEnabled.checked;
-    voiceFields.hidden = !vOn;
-    vPort.disabled = !vOn;
-    vWait.disabled = !vOn;
-    annFields.hidden = !aOn;
-    annUrl.disabled = !vOn || !aOn;
-    fuFields.hidden = !fuEnabled.checked;
-  }
-  fuEnabled.addEventListener("change", syncVoice);
-  voiceEnabled.addEventListener("change", syncVoice);
-  annEnabled.addEventListener("change", syncVoice);
-  syncVoice();
-
-  const chSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save channels" });
-  const channelsCard = el(
-    "form",
-    {
-      className: "card",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(chSaveBtn, async () => {
-          const examples = webExamples.value.split("\n").map((s) => s.trim()).filter((s) => s !== "");
-          let voicePatch = { enabled: false };
-          if (voiceEnabled.checked) {
-            let announcePatch = null;
-            if (annEnabled.checked) {
-              let parsedBody;
-              try {
-                parsedBody = JSON.parse(annBody.value);
-              } catch (parseErr) {
-                throw new Error(`Voice announce body must be valid JSON: ${parseErr.message}`);
-              }
-              announcePatch = {
-                url: annUrl.value.trim(),
-                headers: annHeaders.readMap(),
-                body: parsedBody,
-              };
-            }
-            let followUpPatch = null;
-            if (fuEnabled.checked) {
-              let parsedFu;
-              try {
-                parsedFu = JSON.parse(fuBody.value);
-              } catch (parseErr) {
-                throw new Error(`Voice follow-up body must be valid JSON: ${parseErr.message}`);
-              }
-              followUpPatch = { url: fuUrl.value.trim(), headers: fuHeaders.readMap(), body: parsedFu };
-            }
-            voicePatch = {
-              enabled: true,
-              merge_seconds: vMerge.value === "" ? null : Number(vMerge.value),
-              confirm_seconds: vConfirm.value === "" ? null : Number(vConfirm.value),
-              follow_up: followUpPatch,
-              host: vHost.value.trim(),
-              port: Number(vPort.value),
-              api_key: vKey.value,
-              wait_seconds: Number(vWait.value),
-              openers: vOpeners.value.split("\n").map((s) => s.trim()).filter((s) => s !== ""),
-              announce: announcePatch,
-            };
-          }
-          const telegramPatch = tgEnabled.checked
-            ? {
-                enabled: true,
-                bot_token: tgToken.value,
-                home_channel: tgHome.value.trim(),
-                topics: tgTopics.checked,
-              }
-            : { enabled: false };
-
-          cfg = await api("/api/admin/config", {
-            method: "PUT",
-            body: {
-              web: {
-                host: webHost.value.trim(),
-                port: Number(webPort.value),
-                title: webTitle.value.trim(),
-                examples,
-                url: trimOrNull(webUrl.value.trim()),
-              },
-              telegram: telegramPatch,
-              cron: { enabled: cronEnabled.checked },
-              reflection: { enabled: reflEnabled.checked, at: reflAt.value.trim() },
-              voice: voicePatch,
-            },
-          });
-          showOk("Channel settings saved.");
-          await renderConfig(seq);
-        });
-      },
-    },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Channel connections" })),
-    el(
-      "div",
-      { className: "card-body" },
-      el("h3", { className: "subsection-title", textContent: "Web" }),
-      el(
-        "div",
-        { className: "form-grid" },
-        el("div", { className: "field" }, el("label", { textContent: "Host" }), webHost),
-        el("div", { className: "field" }, el("label", { textContent: "Port" }), webPort),
-        el("div", { className: "field" }, el("label", { textContent: "Title" }), webTitle),
-        el("div", { className: "field full" }, el("label", { textContent: "Public URL (links to the admin inbox from answers)" }), webUrl),
-        el("div", { className: "field full" }, el("label", { textContent: "Starter example prompts (one per line)" }), webExamples),
-      ),
-      el(
-        "div",
-        { className: "subsection" },
-        el("h3", { className: "subsection-title", textContent: "Telegram" }),
-        el("label", { className: "check-field" }, tgEnabled, el("span", { textContent: "Enable Telegram channel" })),
-        tgFields,
-      ),
-      el(
-        "div",
-        { className: "subsection" },
-        el("h3", { className: "subsection-title", textContent: "Cron" }),
-        el("label", { className: "check-field" }, cronEnabled, el("span", { textContent: "Enable cron scheduler (requires Telegram)" })),
-      ),
-      el(
-        "div",
-        { className: "subsection" },
-        el("h3", { className: "subsection-title", textContent: "Nightly reflection" }),
-        el(
-          "div",
-          { className: "head-actions", style: "justify-content:space-between" },
-          el("label", { className: "check-field" }, reflEnabled, el("span", { textContent: "Enable nightly reflection" })),
-          reflRunBtn,
-        ),
-        el(
-          "div",
-          { className: "form-grid", style: "margin-top:10px" },
-          el("div", { className: "field" }, el("label", { textContent: "Run time (24h, server timezone)" }), reflAt),
-        ),
-      ),
-      el(
-        "div",
-        { className: "subsection" },
-        el("h3", { className: "subsection-title", textContent: "Voice" }),
-        el("label", { className: "check-field" }, voiceEnabled, el("span", { textContent: "Enable voice channel" })),
-        voiceFields,
-      ),
-    ),
-    el("div", { className: "card-foot" }, chSaveBtn),
-  );
-
-  // --- Webhook channel card ---
-  const whOn = cfg.webhook.enabled;
-  const whEnabled = el("input", { type: "checkbox", checked: whOn });
-  const whHost = el("input", { type: "text", value: whOn ? cfg.webhook.host : "127.0.0.1" });
-  const whPort = el("input", { type: "number", value: whOn ? String(cfg.webhook.port) : "8650" });
-  const whHooksHost = el("div", { className: "stack" });
-  const hookRows = [];
-  function addHook(name, hook) {
-    const nameInput = el("input", { type: "text", className: "mono", value: name, placeholder: "hook name" });
-    const pathHint = el("span", { className: "muted mono" });
-    const syncPath = () => { pathHint.textContent = `POST /hook/${nameInput.value.trim()}`; };
-    nameInput.addEventListener("input", syncPath);
-    syncPath();
-    const token = el("input", { type: "text", className: "mono", value: hook.token });
-    const userSel = el(
-      "select",
-      null,
-      usersData.users.map((u) =>
-        el("option", { value: u.name, textContent: u.name, selected: u.name.toLowerCase() === hook.user.toLowerCase() }),
-      ),
-    );
-    const tpl = el("textarea", { className: "mono", value: hook.prompt_template });
-    const toTg = el("input", { type: "checkbox", checked: hook.announce_to_telegram });
-    const block = el(
-      "div",
-      { className: "hook-block form-grid" },
-      el("div", { className: "field" }, el("label", { textContent: "Name" }), nameInput, pathHint),
-      el("div", { className: "field" }, el("label", { textContent: "Bearer token" }), token),
-      el("div", { className: "field" }, el("label", { textContent: "User" }), userSel),
-      el("div", { className: "field full" }, el("label", { textContent: "Prompt template ({{body}} = JSON request body)" }), tpl),
-      el("div", { className: "field" }, el("label", { className: "check-field" }, toTg, el("span", { textContent: "Announce reply to Telegram admin" }))),
-      el("div", { className: "field" }, el("button", {
-        type: "button",
-        className: "btn btn-ghost btn-sm",
-        textContent: "Remove hook",
-        onClick: () => {
-          block.remove();
-          hookRows.splice(hookRows.indexOf(row), 1);
-        },
-      })),
-    );
-    const row = { block, nameInput, token, userSel, tpl, toTg };
-    hookRows.push(row);
-    whHooksHost.append(block);
-  }
-  if (whOn) for (const [n, h] of Object.entries(cfg.webhook.hooks)) addHook(n, h);
-  const whAddBtn = el("button", {
-    type: "button",
-    className: "btn btn-ghost btn-sm",
-    textContent: "Add hook",
-    onClick: () => addHook("", { token: "", user: usersData.users[0].name, prompt_template: "{{body}}", announce_to_telegram: false }),
-  });
-  const whFields = el(
-    "div",
-    { style: "margin-top:10px", hidden: !whOn },
-    el(
-      "div",
-      { className: "form-grid" },
-      el("div", { className: "field" }, el("label", { textContent: "Host" }), whHost),
-      el("div", { className: "field" }, el("label", { textContent: "Port" }), whPort),
-    ),
-    whHooksHost,
-    el("div", { style: "margin-top:10px" }, whAddBtn),
-  );
-  whEnabled.addEventListener("change", () => { whFields.hidden = !whEnabled.checked; });
-  const whRecent = el("div", { className: "stack" });
-  const whRecentData = await api("/api/admin/history?source=webhook&limit=5");
-  if (seq !== renderSeq) return;
-  for (const c of whRecentData.conversations) {
-    whRecent.append(
-      el(
-        "div",
-        { className: "badge-row" },
-        badge(c.source, "accent"),
-        el("a", { href: `#history/${encodeURIComponent(c.id)}`, className: "mono", textContent: c.id.slice(0, 12) }),
-        el("span", { textContent: c.title !== null ? c.title : "" }),
-      ),
-    );
-  }
-  const whSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save webhook" });
-  const webhookCard = el(
-    "form",
-    {
-      className: "card",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(whSaveBtn, async () => {
-          let patch = { enabled: false };
-          if (whEnabled.checked) {
-            const hooks = {};
-            for (const r of hookRows) {
-              hooks[r.nameInput.value.trim()] = {
-                token: r.token.value,
-                user: r.userSel.value,
-                prompt_template: r.tpl.value,
-                announce_to_telegram: r.toTg.checked,
-              };
-            }
-            patch = { enabled: true, host: whHost.value.trim(), port: Number(whPort.value), hooks };
-          }
-          cfg = await api("/api/admin/config", { method: "PUT", body: { webhook: patch } });
-          showOk("Webhook settings saved.");
-          await renderConfig(seq);
-        });
-      },
-    },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Webhook channel" })),
-    el(
-      "div",
-      { className: "card-body" },
-      el("label", { className: "check-field" }, whEnabled, el("span", { textContent: "Enable webhook channel" })),
-      whFields,
-      el("h3", { className: "subsection-title", textContent: "Recent webhook conversations" }),
-      whRecentData.conversations.length === 0 ? el("div", { className: "muted", textContent: "None yet." }) : whRecent,
-    ),
-    el("div", { className: "card-foot" }, whSaveBtn),
-  );
-
-  // --- Browser card ---
-  const brOn = cfg.browser.enabled;
-  const brEnabled = el("input", { type: "checkbox", checked: brOn });
-  const brUrl = el("input", { type: "url", value: brOn ? cfg.browser.novnc_url : "" });
-  const brPass = el("input", { type: "text", className: "mono", value: brOn && cfg.browser.vnc_password !== null ? cfg.browser.vnc_password : "" });
-  const brFields = el(
-    "div",
-    { className: "form-grid", style: "margin-top:10px", hidden: !brOn },
-    el("div", { className: "field full" }, el("label", { textContent: "noVNC URL" }), brUrl),
-    el("div", { className: "field full" }, el("label", { textContent: "VNC password (blank = none)" }), brPass),
-  );
-  brEnabled.addEventListener("change", () => { brFields.hidden = !brEnabled.checked; });
-  const brSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save browser" });
-  const browserCard = el(
-    "form",
-    {
-      className: "card",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(brSaveBtn, async () => {
-          const patch = brEnabled.checked
-            ? { enabled: true, novnc_url: brUrl.value.trim(), vnc_password: trimOrNull(brPass.value) }
-            : { enabled: false };
-          cfg = await api("/api/admin/config", { method: "PUT", body: { browser: patch } });
-          showOk("Browser settings saved.");
-          await renderConfig(seq);
-        });
-      },
-    },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Browser (noVNC)" })),
-    el("div", { className: "card-body" }, el("label", { className: "check-field" }, brEnabled, el("span", { textContent: "Show noVNC browser tab" })), brFields),
-    el("div", { className: "card-foot" }, brSaveBtn),
-  );
-
-  // --- Speech card (groq, elevenlabs) ---
-  const speechOn = cfg.speech.enabled;
-  const spEnabled = el("input", { type: "checkbox", checked: speechOn });
-  const spGroqKey = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.groq_api_key !== null ? cfg.speech.groq_api_key : "" });
-  const spGroqModel = el("input", { type: "text", value: speechOn && cfg.speech.groq_stt_model !== null ? cfg.speech.groq_stt_model : "" });
-  const spLang = el("input", { type: "text", value: speechOn && cfg.speech.stt_language !== null ? cfg.speech.stt_language : "", placeholder: "Auto-detect when blank" });
-  const spElKey = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.elevenlabs_api_key !== null ? cfg.speech.elevenlabs_api_key : "" });
-  const spElVoice = el("input", { type: "text", className: "mono", value: speechOn && cfg.speech.elevenlabs_voice_id !== null ? cfg.speech.elevenlabs_voice_id : "" });
-  const spElModel = el("input", { type: "text", value: speechOn && cfg.speech.elevenlabs_model_id !== null ? cfg.speech.elevenlabs_model_id : "" });
-  const spFields = el(
-    "div",
-    { className: "form-grid", style: "margin-top:12px", hidden: !speechOn },
-    el("div", { className: "field" }, el("label", { textContent: "Groq API key" }), spGroqKey),
-    el("div", { className: "field" }, el("label", { textContent: "Groq STT model" }), spGroqModel),
-    el("div", { className: "field" }, el("label", { textContent: "STT language" }), spLang),
-    el("div", { className: "field" }, el("label", { textContent: "ElevenLabs API key" }), spElKey),
-    el("div", { className: "field" }, el("label", { textContent: "ElevenLabs voice ID" }), spElVoice),
-    el("div", { className: "field" }, el("label", { textContent: "ElevenLabs model ID" }), spElModel),
-  );
-  spEnabled.addEventListener("change", () => { spFields.hidden = !spEnabled.checked; });
-
-  const spSaveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: "Save speech" });
-  const speechCard = el(
-    "form",
-    {
-      className: "card",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(spSaveBtn, async () => {
-          const speechPatch = spEnabled.checked
-            ? {
-                enabled: true,
-                groq_api_key: trimOrNull(spGroqKey.value),
-                groq_stt_model: trimOrNull(spGroqModel.value),
-                stt_language: trimOrNull(spLang.value),
-                elevenlabs_api_key: trimOrNull(spElKey.value),
-                elevenlabs_voice_id: trimOrNull(spElVoice.value),
-                elevenlabs_model_id: trimOrNull(spElModel.value),
-              }
-            : { enabled: false };
-          cfg = await api("/api/admin/config", { method: "PUT", body: { speech: speechPatch } });
-          showOk("Speech settings saved.");
-          await renderConfig(seq);
-        });
-      },
-    },
-    el("div", { className: "card-head" }, el("h2", { textContent: "Speech" })),
-    el(
-      "div",
-      { className: "card-body" },
-      el("label", { className: "check-field" }, spEnabled, el("span", { textContent: "Enable speech (STT / TTS)" })),
-      spFields,
-    ),
-    el("div", { className: "card-foot" }, spSaveBtn),
-  );
-
-  // --- MCP servers card ---
-  const mcpFormHost = el("div");
-  const mcpListHost = el("div");
-
-  function rawMcpMap() {
-    const out = {};
-    for (const [name, entry] of Object.entries(cfg.mcp_servers)) {
-      out[name] = { ...entry.spec };
-    }
-    return out;
-  }
-
-  function openMcpForm(editName) {
-    const isEdit = editName !== null;
-    const spec = isEdit ? cfg.mcp_servers[editName].spec : {};
-    // Transport is stdio when command is present, otherwise explicit spec.type (http/sse).
-    const initialTransport = !isEdit ? "stdio" : ("command" in spec ? "stdio" : spec.type);
-
-    const nameInput = el("input", { type: "text", required: true, disabled: isEdit, value: isEdit ? editName : "", placeholder: "my-server" });
-    const transports = ["stdio", "http", "sse"];
-    if (!transports.includes(initialTransport)) transports.push(initialTransport);
-    const transportSelect = el(
-      "select",
-      null,
-      transports.map((t) => el("option", { value: t, textContent: t })),
-    );
-    transportSelect.value = initialTransport;
-
-    const cmdInput = el("input", { type: "text", className: "mono", value: "command" in spec ? spec.command : "" });
-    const argsInput = el("textarea", {
-      className: "mono",
-      placeholder: "One argument per line",
-      value: Array.isArray(spec.args) ? spec.args.join("\n") : "",
-    });
-    const envEditor = createKvEditor(spec.env !== undefined && spec.env !== null ? spec.env : {}, {
-      keyPlaceholder: "ENV_KEY",
-      valuePlaceholder: "Value",
-      addLabel: "Add env var",
-    });
-
-    const urlInput = el("input", { type: "url", className: "mono", value: "url" in spec ? spec.url : "" });
-    const headersEditor = createKvEditor(spec.headers !== undefined && spec.headers !== null ? spec.headers : {}, {
-      keyPlaceholder: "Header",
-      valuePlaceholder: "Value",
-      addLabel: "Add header",
-    });
-
-    // subagent defaults to true when omitted (matching pris/core/agent.py and pris/core/status.py).
-    const subagentCheck = el("input", { type: "checkbox", checked: spec.subagent !== false });
-
-    const stdioBox = el(
-      "div",
-      { className: "form-grid full" },
-      el("div", { className: "field full" }, el("label", { textContent: "Command" }), cmdInput),
-      el("div", { className: "field full" }, el("label", { textContent: "Arguments (one per line)" }), argsInput),
-      el("div", { className: "field full" }, el("label", { textContent: "Environment variables" }), envEditor),
-    );
-    const remoteBox = el(
-      "div",
-      { className: "form-grid full" },
-      el("div", { className: "field full" }, el("label", { textContent: "URL" }), urlInput),
-      el("div", { className: "field full" }, el("label", { textContent: "Headers" }), headersEditor),
-    );
-
-    function syncTransport() {
-      const isStdio = transportSelect.value === "stdio";
-      stdioBox.hidden = !isStdio;
-      remoteBox.hidden = isStdio;
-      urlInput.disabled = isStdio;
-    }
-    transportSelect.addEventListener("change", syncTransport);
-    syncTransport();
-
-    const saveBtn = el("button", { type: "submit", className: "btn btn-primary", textContent: isEdit ? "Save server" : "Add server" });
-    const form = el(
-      "form",
-      {
-        className: "subsection",
-        onSubmit: (e) => {
-          e.preventDefault();
-          runAction(saveBtn, async () => {
-            const srvName = isEdit ? editName : nameInput.value.trim();
-            if (srvName === "" || srvName === "pris") throw new Error("Invalid MCP server name.");
-            const nextSpec = {};
-            if (isEdit) {
-              const managed = new Set(["command", "args", "env", "type", "url", "headers", "subagent"]);
-              for (const [k, v] of Object.entries(spec)) {
-                if (!managed.has(k)) nextSpec[k] = v;
-              }
-            }
-            if (transportSelect.value === "stdio") {
-              const cmd = cmdInput.value.trim();
-              if (cmd === "") throw new Error("Command is required for stdio server.");
-              nextSpec.command = cmd;
-              const args = argsInput.value.split("\n").map((s) => s.trim()).filter((s) => s !== "");
-              if (args.length > 0) nextSpec.args = args;
-              const envMap = envEditor.readMap();
-              if (Object.keys(envMap).length > 0) nextSpec.env = envMap;
-            } else {
-              const u = urlInput.value.trim();
-              if (u === "") throw new Error("URL is required for remote server.");
-              nextSpec.type = transportSelect.value;
-              nextSpec.url = u;
-              const hdrMap = headersEditor.readMap();
-              if (Object.keys(hdrMap).length > 0) nextSpec.headers = hdrMap;
-            }
-            nextSpec.subagent = subagentCheck.checked;
-
-            const map = rawMcpMap();
-            map[srvName] = nextSpec;
-            cfg = await api("/api/admin/config", { method: "PUT", body: { mcp_servers: map } });
-            showOk(`Saved MCP server "${srvName}".`);
-            mcpFormHost.replaceChildren();
-            drawMcpTable();
-          });
-        },
-      },
-      el("h3", { className: "subsection-title", textContent: isEdit ? `Edit MCP server: ${editName}` : "Add MCP server" }),
-      el(
-        "div",
-        { className: "form-grid" },
-        el("div", { className: "field" }, el("label", { textContent: "Name" }), nameInput),
-        el("div", { className: "field" }, el("label", { textContent: "Transport" }), transportSelect),
-        stdioBox,
-        remoteBox,
-        el("div", { className: "field" }, el("label", { className: "check-field" }, subagentCheck, el("span", { textContent: "Available to subagent" }))),
-      ),
-      el(
-        "div",
-        { className: "head-actions", style: "margin-top:12px;justify-content:flex-end" },
-        el("button", { type: "button", className: "btn btn-ghost", textContent: "Cancel", onClick: () => mcpFormHost.replaceChildren() }),
-        saveBtn,
-      ),
-    );
-    mcpFormHost.replaceChildren(form);
-    (isEdit ? transportSelect : nameInput).focus();
-  }
-
-  function drawMcpTable() {
-    const entries = Object.entries(cfg.mcp_servers);
-    if (entries.length === 0) {
-      mcpListHost.replaceChildren(el("div", { className: "empty-state", textContent: "No external MCP servers configured." }));
-      return;
-    }
-    const rows = entries.map(([name, info]) => {
-      const spec = info.spec;
-      const transport = "command" in spec ? "stdio" : ("type" in spec ? spec.type : "unknown");
-      const endpoint = "command" in spec ? spec.command : ("url" in spec ? spec.url : "—");
-      const flags = [];
-      if (spec.subagent !== false) flags.push(badge("subagent", "muted"));
-
-      const delBtn = el("button", {
-        type: "button",
-        className: "btn btn-danger btn-sm",
-        textContent: "Remove",
-        onClick: () => {
-          if (!confirm(`Remove MCP server "${name}"?`)) return;
-          runAction(delBtn, async () => {
-            const map = rawMcpMap();
-            delete map[name];
-            cfg = await api("/api/admin/config", { method: "PUT", body: { mcp_servers: map } });
-            showOk(`Removed MCP server "${name}".`);
-            mcpFormHost.replaceChildren();
-            drawMcpTable();
-          });
-        },
-      });
-
-      return el(
-        "tr",
-        null,
-        el("td", { className: "mono", textContent: name }),
-        el("td", { className: "mono muted", textContent: transport }),
-        el("td", { className: "mono", style: "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: endpoint, textContent: endpoint }),
-        el("td", null, flags.length > 0 ? el("div", { className: "badge-row" }, flags) : el("span", { className: "muted", textContent: "—" })),
-        el(
-          "td",
-          null,
-          el(
-            "div",
-            { className: "badge-row" },
-            stateBadge(info.state),
-            info.error !== null ? el("span", { className: "mono", style: "color:var(--err-ink);font-size:.78rem", textContent: info.error }) : null,
-          ),
-        ),
-        el(
-          "td",
-          { className: "actions" },
-          el(
-            "div",
-            { className: "actions-inner" },
-            el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Edit", onClick: () => openMcpForm(name) }),
-            delBtn,
-          ),
-        ),
-      );
-    });
-    mcpListHost.replaceChildren(
-      el(
-        "div",
-        { className: "table-wrap" },
-        el(
-          "table",
-          { className: "admin-table" },
-          el(
-            "thead",
-            null,
-            el(
-              "tr",
-              null,
-              el("th", { textContent: "Name" }),
-              el("th", { textContent: "Type" }),
-              el("th", { textContent: "Command / URL" }),
-              el("th", { textContent: "Flags" }),
-              el("th", { textContent: "Runtime state" }),
-              el("th", { className: "actions", textContent: "Actions" }),
-            ),
-          ),
-          el("tbody", null, rows),
-        ),
-      ),
-    );
-  }
-
-  const mcpCard = el(
-    "section",
-    { className: "card" },
-    el(
-      "div",
-      { className: "card-head" },
-      el("h2", { textContent: "MCP servers" }),
-      el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Add server", onClick: () => openMcpForm(null) }),
-    ),
-    mcpListHost,
-    el("div", { className: "card-body", style: "padding-top:0" }, mcpFormHost),
-  );
-  drawMcpTable();
-
-  // --- .env variables card ---
-  const envTableHost = el("div");
-  const newEnvKey = el("input", { type: "text", className: "mono", required: true, placeholder: "VAR_NAME" });
-  const newEnvVal = el("input", { type: "password", className: "mono", required: true, placeholder: "Value" });
-  const addEnvBtn = el("button", { type: "submit", className: "btn btn-primary btn-sm", textContent: "Add variable" });
-
-  function drawEnvTable() {
-    if (envData.entries.length === 0) {
-      envTableHost.replaceChildren(el("div", { className: "empty-state", textContent: "No .env variables configured." }));
-      return;
-    }
-    const rows = envData.entries.map((entry) => {
-      const valInput = el("input", { type: "password", className: "inline-input mono", value: entry.value, "aria-label": `Value for ${entry.key}` });
-      const saveBtn = el("button", {
-        type: "button",
-        className: "btn btn-ghost btn-sm",
-        textContent: "Update",
-        onClick: () => runAction(saveBtn, async () => {
-          await api(`/api/admin/env/${encodeURIComponent(entry.key)}`, { method: "PUT", body: { value: valInput.value } });
-          envData = await api("/api/admin/env");
-          showOk(`Updated ${entry.key}.`);
-          drawEnvTable();
-        }),
-      });
-      const delBtn = el("button", {
-        type: "button",
-        className: "btn btn-danger btn-sm",
-        textContent: "Delete",
-        onClick: () => {
-          if (!confirm(`Delete .env variable "${entry.key}"?`)) return;
-          runAction(delBtn, async () => {
-            await api(`/api/admin/env/${encodeURIComponent(entry.key)}`, { method: "DELETE" });
-            envData = await api("/api/admin/env");
-            showOk(`Deleted ${entry.key}.`);
-            drawEnvTable();
-          });
-        },
-      });
-      return el(
-        "tr",
-        null,
-        el("td", { className: "mono", textContent: entry.key }),
-        el("td", null, valInput),
-        el("td", { className: "muted mono", textContent: `${entry.length} chars` }),
-        el("td", { className: "actions" }, el("div", { className: "actions-inner" }, saveBtn, delBtn)),
-      );
-    });
-    envTableHost.replaceChildren(
-      el(
-        "div",
-        { className: "table-wrap" },
-        el(
-          "table",
-          { className: "admin-table" },
-          el(
-            "thead",
-            null,
-            el(
-              "tr",
-              null,
-              el("th", { textContent: "Key" }),
-              el("th", { textContent: "Value (masked)" }),
-              el("th", { textContent: "Length" }),
-              el("th", { className: "actions", textContent: "Actions" }),
-            ),
-          ),
-          el("tbody", null, rows),
-        ),
-      ),
-    );
-  }
-
-  const addEnvForm = el(
-    "form",
-    {
-      className: "card-body form-grid",
-      style: "border-top:1px solid var(--line-soft);align-items:end",
-      onSubmit: (e) => {
-        e.preventDefault();
-        runAction(addEnvBtn, async () => {
-          const k = newEnvKey.value.trim();
-          await api(`/api/admin/env/${encodeURIComponent(k)}`, { method: "PUT", body: { value: newEnvVal.value } });
-          newEnvKey.value = "";
-          newEnvVal.value = "";
-          envData = await api("/api/admin/env");
-          showOk(`Saved ${k} in .env.`);
-          drawEnvTable();
-        });
-      },
-    },
-    el("div", { className: "field" }, el("label", { textContent: "New key" }), newEnvKey),
-    el("div", { className: "field" }, el("label", { textContent: "Value" }), newEnvVal),
-    el("div", { className: "field" }, addEnvBtn),
-  );
-
-  const envCard = el(
-    "section",
-    { className: "card" },
-    el("div", { className: "card-head" }, el("h2", { textContent: ".env variables" })),
-    envTableHost,
-    addEnvForm,
-  );
-  drawEnvTable();
-
-  view.replaceChildren(
-    el("div", { className: "page-head" }, el("h1", { textContent: "Config" })),
-    el(
-      "div",
-      { className: "stack" },
-      el("div", { className: "inline-notice", textContent: "Port, channel, token, and .env changes take effect on restart. Secrets remain masked as •••••••• unless replaced." }),
-      generalCard,
-      channelsCard,
-      webhookCard,
-      browserCard,
-      speechCard,
-      mcpCard,
-      envCard,
-    ),
-  );
-}
-
-// ============================================================
-// Section 10: #logs
+// Section 11: #logs
 // ============================================================
 
 async function renderLogs(seq) {
@@ -5005,7 +5582,7 @@ async function renderLogs(seq) {
 }
 
 // ============================================================
-// #usage, #memory
+// Section 12: #usage
 // ============================================================
 
 const fmtInt = (n) => n.toLocaleString("en-US");
@@ -5088,83 +5665,32 @@ async function renderUsage(seq) {
   await load();
 }
 
-async function renderMemory(seq) {
-  const fileUrl = (name) => `/api/admin/memory/${encodeURIComponent(name)}`;
-  let listing = await api("/api/admin/memory");
-  if (seq !== renderSeq) return;
-  let selected = listing.files.length > 0 ? listing.files[0].name : null;
-
-  const listScroll = el("div", { className: "list-scroll" });
-
-  function sizeLabel(n) {
-    return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
-  }
-
-  function drawList() {
-    listScroll.replaceChildren();
-    for (const f of listing.files) {
-      listScroll.append(
-        el(
-          "button",
-          {
-            type: "button",
-            className: "list-btn",
-            "aria-current": f.name === selected ? "true" : "false",
-            onClick: () => {
-              if (wb.confirmDiscard()) selectFile(f.name).catch(showError);
-            },
-          },
-          el("div", { className: "list-btn-top" }, el("span", { className: "list-btn-title mono", textContent: f.name }), badge(sizeLabel(f.size), "muted")),
-        ),
-      );
-    }
-  }
-
-  async function refreshListing() {
-    listing = await api("/api/admin/memory");
-    drawList();
-  }
-
-  async function selectFile(name) {
-    selected = name;
-    drawList();
-    const f = await api(fileUrl(name));
-    if (seq !== renderSeq) return;
-    await openEditor(name, f.content);
-  }
-
-  async function openEditor(name, content) {
-    await wb.open({
-      title: name,
-      badges: [],
-      note: null,
-      content,
-      readOnly: false,
-      saveLabel: "Save",
-      actions: [],
-      history: { kind: "memory", name },
-      historyEmptyText: "No changes recorded yet.",
-      base: null,
-      save: async (text) => {
-        const res = await api(fileUrl(name), { method: "PUT", body: { content: text } });
-        return res.commit !== null ? `Saved ${name} (${res.commit.slice(0, 7)}).` : `No changes in ${name}.`;
-      },
-      reload: async () => {
-        await refreshListing();
-        await selectFile(name);
-      },
-    });
-  }
-
-  const wb = createWorkbench("memory", el("section", { className: "card list-panel" }, listScroll));
-  view.replaceChildren(el("div", { className: "page-head" }, el("h1", { textContent: "Memory" })), wb.root);
-  drawList();
-  if (selected !== null) await selectFile(selected);
-}
-
 // ============================================================
 // Router & bootstrap
 // ============================================================
+
+const ROUTES = {
+  status: renderStatus,
+  history: renderHistory,
+  usage: renderUsage,
+  logs: renderLogs,
+  inbox: renderInbox,
+  persona: renderPersona,
+  prompts: renderPrompts,
+  knowledge: (seq, param) => renderSkills(seq, "knowledge", param),
+  actions: (seq, param) => renderSkills(seq, "actions", param),
+  web: renderWebChannel,
+  telegram: renderTelegramChannel,
+  voice: renderVoiceChannel,
+  webhooks: renderWebhooksChannel,
+  schedule: renderSchedule,
+  reflection: renderReflectionChannel,
+  setup: renderOverview,
+  models: renderModels,
+  integrations: renderIntegrations,
+  users: renderUsers,
+  system: renderSystem,
+};
 
 function closeMobileNav() {
   document.body.classList.remove("nav-open");
@@ -5178,12 +5704,24 @@ menuBtn.addEventListener("click", () => {
 navScrim.addEventListener("click", closeMobileNav);
 nav.addEventListener("click", closeMobileNav);
 
+// A page that names its open item in the address (a prompt, a profile) does it without a navigation.
+function setHash(hash) {
+  history.replaceState(null, "", hash);
+  currentHash = hash;
+}
+
 async function navigate() {
+  if (unsaved !== null && unsaved() && !confirm("Discard unsaved changes?")) {
+    // Stay: put the address back to the page that is still open.
+    history.replaceState(null, "", currentHash);
+    return;
+  }
   runTeardowns();
   clearBanner();
   closeMobileNav();
 
   const seq = ++renderSeq;
+  currentHash = location.hash;
   const rawHash = location.hash.replace(/^#/, "");
   const slash = rawHash.indexOf("/");
   const route = rawHash === "" ? "status" : (slash === -1 ? rawHash : rawHash.slice(0, slash));
@@ -5195,30 +5733,26 @@ async function navigate() {
 
   view.replaceChildren(el("div", { className: "empty-state", textContent: "Loading..." }));
 
+  if (!Object.hasOwn(ROUTES, route)) {
+    showBanner("error", `There is no section #${route}.`);
+    view.replaceChildren(el(
+      "p",
+      { className: "head-actions" },
+      el("a", { href: "#status", className: "btn btn-primary", textContent: "Go to Status" }),
+      el("a", { href: "#setup", className: "btn", textContent: "Setup overview" }),
+    ));
+    return;
+  }
   try {
-    switch (route) {
-      case "status": await renderStatus(seq); break;
-      case "users": await renderUsers(seq, param); break;
-      case "models": await renderModels(seq); break;
-      case "channels": await renderChannels(seq); break;
-      case "prompts": await renderPrompts(seq); break;
-      case "usage": await renderUsage(seq); break;
-      case "memory": await renderMemory(seq); break;
-      case "history": await renderHistory(seq, param); break;
-      case "cron": await renderCron(seq); break;
-      case "inbox": await renderInbox(seq); break;
-      case "brain": await renderBrain(seq, param); break;
-      case "skills": await renderSkills(seq); break;
-      case "config": await renderConfig(seq); break;
-      case "logs": await renderLogs(seq); break;
-      default:
-        showBanner("error", `Unknown section: #${route}`);
-        view.replaceChildren(el("p", null, el("a", { href: "#status", className: "btn btn-primary", textContent: "Go to Status" })));
-    }
+    await ROUTES[route](seq, param);
   } catch (err) {
     showError(err);
   }
 }
+
+window.addEventListener("beforeunload", (e) => {
+  if (unsaved !== null && unsaved()) e.preventDefault();
+});
 
 async function syncMe() {
   me = await api("/api/admin/me");
@@ -5235,6 +5769,7 @@ async function syncMe() {
     browserLink.href = target;
   }
   await syncInboxCount();
+  await syncChannelDots();
 }
 
 async function boot() {

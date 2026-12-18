@@ -44,7 +44,7 @@ Python package `pris/`:
 - `pris/channels/web/identity.py`: `pris_session` cookie, `require_session` (session plus actor of every chat route), `/api/me`, `/api/session`, `/api/link-code`, `/api/browser`.
 - `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).
 - `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).
-- `pris/channels/web/static/admin/`: admin panel hash-routed SPA (tabs include `#usage`, `#memory`, `#inbox`; `index.html`, `admin.css`, `admin.js`).
+- `pris/channels/web/static/admin/`: admin panel hash-routed SPA, one page per thing (`#inbox`, `#prompts`, a page per channel such as `#voice`, `#models`; `index.html`, `admin.css`, `admin.js`).
 - `pris/channels/telegram/bot.py`: aiogram bot, user auth, commands, inline keyboards, turn delivery (`deliver_turn_to_chat`, `run_continuation`), DM threaded-mode topics (`_open_topic`: a message in "All" opens a named topic).
 - `pris/channels/telegram/topics.py`: topic titles from the `chat` subagent model (`generate_topic_title`, `prompts/topic-title.md`).
 - `pris/channels/telegram/format.py`: answers as Telegram Rich Markdown, chunking, admin notices.
