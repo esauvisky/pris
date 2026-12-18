@@ -40,6 +40,13 @@ Every new feature or setting ships with its admin panel control; without one it 
 
 Keep shared logic (turn lifecycle, slash commands, persistence, config, speech) in `pris/core/`. If a feature genuinely does not apply to a surface (e.g. spoken voice has no slash commands), state why explicitly.
 
+## Decision Model and Abliterated Model in New Work
+
+Every new feature, skill and cron job considers both, and works without either:
+
+- **Decision model** (a fast classifier, see Decision Model): a step that only has to choose (is this worth doing, which route, which option, is it finished) asks it first, and an LLM turn is spent only on what passes a threshold. Harness code adds a use to `config.json["decision"]` (null turns it off and the old rule applies) with its own switch and threshold in the admin Decision model card, and asks through `decision.ask` with its state and criteria in `prompts/`. Turns, skills and cron prompts call `mcp__pris__classify`. A use is never required: with it off, or without the `decision` section, the feature behaves as before.
+- **Abliterated model** (see Abliterated model): what a filtered model would refuse, hedge on or misread runs on the agent profile's `abliterated_model`. Harness code starts the turn with `start_or_steer(..., abliterated=True)` behind `decision.needs_abliterated` or a use of its own; a skill sets `model:` to it; a cron job sets its `model` to it. Without `abliterated_model` the normal model runs.
+
 ## Interactive Visual Selectors
 
 Always prefer native button/pill selectors whenever presenting selectable lists or asking the user to choose among discrete options (commands like `/model` and `/effort`, or agent-driven clarifying questions via `mcp__pris__ask_user`):
