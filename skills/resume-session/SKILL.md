@@ -9,7 +9,7 @@ The harness starts this turn for `/resume [query]`. The prompt gives the query (
 
 1. **Collect candidates.**
    - The recent sessions listed in the prompt.
-   - With a query, `mcp__pris__session_search`. A match needs every word of the search, so run several short searches: the whole query, each distinctive word alone, and translations and synonyms in Portuguese and English (`voz` / `voice` / `tts`, `nabu` / `satellite`). Several searches in one step is fine.
+   - With a query, `mcp__pris__session_search`. A match needs every word of the search, so run several short searches: the whole query, each distinctive word alone, and translations and synonyms in the languages the household uses (a word for voice in each language, `voice` / `tts`). Several searches in one step is fine.
 2. **Rank** the candidates by how likely each is the session the person means: the query against the title and the matched snippets first, how many searches hit it second, recency last. Without a query, rank by recency. Drop the clearly unrelated ones.
 3. **No candidate:** answer that nothing matched the query, in one line, and stop. Do not call `mcp__pris__ask_user`.
 4. **Ask** with `mcp__pris__ask_user`: question `which session?`, options the top candidates (up to 6), most likely first, even when there is only one. Each label is `<title> · <dd/mm>` (the date of its last activity), at most 60 characters and unique. Remember which conversation id each label stands for.
