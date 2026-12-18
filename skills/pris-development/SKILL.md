@@ -16,7 +16,7 @@ Top-level under `$PRIS_ROOT/src`:
 - `AGENTS.md`: harness architecture, import boundaries, and coding rules.
 - `pyproject.toml`: package metadata, dependencies, and package data (`pris` static assets, `prompts`, `templates`, `skills`).
 - `config.example.json`: non-secret configuration template copied by `pris init`.
-- `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`) and standalone restart/rollback helper (`pris-restart`).
+- `deploy/`: systemd unit templates (`pris.service`, `pris-browser.service`), standalone restart/rollback helper (`pris-restart`) and the browser session script `pris-browser.service` runs (`browser-session.sh`).
 - `prompts/`: shipped terse English default prompts (`harness.md`, `cron.md`, `voice.md`, `reflect.md`, `non-admin.md`, `worker*.md`, `tool-*.md`, message wrappers).
 - `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `MEMORY.md`) for `pris init`.
 - `skills/`: shipped skills, each overridable by a brain skill of the same name (such as `pris-development/SKILL.md` and `resume-session/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
@@ -73,6 +73,7 @@ Every Python file, `deploy/pris-restart`, and every non-vendor JS file must pass
 cd "$PRIS_WORK_DIR/src"
 find pris -name '*.py' -print0 | xargs -0 python -m py_compile
 python -m py_compile deploy/pris-restart
+bash -n deploy/browser-session.sh
 find pris -name '*.js' ! -path '*/vendor/*' -print0 | xargs -0 -n 1 node --check
 ```
 

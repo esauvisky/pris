@@ -7,7 +7,7 @@ src/
 ├── AGENTS.md
 ├── pyproject.toml
 ├── config.example.json
-├── deploy/                 # systemd unit templates and pris-restart helper (run as root)
+├── deploy/                 # systemd unit templates, pris-restart helper and browser-session.sh (run as root)
 ├── prompts/                # shipped terse English default prompts
 ├── templates/              # starter persona files for `pris init`
 ├── skills/                 # shipped skills (pris-development/, ...), overridable from the brain

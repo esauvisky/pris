@@ -14,11 +14,11 @@ Environment=PATH=/root/pris/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/
 ExecStartPre=/bin/sh -c 'iptables -C OUTPUT -o lo -p tcp --dport 9222 --syn -m owner ! --uid-owner root -j REJECT 2>/dev/null || iptables -I OUTPUT -o lo -p tcp --dport 9222 --syn -m owner ! --uid-owner root -j REJECT'
 # Nothing of this unit runs at this point, so pidfiles left by a crash or a power cut are stale.
 ExecStartPre=/usr/bin/rm -f /root/pris/data/run/Xvfb.pid /root/pris/data/run/chromium.pid /root/pris/data/run/x11vnc.pid /root/pris/data/run/novnc.pid
-ExecStart=/root/pris/brain/scripts/browser-session.sh start
-ExecStop=/root/pris/brain/scripts/browser-session.sh stop
+ExecStart=/root/pris/src/deploy/browser-session.sh start
+ExecStop=/root/pris/src/deploy/browser-session.sh stop
 # The rule is absent when ExecStartPre failed before inserting it: check before deleting.
 ExecStopPost=/bin/sh -c 'if iptables -C OUTPUT -o lo -p tcp --dport 9222 --syn -m owner ! --uid-owner root -j REJECT 2>/dev/null; then iptables -D OUTPUT -o lo -p tcp --dport 9222 --syn -m owner ! --uid-owner root -j REJECT; fi'
-ExecReload=/root/pris/brain/scripts/browser-session.sh restart
+ExecReload=/root/pris/src/deploy/browser-session.sh restart
 PIDFile=/root/pris/data/run/chromium.pid
 Restart=on-failure
 RestartSec=5
