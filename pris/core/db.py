@@ -399,7 +399,25 @@ def search_conversations(
                 break
     finally:
         cur.close()
-    return out
+    # A title the model wrote is not message text: conversations whose title has every word match too.
+    title_clauses = ["title LIKE ? ESCAPE '\\'" for _ in terms] + ["id NOT IN (SELECT conversation_id FROM resume_searches)"]
+    title_params: list = ["%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for t in terms]
+    if source is not None:
+        title_clauses.append("source = ?")
+        title_params.append(source)
+    if user_id is not None:
+        title_clauses.append("user_id = ?")
+        title_params.append(user_id)
+    for row in _conn.execute(
+        "SELECT id, source, user_id, title, model, created_at, last_activity_at, NULL AS snippet "
+        f"FROM conversations WHERE {' AND '.join(title_clauses)} ORDER BY last_activity_at DESC LIMIT ?",
+        [*title_params, limit],
+    ):
+        if row["id"] not in seen:
+            seen.add(row["id"])
+            out.append(dict(row))
+    out.sort(key=lambda r: r["last_activity_at"], reverse=True)
+    return out[:limit]
 
 
 def append_event(conversation_id: str, event: dict) -> None:

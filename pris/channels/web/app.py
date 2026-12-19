@@ -150,9 +150,12 @@ def commands(ident: WebIdentity = Depends(require_session)) -> list[dict]:
 
 
 @web_app.get("/api/conversations")
-def conversations(source: str | None = None, ident: WebIdentity = Depends(require_session)) -> list[dict]:
-    # Empty query string (?source=) means unfiltered, same as omitted.
-    return _with_state(db.list_conversations(source=source if source else None, user_id=ident.actor.user_id))
+def conversations(source: str | None = None, q: str = "", ident: WebIdentity = Depends(require_session)) -> list[dict]:
+    # Empty query string (?source=) means unfiltered, same as omitted. An empty q lists without searching.
+    source_filter = source if source else None
+    if q.strip():
+        return _with_state(db.search_conversations(q, source=source_filter, user_id=ident.actor.user_id))
+    return _with_state(db.list_conversations(source=source_filter, user_id=ident.actor.user_id))
 
 
 def _with_state(rows: list[dict]) -> list[dict]:

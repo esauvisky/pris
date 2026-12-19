@@ -10,6 +10,7 @@ const stopBtn = document.getElementById("stop");
 const filesInput = document.getElementById("files");
 const historyList = document.getElementById("history");
 const historyFilters = document.getElementById("history-filters");
+const historySearch = document.getElementById("history-search");
 const menuBtn = document.getElementById("menu-btn");
 const tpl = document.getElementById("turn-tpl");
 const shareBtn = document.getElementById("share-btn");
@@ -34,6 +35,7 @@ let menu = [];        // commands the completion menu offers for the typed word;
 let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter of the conversation list; "" = all channels
+let historyQuery = "";  // words searched in titles and messages; "" = the plain list
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
@@ -1718,16 +1720,16 @@ function when(ts) {
 
 async function loadHistory() {
   const source = historySource;
-  const url = source ? `/api/conversations?source=${encodeURIComponent(source)}` : "/api/conversations";
-  const r = await call(url);
+  const query = historyQuery;
+  const r = await call(`/api/conversations?${new URLSearchParams({ source, q: query })}`);
   if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
   const items = await r.json();
-  if (source !== historySource) return; // a newer filter click superseded this response
+  if (source !== historySource || query !== historyQuery) return; // a newer filter or search superseded this response
   historyList.replaceChildren();
   if (items.length === 0) {
     const li = document.createElement("li");
     li.className = "history-empty";
-    li.textContent = "No conversations yet.";
+    li.textContent = query ? "Nothing found." : "No conversations yet.";
     historyList.append(li);
     return;
   }
@@ -1755,7 +1757,17 @@ function railRow(c) {
   const d = document.createElement("span"); d.className = "d";
   const status = { needs_you: "waiting for you", running: "working", idle: when(c.last_activity_at) }[c.state];
   d.textContent = `${c.source} · ${status}`;
-  b.append(t, d);
+  b.append(t);
+  // A search hit in a message shows where it matched; the server marks the words with [ and ].
+  if ("snippet" in c && c.snippet !== null) {
+    const sn = document.createElement("span"); sn.className = "sn";
+    c.snippet.split(/[\[\]]/).forEach((piece, n) => {
+      if (n % 2 === 0) { sn.append(piece); return; }
+      const m = document.createElement("mark"); m.textContent = piece; sn.append(m);
+    });
+    b.append(sn);
+  }
+  b.append(d);
   b.onclick = () => openConversation(c.id);
   li.append(b);
   return li;
@@ -1873,6 +1885,11 @@ for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
     loadHistory();
   };
 }
+let searchTimer = null;
+historySearch.oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { historyQuery = historySearch.value.trim(); loadHistory(); }, 250);
+};
 document.getElementById("nav-scrim").onclick = closeNav;
 document.getElementById("new-btn").onclick = reset;
 shareBtn.onclick = async () => {
