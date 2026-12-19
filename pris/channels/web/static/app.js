@@ -1731,19 +1731,38 @@ async function loadHistory() {
     historyList.append(li);
     return;
   }
-  for (const c of items) {
-    const li = document.createElement("li");
-    const b = document.createElement("button");
-    b.type = "button";
-    b.setAttribute("aria-current", String(c.id === current));
-    const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
-    const d = document.createElement("span"); d.className = "d"; d.textContent = `${c.source} · ${when(c.created_at)}`;
-    b.append(t, d);
-    b.onclick = () => openConversation(c.id);
-    li.append(b);
-    historyList.append(li);
-  }
+  // What waits for the person comes first, under its own label; the rest keeps the order of last activity.
+  const needs = items.filter((c) => c.state === "needs_you");
+  if (needs.length > 0) historyList.append(railLabel(`Needs you · ${needs.length}`), ...needs.map(railRow));
+  if (needs.length > 0 && needs.length < items.length) historyList.append(railLabel("Recent"));
+  historyList.append(...items.filter((c) => c.state !== "needs_you").map(railRow));
 }
+
+function railLabel(text) {
+  const li = document.createElement("li");
+  li.className = "history-group";
+  li.textContent = text;
+  return li;
+}
+
+function railRow(c) {
+  const li = document.createElement("li");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.dataset.state = c.state;
+  b.setAttribute("aria-current", String(c.id === current));
+  const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
+  const d = document.createElement("span"); d.className = "d";
+  const status = { needs_you: "waiting for you", running: "working", idle: when(c.last_activity_at) }[c.state];
+  d.textContent = `${c.source} · ${status}`;
+  b.append(t, d);
+  b.onclick = () => openConversation(c.id);
+  li.append(b);
+  return li;
+}
+
+// Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page is in view.
+setInterval(() => { if (!document.hidden && me !== null && me.linked) loadHistory(); }, 15000);
 
 // On a narrow screen the rail slides in over the page; on a wide one it is always there.
 function closeNav() {

@@ -152,7 +152,19 @@ def commands(ident: WebIdentity = Depends(require_session)) -> list[dict]:
 @web_app.get("/api/conversations")
 def conversations(source: str | None = None, ident: WebIdentity = Depends(require_session)) -> list[dict]:
     # Empty query string (?source=) means unfiltered, same as omitted.
-    return db.list_conversations(source=source if source else None, user_id=ident.actor.user_id)
+    return _with_state(db.list_conversations(source=source if source else None, user_id=ident.actor.user_id))
+
+
+def _with_state(rows: list[dict]) -> list[dict]:
+    """Adds each conversation's state for the rail: needs_you (a question or purchase approval waits for an
+    answer), running (a turn is working) or idle."""
+    waiting = {q["conversation_id"] for q in db.list_pending_questions()}
+    waiting |= {a["conversation_id"] for a in db.list_pending_purchase_approvals()}
+    def state(conv_id: str) -> str:
+        if conv_id in waiting:
+            return "needs_you"
+        return "running" if is_running(conv_id) else "idle"
+    return [row | {"state": state(row["id"])} for row in rows]
 
 
 @web_app.get("/api/conversations/{conversation_id}")
