@@ -47,6 +47,7 @@
     "at_hour": 12,
     "idle_minutes": 360
   },
+  "titles": null,
   "web": {
     "host": "0.0.0.0",
     "port": 9119,

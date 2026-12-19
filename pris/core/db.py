@@ -192,6 +192,11 @@ CREATE TABLE IF NOT EXISTS conversation_efforts (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
     effort          TEXT NOT NULL
 );
+-- Conversations the model names (started without a title of their own) and how many messages they had.
+CREATE TABLE IF NOT EXISTS conversation_titles (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
+    messages        INTEGER NOT NULL
+);
 -- Model switched to by a skill's frontmatter, kept for later turns of the conversation so the prompt cache stays warm.
 CREATE TABLE IF NOT EXISTS conversation_models (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
@@ -271,6 +276,31 @@ def set_conversation_title(conversation_id: str, title: str) -> None:
     cur = _conn.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
     if cur.rowcount == 0:
         raise KeyError(conversation_id)
+
+
+def start_titling(conversation_id: str) -> None:
+    """Marks a new conversation as one the model names (see pris.core.naming)."""
+    _conn.execute("INSERT INTO conversation_titles (conversation_id, messages) VALUES (?, 0)", (conversation_id,))
+
+
+def count_titled_message(conversation_id: str) -> int | None:
+    """Counts one more message of a conversation the model names and returns the new count; None for a
+    conversation that keeps the title it was given."""
+    row = _conn.execute(
+        "UPDATE conversation_titles SET messages = messages + 1 WHERE conversation_id = ? RETURNING messages",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else row["messages"]
+
+
+def recent_user_texts(conversation_id: str, limit: int) -> list[str]:
+    """Text of the conversation's last `limit` user events, oldest first."""
+    rows = _conn.execute(
+        "SELECT json_extract(event, '$.text') AS text FROM events "
+        "WHERE conversation_id = ? AND json_extract(event, '$.type') = 'user' ORDER BY seq DESC LIMIT ?",
+        (conversation_id, limit),
+    ).fetchall()
+    return [r["text"] for r in reversed(rows)]
 
 
 def conversation_effort(conversation_id: str) -> str | None:

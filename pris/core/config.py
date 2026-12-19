@@ -92,6 +92,13 @@ class TurnProfile:
 
 
 @dataclass(frozen=True)
+class TitlesConfig:
+    role: str  # the role that writes conversation titles
+    # KEEP probability at or above which the decision model keeps the current title; None: the role decides.
+    keep_probability: float | None
+
+
+@dataclass(frozen=True)
 class SessionResetConfig:
     at_hour: int
     idle_minutes: int
@@ -238,6 +245,7 @@ _KNOWN_SECTIONS = frozenset(
         "models",
         "channels",
         "session_reset",
+        "titles",
         "web",
         "telegram",
         "voice",
@@ -313,6 +321,7 @@ class Config:
     models: dict[str, Role]
     channels: dict[str, ChannelConfig]
     session_reset: SessionResetConfig
+    titles: TitlesConfig | None
     web: WebConfig | None
     telegram: TelegramConfig | None
     voice: VoiceConfig | None
@@ -746,6 +755,20 @@ def _parse_decision(raw_dec) -> DecisionConfig:
     )
 
 
+def _parse_titles(raw_titles, models: dict[str, Role], has_decision: bool) -> TitlesConfig:
+    if not isinstance(raw_titles, dict) or set(raw_titles) != {"role", "keep_probability"}:
+        raise ValueError("titles must be an object with role and keep_probability")
+    role = raw_titles["role"]
+    if role not in models:
+        raise ValueError(f"titles.role names {role!r}, which models does not set")
+    keep = raw_titles["keep_probability"]
+    if keep is None:
+        return TitlesConfig(role=role, keep_probability=None)
+    if not has_decision:
+        raise ValueError("titles.keep_probability needs the decision section")
+    return TitlesConfig(role=role, keep_probability=_require_probability(keep, "titles.keep_probability"))
+
+
 def _parse_reflection(raw_refl) -> ReflectionConfig:
     if not isinstance(raw_refl, dict):
         raise ValueError("reflection must be an object")
@@ -798,6 +821,8 @@ def _parse_config(raw: dict) -> Config:
     raw_speech = raw["speech"] if "speech" in raw else None
     # decision is optional by design: without it no decision model is called and nothing depends on one.
     raw_decision = raw["decision"] if "decision" in raw else None
+    # titles is optional by design: without it (or null) a conversation keeps its first message as its title.
+    raw_titles = raw["titles"] if "titles" in raw else None
     raw_mcp = raw["mcp_servers"] if "mcp_servers" in raw else None
 
     web = None if raw_web is None else _parse_web(raw_web)
@@ -830,6 +855,7 @@ def _parse_config(raw: dict) -> Config:
         models=models,
         channels=_parse_channels(raw["channels"], models, raw_decision is not None),
         session_reset=session_reset,
+        titles=None if raw_titles is None else _parse_titles(raw_titles, models, raw_decision is not None),
         web=web,
         telegram=telegram,
         voice=None if raw_voice is None else _parse_voice(raw_voice),
@@ -1097,6 +1123,9 @@ def masked_config_view(cfg: Config) -> dict:
             "at_hour": cfg.session_reset.at_hour,
             "idle_minutes": cfg.session_reset.idle_minutes,
         },
+        "titles": (
+            None if cfg.titles is None else {"role": cfg.titles.role, "keep_probability": cfg.titles.keep_probability}
+        ),
         "llm": {
             "base_url": cfg.llm.base_url,
             "api_key": SECRET_MASK,
@@ -1121,7 +1150,7 @@ def masked_config_view(cfg: Config) -> dict:
 
 _PATCHABLE_SECTIONS = frozenset(
     {
-        "timezone", "session_reset", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection",
+        "timezone", "session_reset", "titles", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection",
         "speech", "decision", "mcp_servers", "models", "channels",
     }
 )
@@ -1186,7 +1215,7 @@ def _resolve_voice_webhook(hook, old: VoiceAnnounceConfig | None, path: str) -> 
 
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
-    {'timezone', 'session_reset', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers', 'models', 'channels'}
+    {'timezone', 'session_reset', 'titles', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers', 'models', 'channels'}
     to a copy of cfg.raw, preserves unknown sidecar sections, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config.
     'models' replaces every role; 'channels' replaces the channels it names and keeps the others, so one admin
@@ -1231,6 +1260,13 @@ def _update_config_sections(patch: dict) -> Config:
         if idle_minutes < 1:
             raise ValueError(f"session_reset.idle_minutes must be >= 1, found {idle_minutes}")
         raw["session_reset"] = {"at_hour": at_hour, "idle_minutes": idle_minutes}
+
+    if "titles" in patch:
+        # Validated with the rest of the config by save_config.
+        if patch["titles"] is None:
+            raw.pop("titles", None)
+        else:
+            raw["titles"] = patch["titles"]
 
     if "llm" in patch:
         llm = patch["llm"]

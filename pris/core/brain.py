@@ -415,6 +415,7 @@ def _prompt_paths(name: str) -> dict[str, Path]:
 PROMPT_DECISION_FAMILIES: tuple[tuple[str, str], ...] = (
     ("effort-", "effort"),
     ("session-route", "voice-session"),
+    ("title-", "title"),
     ("topic-close-", "topic-close"),
     ("voice-delay-", "voice-delay"),
     ("voice-duration-", "voice-duration"),

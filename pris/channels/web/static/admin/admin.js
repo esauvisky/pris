@@ -2359,7 +2359,7 @@ async function renderIntegrations(seq) {
 // ---------- #system: time, sessions, restart ----------
 
 async function renderSystem(seq) {
-  const [cfg, st] = await Promise.all([api("/api/admin/config"), api("/api/admin/status")]);
+  const [cfg, st, roles] = await Promise.all([api("/api/admin/config"), api("/api/admin/status"), api("/api/admin/roles")]);
   if (seq !== renderSeq) return;
   runTeardowns();
   const rerender = () => renderSystem(seq);
@@ -2367,6 +2367,13 @@ async function renderSystem(seq) {
   const tzInput = el("input", { type: "text", required: true, value: cfg.timezone });
   const resetHour = el("input", { type: "number", min: "0", max: "23", required: true, value: String(cfg.session_reset.at_hour) });
   const resetIdle = el("input", { type: "number", min: "1", required: true, value: String(cfg.session_reset.idle_minutes) });
+  const titles = cfg.titles;
+  const titlesOn = el("input", { type: "checkbox", checked: titles !== null });
+  const titleRole = el("select", { "aria-label": "Title role" }, Object.keys(roles.models).map((r) => el("option", { value: r, textContent: `${r} · ${roles.models[r].model}` })));
+  // fast is a required role (config.REQUIRED_ROLES).
+  titleRole.value = titles !== null ? titles.role : "fast";
+  const keepOn = el("input", { type: "checkbox", checked: titles !== null && titles.keep_probability !== null, disabled: !roles.decision_on && (titles === null || titles.keep_probability === null) });
+  const keepProb = el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: String(titles !== null && titles.keep_probability !== null ? titles.keep_probability : 0.6) });
   const form = settingsForm(
     [
       panel(
@@ -2384,6 +2391,24 @@ async function renderSystem(seq) {
           field("Daily reset hour (0 to 23)", resetHour, { help: "The first message after this hour starts a new session, even in a busy chat." }),
         ),
       ),
+      panel(
+        "Conversation titles",
+        { depth: 2, intro: "Names conversations in the web rail and the history. Telegram topics, scheduled jobs, webhooks and voice keep the name they start with." },
+        optionRow(
+          titlesOn,
+          "Let a model name conversations",
+          "The role below writes a short title from the first message, and looks again at the 3rd, 9th, 27th message and so on, keeping the title while it fits. Off: a conversation is titled by its first message. Conversations started while it is off are never renamed.",
+          [
+            field("Role", titleRole, { help: "A fast, cheap role is enough." }),
+            optionRow(
+              keepOn,
+              "Ask the decision model before renaming",
+              ["The decision model judges whether the title still fits; only a title it rejects is written again. Off: the role reads every due title and keeps it if it still fits. ", el("a", { href: "#prompts/title-route", textContent: "Edit its criteria" }), roles.decision_on ? "." : ". Needs a decision model, set in Models."],
+              [field("Threshold", keepProb, { help: "Keeps the title at this KEEP probability or above, from 0.01 to 1." })],
+            ),
+          ],
+        ),
+      ),
     ],
     async () => {
       await api("/api/admin/config", {
@@ -2391,6 +2416,7 @@ async function renderSystem(seq) {
         body: {
           timezone: tzInput.value.trim(),
           session_reset: { at_hour: Number(resetHour.value), idle_minutes: Number(resetIdle.value) },
+          titles: titlesOn.checked ? { role: titleRole.value, keep_probability: keepOn.checked ? Number(keepProb.value) : null } : null,
         },
       });
     },
@@ -4026,6 +4052,7 @@ const PROMPT_FAMILIES = {
   "voice-delay": { title: "Voice: late answer", text: "How many more minutes a late voice answer needs." },
   "voice-follow-up": { title: "Voice: follow-up", text: "Whether a late voice answer expects a reply." },
   "topic-close": { title: "Topic closing", text: "Whether a Telegram topic is finished." },
+  title: { title: "Conversation titles", text: "Whether a conversation's title still fits its newest messages." },
 };
 
 const PROMPT_PARTS = [

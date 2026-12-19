@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, restart, skills
+from pris.core import brain, db, naming, restart, skills
 from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import (
     BRAIN_DIR,
@@ -652,8 +652,13 @@ async def start_or_steer(
             title=(user_event["text"] if title is None else title)[:120],
             model=profile.model,
         )
+        # A conversation given no title of its own (not a topic, job or hook) is named by the model while titles is on.
+        if title is None and cfg.titles is not None:
+            db.start_titling(conversation_id)
     else:
         db.touch_conversation(conversation_id, profile.model)
+    if cfg.titles is not None:
+        naming.on_message(cfg, conversation_id)
     if channel.efforts is not None and db.conversation_effort(conversation_id) is None:
         db.set_conversation_effort(conversation_id, profile.effort)
 
