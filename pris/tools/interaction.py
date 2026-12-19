@@ -36,7 +36,8 @@ class Question(BaseModel):
 
 def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
     @mcp.tool(description=load_prompt("tool-show_image"))
-    async def show_image(path: str, caption: str = "") -> str:
+    # A dict is the tool's structured content, which the CLI passes on as the result text the chat parses.
+    async def show_image(path: str, caption: str = "") -> dict[str, str]:
         source = Path(path)
         if source.suffix.lower() not in IMAGE_SUFFIXES:
             raise ToolError(f"not an image: {path} (accepted: {', '.join(sorted(IMAGE_SUFFIXES))})")
@@ -51,7 +52,7 @@ def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
             if (out_dir / name).exists():
                 name = f"{Path(name).stem}-{uuid.uuid4().hex[:8]}{source.suffix}"
             shutil.copyfile(source, out_dir / name)
-        return json.dumps({"filename": name, "caption": caption.strip()})
+        return {"filename": name, "caption": caption.strip()}
 
     @mcp.tool(description=load_prompt("tool-ask_user"))
     async def ask_user(questions: list[Question]) -> str:
