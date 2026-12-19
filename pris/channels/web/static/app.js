@@ -1217,6 +1217,22 @@ function collapseAll() {
   for (const t of thread.querySelectorAll(".turn")) t.open = false;
 }
 
+// Unsent text is kept per conversation on this device ("new" for the empty chat) until it is sent.
+function draftKey() { return `pris.draft.${current === null ? "new" : current}`; }
+
+function saveDraft() {
+  if (input.value === "") localStorage.removeItem(draftKey());
+  else localStorage.setItem(draftKey(), input.value);
+}
+
+function restoreDraft() {
+  const draft = localStorage.getItem(draftKey());
+  // null: nothing was left unsent in this conversation.
+  input.value = draft === null ? "" : draft;
+  syncMenu();
+  fitInput();
+}
+
 function setConversation(id) {
   current = id;
   shareBtn.hidden = id === null;
@@ -1523,6 +1539,7 @@ async function openConversation(id) {
   editingTurn = null;
   detach();
   setConversation(id);
+  restoreDraft();
   thread.replaceChildren();
   const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
   let turn = null;
@@ -1560,11 +1577,9 @@ function reset() {
   thread.replaceChildren();
   closeNav();
   transition(() => setEmpty(true));
-  input.value = "";
-  syncMenu();
+  restoreDraft();
   attachments = [];
   renderTray(false);
-  fitInput();
   input.focus();
 }
 
@@ -1679,6 +1694,7 @@ function syncMenu() {
 
 function complete(command) {
   input.value = `/${command.name} `;
+  saveDraft();
   syncMenu();
   input.focus();
 }
@@ -1759,6 +1775,7 @@ async function loadMeta() {
     pill.textContent = text;
     pill.onclick = () => {
       input.value = text;
+      saveDraft();
       syncMenu();
       fitInput();
       input.focus();
@@ -1776,6 +1793,7 @@ form.onsubmit = (e) => {
   const q = input.value.trim();
   if (!q) return;
   if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
+  localStorage.removeItem(draftKey());
   input.value = "";
   syncMenu();
   fitInput();
@@ -1791,7 +1809,7 @@ form.onsubmit = (e) => {
   else steer(q, images, files);
 };
 stopBtn.onclick = stopTurn;
-input.oninput = () => { syncMenu(); fitInput(); };
+input.oninput = () => { syncMenu(); fitInput(); saveDraft(); };
 input.onpaste = (e) => {
   const files = [...e.clipboardData.files];
   if (files.length === 0) return;
@@ -1857,6 +1875,7 @@ function route() {
   const m = location.pathname.match(/^\/c\/([0-9a-f-]+)$/);
   if (m) openConversation(m[1]);
   else if (current !== null) reset();
+  else restoreDraft();
 }
 window.addEventListener("popstate", route);
 
