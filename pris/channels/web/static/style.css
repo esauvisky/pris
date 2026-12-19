@@ -244,6 +244,11 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .questions { display: grid; gap: 10px; margin: 10px 0 12px; }
 .question-card { padding: 12px 14px; border-radius: var(--r-panel); background: var(--d1); border: 1px solid var(--d1-line); display: grid; gap: 10px; }
 .question-card[data-state="pending"] { background: var(--white); border: 1.5px solid var(--magenta); }
+.question-options .choice { display: inline-flex; flex-direction: column; align-items: flex-start; text-align: left; }
+.question-options .choice-desc { font-size: .75rem; font-weight: 400; line-height: 1.35; color: var(--muted); max-width: 22rem; white-space: normal; }
+.question-options .choice.picked .choice-desc { color: inherit; opacity: .85; }
+.question-options.multi .choice[aria-pressed="true"] .choice-label::before { content: "✓ "; }
+.question-options .picked-send { align-self: center; }
 .question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .question-badge { font-size: .8125rem; font-weight: 700; color: var(--ink-soft); }
 .question-card[data-state="pending"] .question-badge { color: var(--magenta); }

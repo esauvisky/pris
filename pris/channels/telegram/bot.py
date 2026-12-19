@@ -88,6 +88,8 @@ _collecting: Counter[str] = Counter()
 # so edits always wait for the send to finish and never race.
 _question_msgs: dict[str, tuple[int, int, str]] = {}
 _question_send_tasks: dict[str, asyncio.Task] = {}
+# Option indexes ticked so far in a multi-select question, until Send. Pending questions do not outlive a restart.
+_question_picks: dict[str, set[int]] = {}
 
 @dataclass
 class _Delivery:
@@ -169,20 +171,25 @@ async def _send_question_msg(
     conversation_id: str,
     qid: str,
     question: str,
-    options: list[str] | None,
+    options: list[dict] | None,
+    multi: bool,
 ) -> None:
     markup: InlineKeyboardMarkup | None = None
     listing = ""
     if options:
         # Buttons cut long labels: every option is written out numbered, and its button is its number.
-        buttons = [
-            InlineKeyboardButton(text=str(idx + 1), callback_data=f"ans:{qid}:{idx}")
-            for idx in range(len(options))
-        ]
-        markup = InlineKeyboardMarkup(inline_keyboard=[buttons])
-        listing = "\n".join(f"<b>{idx + 1}.</b> {html.escape(opt, quote=False)}" for idx, opt in enumerate(options))
+        markup = _question_markup(qid, len(options), multi, set())
+        listing = "\n".join(
+            f"<b>{idx + 1}.</b> {html.escape(opt['label'], quote=False)}"
+            + (f"\n<i>{html.escape(opt['description'], quote=False)}</i>" if opt["description"] else "")
+            for idx, opt in enumerate(options)
+        )
         listing += "\n\n"
-        footer = "<i>Pick a number or reply with your own answer.</i>"
+        footer = (
+            "<i>Tap every number that applies, then Send, or reply with your own answer.</i>"
+            if multi
+            else "<i>Pick a number or reply with your own answer.</i>"
+        )
     else:
         footer = "<i>Reply with your answer.</i>"
     text = f"<b>Question</b>\n{html.escape(clip(question, MAX_TG_LEN - 1000), quote=False)}\n\n{listing}{footer}"
@@ -212,7 +219,20 @@ async def _send_question_msg(
         _question_send_tasks.pop(qid, None)
 
 
+def _question_markup(qid: str, count: int, multi: bool, picks: set[int]) -> InlineKeyboardMarkup:
+    """Numbered option buttons; a multi-select question ticks the picked ones and has a Send row."""
+    buttons = [
+        InlineKeyboardButton(text=f"✓ {idx + 1}" if idx in picks else str(idx + 1), callback_data=f"ans:{qid}:{idx}")
+        for idx in range(count)
+    ]
+    rows = [buttons]
+    if multi:
+        rows.append([InlineKeyboardButton(text=f"Send ({len(picks)})", callback_data=f"ans:{qid}:send")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 async def _edit_question_msg(bot: Bot, qid: str, status: str, answer: str | None) -> None:
+    _question_picks.pop(qid, None)
     send_task = _question_send_tasks.get(qid)
     if send_task is not None and not send_task.done():
         await send_task
@@ -385,7 +405,7 @@ async def deliver_turn_to_chat(
             qid = ev["id"]
             turn_qids.add(qid)
             task = asyncio.create_task(
-                _send_question_msg(bot, chat_id, topic_id, conversation_id, qid, ev["question"], ev["options"])
+                _send_question_msg(bot, chat_id, topic_id, conversation_id, qid, ev["question"], ev["options"], ev["multi"])
             )
             _question_send_tasks[qid] = task
             question_tasks.append(task)
@@ -813,11 +833,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             await callback.answer()
             return
         parts = callback.data.split(":")
-        if len(parts) != 3 or not parts[2].isdigit():
+        if len(parts) != 3 or not (parts[2].isdigit() or parts[2] == "send"):
             await callback.answer("invalid option.", show_alert=True)
             return
-        _, qid, idx_str = parts
-        idx = int(idx_str)
+        _, qid, pressed = parts
         q = db.get_pending_question(qid)
         if q is None:
             await callback.answer("question not found.", show_alert=True)
@@ -827,10 +846,29 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             await callback.answer(f"question already {q['status']}.", show_alert=True)
             return
         options = q["options"]
-        if options is None or not (0 <= idx < len(options)):
+        if options is None:
             await callback.answer("invalid option.", show_alert=True)
             return
-        chosen = options[idx]
+        picks = _question_picks.setdefault(qid, set())
+        if pressed == "send":
+            if not q["multi"] or not picks:
+                await callback.answer("pick at least one option first.", show_alert=True)
+                return
+            chosen = "; ".join(options[i]["label"] for i in sorted(picks))
+        else:
+            idx = int(pressed)
+            if not (0 <= idx < len(options)):
+                await callback.answer("invalid option.", show_alert=True)
+                return
+            if q["multi"]:
+                picks.symmetric_difference_update({idx})
+                info = _question_msgs[qid]
+                await send_api(bot, EditMessageReplyMarkup(
+                    chat_id=info[0], message_id=info[1], reply_markup=_question_markup(qid, len(options), True, picks),
+                ))
+                await callback.answer()
+                return
+            chosen = options[idx]["label"]
         try:
             db.answer_pending_question(qid, chosen)
         except ValueError:

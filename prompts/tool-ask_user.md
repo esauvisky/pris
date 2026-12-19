@@ -1,7 +1,9 @@
-Ask the user a clarifying question and wait for their reply. Available on interactive channels (`web`, `telegram`).
+Ask the user one to 4 clarifying questions and wait for their replies. Available on interactive channels (`web`, `telegram`).
 
-- `question`: concise question to show the user (required).
-- `options`: optional list of 1 to 6 short choice labels (each max 60 chars) rendered as clickable buttons or pills. The user can also reply with custom text.
-- Returns JSON `{"answer": "<text>"}` once answered. Raises an error if the turn stops, the question is cancelled, or it times out after 10 minutes.
+- `questions`: list of `{question, options, multi}`. Each shows as its own card (a Telegram message of its own).
+  - `question`: concise question (required).
+  - `options`: optional list of up to 6 `{label, description}` choices rendered as buttons or pills; `label` at most 60 characters, `description` (optional, at most 200) one line on what picking it means. The user can always reply with custom text instead.
+  - `multi`: true lets the user pick several options (needs `options`); their labels come back joined with `; `.
+- Returns JSON `{"answers": [{"question", "answer"}]}` once every question is answered, in the order asked. Raises an error if the turn stops, a question is cancelled, or 10 minutes pass (with the answers given so far).
 
-When a request has ambiguous requirements or unstated design choices, ask upfront in one concise batch before starting long exploration.
+When a request has ambiguous requirements or unstated design choices, ask upfront in one batch before starting long exploration: put every open decision in one call, the likeliest option first.

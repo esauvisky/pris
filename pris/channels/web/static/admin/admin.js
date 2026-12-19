@@ -1348,7 +1348,7 @@ async function renderStatus(seq) {
           null,
           el("div", { className: "q-text", textContent: q.question }),
           q.options !== null && q.options.length > 0
-            ? el("div", { className: "badge-row q-options" }, q.options.map((opt) => badge(opt, "muted")))
+            ? el("div", { className: "badge-row q-options" }, q.options.map((opt) => badge(opt.label, "muted")), q.multi ? badge("multi", "accent") : null)
             : null,
         ),
         waitCell,
@@ -4539,8 +4539,12 @@ function buildTranscript(convId, events) {
         case "question": {
           const statusEl = badge("pending", "warn");
           const optionsWrap = ev.options !== null && ev.options.length > 0
-            ? el("div", { className: "choices" }, ev.options.map((opt) => el("span", { className: "choice", textContent: opt })))
+            // Question events stored before options had descriptions list plain labels.
+            ? el("div", { className: "choices" }, ev.options.map((opt) => typeof opt === "string"
+              ? el("span", { className: "choice", textContent: opt })
+              : el("span", { className: "choice", title: opt.description, textContent: opt.label })))
             : null;
+          const multiNote = "multi" in ev && ev.multi ? el("div", { className: "muted", style: "font-size:.78rem", textContent: "Several may be picked." }) : null;
           const answerEl = el("div", { className: "tx-question-answer", hidden: true });
           const card = el(
             "div",
@@ -4548,6 +4552,7 @@ function buildTranscript(convId, events) {
             el("div", { className: "tx-question-head" }, badge("Question", "accent"), statusEl),
             el("div", { className: "tx-question-text", textContent: ev.question }),
             optionsWrap,
+            multiNote,
             answerEl,
           );
           questionsMap.set(ev.id, { card, statusEl, optionsWrap, answerEl });
@@ -4577,7 +4582,8 @@ function buildTranscript(convId, events) {
           if (ev.status === "answered" && ev.answer !== null) {
             if (rec.optionsWrap !== null) {
               for (const chip of rec.optionsWrap.children) {
-                chip.classList.toggle("active", chip.textContent === ev.answer);
+                // A multi-select answer is its labels joined with "; ".
+                chip.classList.toggle("active", ev.answer.split("; ").includes(chip.textContent));
               }
             }
             rec.answerEl.textContent = ev.answer;

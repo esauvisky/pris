@@ -725,14 +725,50 @@ class Turn {
     if (ev.options !== null && ev.options.length > 0) {
       optionsWrap = document.createElement("div");
       optionsWrap.className = "question-options";
-      for (const opt of ev.options) {
+      // Question events stored before multi-select existed have no multi field.
+      const multi = "multi" in ev && ev.multi;
+      optionsWrap.classList.toggle("multi", multi);
+      const sendPicked = document.createElement("button");
+      const pickedLabels = () => [...optionsWrap.querySelectorAll(".choice.picked")].map((b) => b.dataset.label);
+      for (const raw of ev.options) {
+        // ...and list their options as plain labels.
+        const opt = typeof raw === "string" ? { label: raw, description: "" } : raw;
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "choice";
-        btn.textContent = opt;
+        btn.dataset.label = opt.label;
+        const name = document.createElement("span");
+        name.className = "choice-label";
+        name.textContent = opt.label;
+        btn.append(name);
+        if (opt.description) {
+          const desc = document.createElement("span");
+          desc.className = "choice-desc";
+          desc.textContent = opt.description;
+          btn.append(desc);
+        }
         btn.disabled = !interactive;
-        btn.onclick = () => submitQuestionAnswer(ev.id, opt, this);
+        if (multi) {
+          btn.setAttribute("aria-pressed", "false");
+          btn.onclick = () => {
+            btn.setAttribute("aria-pressed", String(btn.classList.toggle("picked")));
+            const n = pickedLabels().length;
+            sendPicked.disabled = n === 0;
+            sendPicked.textContent = n === 0 ? "Send" : `Send (${n})`;
+          };
+        } else {
+          btn.onclick = () => submitQuestionAnswer(ev.id, opt.label, this);
+        }
         optionsWrap.append(btn);
+      }
+      if (multi) {
+        sendPicked.type = "button";
+        sendPicked.className = "question-send picked-send";
+        sendPicked.textContent = "Send";
+        sendPicked.disabled = true;
+        sendPicked.hidden = !interactive;
+        sendPicked.onclick = () => submitQuestionAnswer(ev.id, pickedLabels().join("; "), this);
+        optionsWrap.append(sendPicked);
       }
       card.append(optionsWrap);
     }
@@ -780,7 +816,8 @@ class Turn {
     });
 
     if (interactive) {
-      this.pendingQuestionId = ev.id;
+      // A typed reply answers the first question still open.
+      if (this.pendingQuestionId === null) this.pendingQuestionId = ev.id;
       this.status("Waiting for your answer");
       syncComposer();
     }
@@ -815,9 +852,10 @@ class Turn {
     if (status === "answered") {
       rec.statusEl.textContent = "Answered";
       if (rec.optionsWrap !== null) {
-        for (const b of rec.optionsWrap.querySelectorAll("button")) {
-          b.classList.toggle("picked", b.textContent === answer);
-        }
+        // A multi-select answer is its labels joined with "; ".
+        const picked = new Set(answer === null ? [] : answer.split("; "));
+        for (const b of rec.optionsWrap.querySelectorAll(".choice")) b.classList.toggle("picked", picked.has(b.dataset.label));
+        for (const b of rec.optionsWrap.querySelectorAll(".picked-send")) b.hidden = true;
       }
       if (answer !== null) {
         rec.answerEl.textContent = answer;
@@ -833,7 +871,7 @@ class Turn {
 
     let nextPending = null;
     for (const [id, item] of this.questions.entries()) {
-      if (item.status === "pending") nextPending = id;
+      if (item.status === "pending") { nextPending = id; break; }
     }
     this.pendingQuestionId = nextPending;
     if (this.live && !this.done && this.pendingQuestionId === null) this.status("Thinking");

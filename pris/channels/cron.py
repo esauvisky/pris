@@ -324,7 +324,8 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
                 elif etype == "question":
                     q_text = ev["question"].strip()
                     if ev["options"] is not None and ev["options"]:
-                        opts = ", ".join(ev["options"])
+                        # Question events stored before options had descriptions list plain labels.
+                        opts = ", ".join(o if isinstance(o, str) else o["label"] for o in ev["options"])
                         lines.append(f"- Question asked: {q_text} (options: {opts})")
                     else:
                         lines.append(f"- Question asked: {q_text}")

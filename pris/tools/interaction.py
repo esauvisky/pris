@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import BaseModel, Field
 from mcp.server.mcpserver.exceptions import ToolError
 
 from pris.core import db
@@ -17,7 +18,20 @@ POLL_INTERVAL_SECONDS = 0.15
 QUESTION_TIMEOUT_SECONDS = 600.0
 MAX_OPTIONS = 6
 MAX_OPTION_LEN = 60
+MAX_DESCRIPTION_LEN = 200
+MAX_QUESTIONS = 4
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+class Option(BaseModel):
+    label: str
+    description: str = ""
+
+
+class Question(BaseModel):
+    question: str
+    options: list[Option] = Field(default_factory=list)
+    multi: bool = False
 
 
 def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
@@ -40,46 +54,51 @@ def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
         return json.dumps({"filename": name, "caption": caption.strip()})
 
     @mcp.tool(description=load_prompt("tool-ask_user"))
-    async def ask_user(question: str, options: list[str] | None = None) -> str:
-        q = question.strip()
-        if not q:
-            raise ToolError("question must not be empty")
-
-        clean_options: list[str] | None
-        if options is None or len(options) == 0:
-            clean_options = None
-        else:
-            if len(options) > MAX_OPTIONS:
-                raise ToolError(f"at most {MAX_OPTIONS} options are allowed, got {len(options)}")
-            clean_options = []
-            for idx, opt in enumerate(options):
-                label = opt.strip()
+    async def ask_user(questions: list[Question]) -> str:
+        if not 1 <= len(questions) <= MAX_QUESTIONS:
+            raise ToolError(f"ask 1 to {MAX_QUESTIONS} questions, got {len(questions)}")
+        clean: list[tuple[str, list[dict] | None, bool]] = []
+        for n, item in enumerate(questions, 1):
+            q = item.question.strip()
+            if not q:
+                raise ToolError(f"question {n} must not be empty")
+            if len(item.options) > MAX_OPTIONS:
+                raise ToolError(f"question {n}: at most {MAX_OPTIONS} options are allowed, got {len(item.options)}")
+            options = []
+            for idx, opt in enumerate(item.options, 1):
+                label = opt.label.strip()
                 if not label:
-                    raise ToolError(f"option {idx + 1} must not be empty")
+                    raise ToolError(f"question {n}, option {idx} must not be empty")
                 if len(label) > MAX_OPTION_LEN:
-                    raise ToolError(f"option {idx + 1} exceeds {MAX_OPTION_LEN} characters")
-                clean_options.append(label)
+                    raise ToolError(f"question {n}, option {idx} exceeds {MAX_OPTION_LEN} characters")
+                if len(opt.description) > MAX_DESCRIPTION_LEN:
+                    raise ToolError(f"question {n}, option {idx}: description exceeds {MAX_DESCRIPTION_LEN} characters")
+                options.append({"label": label, "description": opt.description.strip()})
+            if item.multi and not options:
+                raise ToolError(f"question {n}: multi needs options")
+            clean.append((q, options if options else None, item.multi))
 
-        row = db.create_pending_question(conversation_id, q, clean_options)
-        qid = row["id"]
+        # Each question is a card (a Telegram message) of its own; the tool answers once all of them are.
+        qids = [db.create_pending_question(conversation_id, q, options, multi)["id"] for q, options, multi in clean]
         deadline = time.monotonic() + QUESTION_TIMEOUT_SECONDS
 
         while True:
-            cur = db.get_pending_question(qid)
-            if cur is None:
-                raise ToolError("question disappeared")
-            status = cur["status"]
-            if status == "answered":
-                return json.dumps({"answer": cur["answer"]}, ensure_ascii=False)
-            if status == "cancelled":
+            rows = [db.get_pending_question(qid) for qid in qids]
+            statuses = {row["status"] for row in rows}
+            if statuses == {"answered"}:
+                return json.dumps(
+                    {"answers": [{"question": row["question"], "answer": row["answer"]} for row in rows]},
+                    ensure_ascii=False,
+                )
+            if "cancelled" in statuses:
+                db.cancel_pending_questions_for_conversation(conversation_id)
                 raise ToolError("question was cancelled")
-            if status != "pending":
-                raise ToolError(f"question ended with status: {status}")
             if not db.is_turn_active(conversation_id):
                 db.cancel_pending_questions_for_conversation(conversation_id)
-                raise ToolError("turn ended before question was answered")
+                raise ToolError("turn ended before the questions were answered")
             if time.monotonic() >= deadline:
-                if db.timeout_pending_question(qid):
-                    raise ToolError("question timed out without an answer")
-                continue
+                for qid in qids:
+                    db.timeout_pending_question(qid)
+                answered = [f"{row['question']}: {row['answer']}" for row in rows if row["status"] == "answered"]
+                raise ToolError("questions timed out without an answer" + (f"; answered: {'; '.join(answered)}" if answered else ""))
             await asyncio.sleep(POLL_INTERVAL_SECONDS)

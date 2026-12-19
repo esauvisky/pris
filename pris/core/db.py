@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS pending_questions (
     id              TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations (id),
     question        TEXT NOT NULL,
-    options         TEXT,           -- JSON list[str] or NULL
+    options         TEXT,           -- JSON {"multi": bool, "items": [{label, description}]} or NULL (free text)
     answer          TEXT,
     status          TEXT NOT NULL,  -- 'pending' | 'answered' | 'cancelled' | 'timeout'
     created_at      REAL NOT NULL,
@@ -975,7 +975,8 @@ def _decode_question(row: sqlite3.Row) -> dict:
         "id": row["id"],
         "conversation_id": row["conversation_id"],
         "question": row["question"],
-        "options": None if row["options"] is None else json.loads(row["options"]),
+        "options": None if row["options"] is None else json.loads(row["options"])["items"],
+        "multi": False if row["options"] is None else json.loads(row["options"])["multi"],
         "answer": row["answer"],
         "status": row["status"],
         "created_at": row["created_at"],
@@ -983,12 +984,13 @@ def _decode_question(row: sqlite3.Row) -> dict:
     }
 
 
-def create_pending_question(conversation_id: str, question: str, options: list[str] | None) -> dict:
+def create_pending_question(conversation_id: str, question: str, options: list[dict] | None, multi: bool) -> dict:
+    """options: [{label, description}], None for a free-text question; multi: several options may be picked."""
     _conn.execute("BEGIN IMMEDIATE")
     try:
         qid = uuid.uuid4().hex[:12]
         now = time.time()
-        options_json = None if options is None else json.dumps(options)
+        options_json = None if options is None else json.dumps({"multi": multi, "items": options})
         _conn.execute(
             "INSERT INTO pending_questions (id, conversation_id, question, options, answer, status, created_at, answered_at) "
             "VALUES (?, ?, ?, ?, NULL, 'pending', ?, NULL)",
@@ -996,7 +998,7 @@ def create_pending_question(conversation_id: str, question: str, options: list[s
         )
         append_event(
             conversation_id,
-            {"type": "question", "id": qid, "question": question, "options": options},
+            {"type": "question", "id": qid, "question": question, "options": options, "multi": multi},
         )
         row = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (qid,)).fetchone()
         _conn.execute("COMMIT")
@@ -1013,7 +1015,7 @@ def get_pending_question(question_id: str) -> dict | None:
 
 def active_pending_question(conversation_id: str) -> dict | None:
     row = _conn.execute(
-        "SELECT * FROM pending_questions WHERE conversation_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
+        "SELECT * FROM pending_questions WHERE conversation_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT 1",
         (conversation_id,),
     ).fetchone()
     return None if row is None else _decode_question(row)
