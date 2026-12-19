@@ -35,7 +35,7 @@ Python package `pris/`:
 - `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`), skill origins, and the skills a cron job loads (`read_job_skill`, `require_job_skills`).
 - `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
 - `pris/core/speech.py`: STT and TTS HTTP clients.
-- `pris/core/decision.py`: decision model HTTP client (`choose`, `ask`), its uses (`turn_verdicts`, `wants_abliterated`, `starts_new_session`, `needs_abliterated`, `pick_effort`, `topic_close_probability`) and its access token refresh (file-locked across processes).
+- `pris/core/decision.py`: decision model HTTP client (`choose`, `ask`), its uses (`turn_effort`, `starts_new_session`, `pick_effort`, `topic_close_probability`) and its access token refresh (file-locked across processes).
 - `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py`, `runtime.py` and `channels/voice.py`, imports nothing from them.
 - `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
 - `pris/core/websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, redeeming a code (attach the session to the sender's account), wrong-code throttle per Telegram id.
@@ -126,8 +126,8 @@ Also review `git diff` manually to confirm zero hardcoded personal names, domain
 ### 4. Cross-integration parity
 Verify every applicable surface (web chat, admin panel, Telegram, voice, cron, built-in MCP server) is updated. Discrete choices use `CommandResult.choices` (buttons on Telegram, pills on web). Every new feature or setting ships with its admin panel control under `pris/channels/web/admin.py` and `static/admin/`.
 
-### 5. Decision model and abliterated model
-Consider both for every feature (AGENTS.md, "Decision Model and Abliterated Model in New Work"). A step that only has to choose asks the decision model first, as a new optional option of the channels that use it in `config.json["channels"]` (null = off, old rule kept, switch and threshold in the admin Channels tab), so an LLM turn runs only on what passes. Requests a filtered model would refuse, hedge on or misread run on the channel's abliterate role (`start_or_steer(..., abliterated=True)`). Neither may become required: verify the feature with the option off and without the `decision` section.
+### 5. Decision model
+Consider it for every feature (AGENTS.md, "Decision Model in New Work"). A step that only has to choose asks the decision model first, as a new optional option of the channels that use it in `config.json["channels"]` (null = off, old rule kept, switch and threshold in the admin Channels tab), so an LLM turn runs only on what passes. It may never become required: verify the feature with the option off and without the `decision` section.
 
 ### 6. Prompt layering and terse English
 Keep all model-facing text in `prompts/*.md` loaded via `pris.core.config.load_prompt`. Verify every `load_prompt("...")` call matches a file in `prompts/` and all UI/prompt copy is terse English:

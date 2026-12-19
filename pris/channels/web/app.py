@@ -232,7 +232,7 @@ async def edit_message(
     chat_key = f"web:{actor.user_id}"
     st = db.get_chat_state(chat_key)
     # Asked before anything is removed: a failing decision call leaves the conversation as it was.
-    effort, abliterated = await decision.turn_verdicts(
+    effort = await decision.turn_effort(
         cfg, "web", None if is_first_turn else conversation_id, new_text,
         model=None if st is None else st["model"],
         effort=None if st is None else st["effort"],
@@ -280,7 +280,6 @@ async def edit_message(
         },
         model=None if st is None else st["model"],
         effort=effort,
-        abliterated=abliterated,
     )
     db.ensure_chat_session(chat_key, conversation_id)
 
@@ -378,16 +377,11 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                 turn = res.turn
                 model = None if st is None else st["model"]
                 effort = None if st is None else st["effort"]
-                abliterated = False
-                if not is_running(turn.conversation_id):
+                if not is_running(turn.conversation_id) and (not turn.undone or turn.edited):
                     history_conv = None if turn.new_session else turn.conversation_id
-                    if not turn.undone or turn.edited:
-                        effort, abliterated = await decision.turn_verdicts(
-                            cfg, "web", history_conv, turn.prompt, model=model, effort=effort
-                        )
-                    else:
-                        # A plain /retry keeps the chat's effort and asks only which model runs it.
-                        abliterated = await decision.wants_abliterated(cfg, "web", history_conv, turn.prompt, model)
+                    effort = await decision.turn_effort(
+                        cfg, "web", history_conv, turn.prompt, model=model, effort=effort
+                    )
                 started = await start_or_steer(
                     cfg,
                     turn.conversation_id,
@@ -398,7 +392,6 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                     user_event=turn.user_event,
                     model=model,
                     effort=effort,
-                    abliterated=abliterated,
                 )
                 db.ensure_chat_session(chat_key, turn.conversation_id)
                 db.set_chat_state(chat_key, active_conversation_id=turn.conversation_id)
@@ -491,10 +484,9 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
     st = db.get_chat_state(chat_key)
     model = None if st is None else st["model"]
     effort = None if st is None else st["effort"]
-    abliterated = False
     # A message steered into a running turn keeps that turn's model and effort.
     if not is_running(conversation_id):
-        effort, abliterated = await decision.turn_verdicts(
+        effort = await decision.turn_effort(
             cfg, "web", body.conversation_id, body.message, model=model, effort=effort
         )
 
@@ -508,7 +500,6 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
         user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},
         model=model,
         effort=effort,
-        abliterated=abliterated,
     )
     db.ensure_chat_session(chat_key, conversation_id)
 

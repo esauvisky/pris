@@ -229,20 +229,6 @@ async def starts_new_session(cfg: Config, conversation_id: str, message: str, th
     return probabilities["NEW"] >= threshold
 
 
-async def needs_abliterated(cfg: Config, conversation_id: str | None, message: str, threshold: float) -> bool:
-    """Whether a filtered model would likely refuse, misread or answer `message` worse: ABLITERATED at
-    `threshold` or above."""
-    probabilities = await ask(
-        cfg,
-        "abliterate-route",
-        {"ABLITERATED": "abliterate-yes", "NORMAL": "abliterate-no"},
-        history=_history(conversation_id),
-        message=_line(message, MESSAGE_CHARS),
-    )
-    log.info("Abliterate check of conversation %s: ABLITERATED %.2f, switches at %.2f", conversation_id, probabilities["ABLITERATED"], threshold)
-    return probabilities["ABLITERATED"] >= threshold
-
-
 async def pick_effort(
     cfg: Config, conversation_id: str | None, message: str, model: str, efforts: tuple[str, ...]
 ) -> str | None:
@@ -265,34 +251,22 @@ async def pick_effort(
     return effort
 
 
-async def wants_abliterated(cfg: Config, channel: str, conversation_id: str | None, message: str, model: str | None) -> bool:
-    """Whether a turn on `channel` runs on its abliterate role: asked only when the channel uses that option and
-    the chat has no /model override (`model`), which always wins."""
-    use = cfg.channels[channel].abliterate
-    if use is None or model is not None:
-        return False
-    return await needs_abliterated(cfg, conversation_id, message, use.probability)
-
-
-async def turn_verdicts(
+async def turn_effort(
     cfg: Config, channel: str, conversation_id: str | None, message: str, *, model: str | None, effort: str | None
-) -> tuple[str | None, bool]:
-    """The decision model's verdicts for a message that starts a turn on `channel`, as start_or_steer takes them:
-    whether it runs on the abliterate role, then its effort (None: the channel's), picked on turn 1 among the
-    channel's efforts that the model it runs on accepts and frozen for later turns of the conversation so the
-    prompt cache stays warm. A chat's /model and /effort overrides win; each verdict is asked only when the
-    channel uses it."""
+) -> str | None:
+    """The effort for a message that starts a turn on `channel` (None: the channel's), picked on turn 1 among
+    the channel's efforts that the model it runs on accepts and frozen for later turns of the conversation so the
+    prompt cache stays warm. A chat's /effort override wins."""
     ch = cfg.channels[channel]
-    abliterated = await wants_abliterated(cfg, channel, conversation_id, message, model)
     if ch.efforts is None or effort is not None:
-        return effort, abliterated
+        return effort
     if conversation_id is not None:
         frozen = db.conversation_effort(conversation_id)
         if frozen is not None:
-            return frozen, abliterated
+            return frozen
     if model is None:
-        model = cfg.models[ch.abliterate.role if abliterated else ch.main.role].model
-    return await pick_effort(cfg, conversation_id, message, model, ch.efforts), abliterated
+        model = cfg.models[ch.main.role].model
+    return await pick_effort(cfg, conversation_id, message, model, ch.efforts)
 
 
 async def topic_close_probability(cfg: Config, topic: dict, now: float) -> float:

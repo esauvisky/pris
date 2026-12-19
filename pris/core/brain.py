@@ -413,7 +413,6 @@ def _prompt_paths(name: str) -> dict[str, Path]:
 
 # What the decision model is asked, one family of prompts per question: name prefix -> family.
 PROMPT_DECISION_FAMILIES: tuple[tuple[str, str], ...] = (
-    ("abliterate-", "abliterate"),
     ("effort-", "effort"),
     ("session-route", "voice-session"),
     ("topic-close-", "topic-close"),

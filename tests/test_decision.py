@@ -90,7 +90,7 @@ def test_channel_options_validate(admin_client):
         {"voice": voice | {"opener": opener | {"long_openers": [{"up_to_seconds": 90, "text": "x"}, {"up_to_seconds": 60, "text": "y"}, {"up_to_seconds": None, "text": "z"}]}}},
         {"voice": voice | {"main": {"role": "nobody", "effort": "high"}}},
         {"voice": voice | {"main": {"role": "main", "effort": "huge"}}},
-        {"voice": voice | {"abliterate": {"role": "nobody", "probability": 0.5}}},
+        {"voice": voice | {"abliterate": {"role": "main", "probability": 0.5}}},
         {"web": channels["web"] | {"new_probability": 0.5}},
         {"web": {"main": channels["web"]["main"]}},
     ):
@@ -806,7 +806,6 @@ def test_a_failing_decision_call_during_a_merge_still_stops_the_superseded_turn(
         raise RuntimeError("decision model down")
 
     monkeypatch.setattr(decision, "pick_effort", failing_pick_effort)
-    monkeypatch.setattr(decision, "needs_abliterated", lambda *a: asyncio.sleep(0, result=False))
     monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
     monkeypatch.setattr(voice, "stop_turn", lambda cid: stopped.append(cid) or asyncio.sleep(0, result=True))
 
@@ -936,7 +935,7 @@ def test_web_resume_search_switches_to_the_picked_session(admin_client, admin, m
     db.create_conversation(picked, "telegram", admin.id, "pool pump", "m")
     searches = []
 
-    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None, abliterated=False):
+    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None):
         db.create_conversation(conversation_id, source, actor.user_id, user_event["text"], "m")
         db.append_event(conversation_id, user_event)
         db.append_event(conversation_id, {"type": "text", "agent": None, "text": "resumed pool pump", "msg_id": "m1"})
@@ -1018,111 +1017,6 @@ def test_voice_checks_new_session_on_idle_and_skips_when_busy(monkeypatch):
         assert db.get_chat_state("voice")["active_conversation_id"] == c2
 
     asyncio.run(play())
-
-
-def test_abliterate_check_switches_at_the_threshold_and_scrubs(monkeypatch):
-    cfg = load_config()
-    conversation_id = str(uuid.uuid4())
-    db.create_conversation(conversation_id, "telegram", "x", "probe", "m")
-    db.append_event(conversation_id, {"type": "user", "text": "earlier question"})
-    asked = _answering(monkeypatch, {"ABLITERATED": 0.5, "NORMAL": 0.5})
-    assert asyncio.run(decision.needs_abliterated(cfg, conversation_id, f"spicy ask {cfg.decision.access_token}", 0.5)) is True
-    state, criteria = asked[0]
-    assert set(criteria) == {"ABLITERATED", "NORMAL"} and "earlier question" in state and "spicy ask" in state
-    assert cfg.decision.access_token not in state
-    _answering(monkeypatch, {"ABLITERATED": 0.49, "NORMAL": 0.51})
-    assert asyncio.run(decision.needs_abliterated(cfg, None, "weather tomorrow", 0.5)) is False
-
-
-def test_abliterated_turn_switches_main_and_subagent_model(admin, monkeypatch):
-    from pris.core import runtime, users
-
-    raw = copy.deepcopy(load_config().raw)
-    raw["models"]["abliterated"] = {"model": "uncensored-x", "sampling": {"temperature": 0.7}}
-    raw["channels"]["telegram"]["abliterate"] = {"role": "abliterated", "probability": 0.5}
-    cfg = save_config(raw)
-    seen = []
-
-    class FakeTurn:
-        def __init__(self, **kw):
-            seen.append(kw["profile"])
-            self.profile = kw["profile"]
-
-    async def fake_drive(cid, run):
-        return None
-
-    monkeypatch.setattr(runtime, "Turn", FakeTurn)
-    monkeypatch.setattr(runtime, "_drive", fake_drive)
-    monkeypatch.setattr(runtime.db, "mark_turn_running", lambda cid: None)
-    monkeypatch.setattr(runtime, "model_efforts", lambda c: asyncio.sleep(0, result={}))
-
-    async def play():
-        cid = str(uuid.uuid4())
-        started = await runtime.start_or_steer(
-            cfg, cid, source="telegram", actor=users.actor_for_user(admin), prompt="x", images=[],
-            user_event={"type": "user", "text": "x", "images": [], "files": [], "at": 0.0},
-            model=None, effort=None, abliterated=True,
-        )
-        runtime.RUNS.pop(cid)
-        return started
-
-    started = asyncio.run(play())
-    assert started.model == "uncensored-x"
-    assert seen[0].model == "uncensored-x" and seen[0].subagent.model == "uncensored-x"
-    assert seen[0].sampling == {"temperature": 0.7}
-
-    raw["channels"]["telegram"]["abliterate"]["role"] = "missing"
-    with pytest.raises(ValueError):
-        save_config(raw)
-
-
-def test_admin_channels_roundtrip_the_abliterate_option(admin_client):
-    view = admin_client.get("/api/admin/roles").json()
-    assert view["channels"]["voice"]["abliterate"] is None
-    models = view["models"] | {"abliterated": {"model": "uncensored-x", "sampling": None}}
-    assert admin_client.put("/api/admin/roles", json={"models": models}).status_code == 200
-    voice = view["channels"]["voice"] | {"abliterate": {"role": "abliterated", "probability": 0.6}}
-    saved = admin_client.put("/api/admin/channels", json={"channels": view["channels"] | {"voice": voice}})
-    assert saved.status_code == 200 and saved.json()["channels"]["voice"]["abliterate"] == {"role": "abliterated", "probability": 0.6}
-    assert load_config().channels["voice"].abliterate.role == "abliterated"
-    # A role a channel uses cannot go.
-    assert admin_client.put("/api/admin/roles", json={"models": view["models"]}).status_code == 400
-    voice["abliterate"] = None
-    admin_client.put("/api/admin/channels", json={"channels": view["channels"] | {"voice": voice}})
-    assert load_config().channels["voice"].abliterate is None
-
-
-def test_voice_runs_abliterated_when_the_model_says_so(monkeypatch):
-    from pris.channels import voice
-    from pris.core import runtime
-
-    raw = copy.deepcopy(load_config().raw)
-    raw["models"]["abliterated"] = {"model": "uncensored-x"}
-    raw["channels"]["voice"]["abliterate"] = {"role": "abliterated", "probability": 0.5}
-    cfg = save_config(raw)
-    monkeypatch.setattr(voice, "_slots", {})
-    monkeypatch.setattr(voice, "_last_conv_id", None)
-    flags = []
-
-    async def fake_start(c, cid, **kw):
-        flags.append(kw["abliterated"])
-        return runtime.Started(cid, 0, False, {}, "m", "low")
-
-    verdicts = iter([True, False])
-    monkeypatch.setattr(decision, "needs_abliterated", lambda *a: asyncio.sleep(0, result=next(verdicts)))
-    monkeypatch.setattr(decision, "starts_new_session", lambda *a: asyncio.sleep(0, result=True))
-    monkeypatch.setattr(decision, "pick_effort", lambda *a: asyncio.sleep(0, result="low"))
-    monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
-    monkeypatch.setattr(voice, "start_or_steer", fake_start)
-    monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
-
-    async def play():
-        await voice._begin_turn(cfg, "say something filthy", stream_mode=False)
-        voice._slots[voice._last_conv_id].answered_at = 1.0
-        await voice._begin_turn(cfg, "what time is it", stream_mode=False)
-
-    asyncio.run(play())
-    assert flags == [True, False]
 
 
 def _models_api(monkeypatch, pages: list[list[dict]]) -> list[httpx.Request]:
@@ -1244,35 +1138,31 @@ def test_a_turn_runs_each_effort_as_its_model_accepts(admin, monkeypatch):
     assert seen[0].effort == "high" and seen[0].subagent.effort == "xhigh"
 
 
-def test_turn_verdicts_ask_only_what_the_channel_uses_and_pick_the_effort_for_the_model_that_runs(monkeypatch):
+def test_turn_effort_asks_only_when_configured_and_honors_overrides(monkeypatch):
     raw = copy.deepcopy(load_config().raw)
-    raw["models"] |= {"abliterated": {"model": "uncensored-x"}, "main": {"model": "glm"}}
-    raw["channels"]["cron"] |= {"efforts": ["low", "medium", "high"], "abliterate": {"role": "abliterated", "probability": 0.5}}
+    raw["models"] |= {"main": {"model": "glm"}}
+    raw["channels"]["cron"] |= {"efforts": ["low", "medium", "high"]}
     cfg = save_config(raw)
-    accepted = {"glm": ("low", "high"), "uncensored-x": ("medium", "high")}
+    accepted = {"glm": ("low", "high"), "other": ("medium", "high")}
     monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result=accepted))
     asked = []
 
     async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
         asked.append(set(criteria))
-        if "ABLITERATED" in criteria:
-            return {"ABLITERATED": verdict, "NORMAL": 1 - verdict}
         return {option: 1 / len(criteria) for option in criteria}
 
     monkeypatch.setattr(decision, "choose", choose)
-    verdict = 0.9
-    assert asyncio.run(decision.turn_verdicts(cfg, "cron", None, "x", model=None, effort=None))[1] is True
-    assert asked == [{"ABLITERATED", "NORMAL"}, {"medium", "high"}]
+    assert asyncio.run(decision.turn_effort(cfg, "cron", None, "x", model=None, effort=None)) in ("low", "high")
+    assert asked == [{"low", "high"}]
     asked.clear()
-    verdict = 0.1
-    assert asyncio.run(decision.turn_verdicts(cfg, "cron", None, "x", model=None, effort=None))[1] is False
-    assert asked == [{"ABLITERATED", "NORMAL"}, {"low", "high"}]
-    # Overrides win: a /model skips the abliterated check, an /effort the effort pick.
+    assert asyncio.run(decision.turn_effort(cfg, "cron", None, "x", model="other", effort=None)) in ("medium", "high")
+    assert asked == [{"medium", "high"}]
+    # An /effort override skips the effort pick.
     asked.clear()
-    assert asyncio.run(decision.turn_verdicts(cfg, "cron", None, "x", model="glm", effort="max")) == ("max", False)
+    assert asyncio.run(decision.turn_effort(cfg, "cron", None, "x", model="glm", effort="max")) == "max"
     assert asked == []
-    # A channel without options asks nothing.
-    assert asyncio.run(decision.turn_verdicts(cfg, "web", None, "x", model=None, effort=None)) == (None, False)
+    # A channel without efforts asks nothing.
+    assert asyncio.run(decision.turn_effort(cfg, "web", None, "x", model=None, effort=None)) is None
     assert asked == []
 
 
@@ -1312,26 +1202,26 @@ def test_effort_is_frozen_after_turn_one_and_cleared_on_turn_one_rewind(admin, m
 
     async def play():
         # Turn 1 asks the decision model and freezes its effort.
-        e1, _ = await decision.turn_verdicts(cfg, "telegram", None, "hi", model=None, effort=None)
+        e1 = await decision.turn_effort(cfg, "telegram", None, "hi", model=None, effort=None)
         assert e1 == "low" and len(asked) == 1
         s1 = await start_turn("hi", e1)
         assert s1.effort == "low" and db.conversation_effort(cid) == "low"
         db.append_event(cid, {"type": "text", "agent": None, "text": "hello", "msg_id": "m1"})
 
         # Turn 2 reuses the frozen effort without calling the decision model again.
-        e2, _ = await decision.turn_verdicts(cfg, "telegram", cid, "deep dive", model=None, effort=None)
+        e2 = await decision.turn_effort(cfg, "telegram", cid, "deep dive", model=None, effort=None)
         assert e2 == "low" and len(asked) == 1
         s2 = await start_turn("deep dive", e2)
         assert s2.effort == "low"
         db.append_event(cid, {"type": "text", "agent": None, "text": "done", "msg_id": "m2"})
 
         # Explicit /effort override still wins without calling the decision model or changing the frozen value.
-        e_ov, _ = await decision.turn_verdicts(cfg, "telegram", cid, "more", model=None, effort="high")
+        e_ov = await decision.turn_effort(cfg, "telegram", cid, "more", model=None, effort="high")
         assert e_ov == "high" and len(asked) == 1
         s_ov = await start_turn("more", e_ov)
         assert s_ov.effort == "high" and db.conversation_effort(cid) == "low"
 
-        # Paths that skip turn_verdicts (plain /retry, post-restart continuation) still reuse the frozen effort.
+        # Paths that skip turn_effort (plain /retry, post-restart continuation) still reuse the frozen effort.
         s_retry = await start_turn("retry", None)
         assert s_retry.effort == "low"
 
@@ -1342,7 +1232,7 @@ def test_effort_is_frozen_after_turn_one_and_cleared_on_turn_one_rewind(admin, m
         assert runtime.check_rewind(cid, first_user_seq) is True
         runtime.rewind_conversation(cid, first_user_seq)
         assert db.conversation_effort(cid) is None
-        e_new, _ = await decision.turn_verdicts(cfg, "telegram", cid, "fresh start", model=None, effort=None)
+        e_new = await decision.turn_effort(cfg, "telegram", cid, "fresh start", model=None, effort=None)
         assert e_new == "low" and len(asked) == 2
 
     asyncio.run(play())

@@ -94,7 +94,7 @@ async def webhook_post(name: str, request: Request, authorization: str | None = 
         raise RuntimeError(f"webhook hook {name!r} names unknown user {hook.user!r}")
     conv_id = str(uuid.uuid4())
     # A webhook has no /model or /effort: only the channel's options choose.
-    effort, abliterated = await decision.turn_verdicts(cfg, "webhook", None, prompt, model=None, effort=None)
+    effort = await decision.turn_effort(cfg, "webhook", None, prompt, model=None, effort=None)
     started = await start_or_steer(
         cfg,
         conv_id,
@@ -106,7 +106,6 @@ async def webhook_post(name: str, request: Request, authorization: str | None = 
         model=None,
         effort=effort,
         title=f"hook {name}",
-        abliterated=abliterated,
     )
     task = asyncio.create_task(_deliver(cfg, started, hook.announce_to_telegram))
     _tasks.add(task)

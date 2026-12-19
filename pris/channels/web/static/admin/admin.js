@@ -897,19 +897,6 @@ function channelBehavior(name, roles, notes) {
     [field("Efforts to pick from", el("div", { className: "check-group" }, effortBoxes.map((b) => b.node)), { hint: "Only the ones the turn's model accepts are offered. Pick at least two." })],
   );
 
-  const ablRole = roleSelect(ch.abliterate !== null ? ch.abliterate.role : roleNames.includes("abliterated") ? "abliterated" : roleNames[0]);
-  const ablProb = threshold(ch.abliterate !== null ? ch.abliterate.probability : 0.5);
-  const useAbl = option(
-    "Switch to the abliterated role when a refusal is likely",
-    ch.abliterate !== null,
-    "The decision model judges whether a filtered model would refuse, hedge or answer worse. At the threshold or above, the whole turn (main agent and subagent) runs on the role below. Off: every turn runs on the roles above. A model set in a chat with /model still wins.",
-    "abliterate-route",
-    [
-      field("Role to switch to", ablRole, { help: "A role whose model answers without a content filter. Add one in Models, usually named abliterated." }),
-      field("Threshold", ablProb, { help: thresholdHelp }),
-    ],
-  );
-
   const extraReads = [];
   if (name === "voice") {
     const newProb = threshold(ch.new_probability !== null ? ch.new_probability : 0.5);
@@ -968,7 +955,6 @@ function channelBehavior(name, roles, notes) {
       main: { role: mainRole.value, effort: mainEffort.value },
       subagent: { role: subRole.value, effort: subEffort.value },
       efforts: useEfforts.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
-      abliterate: useAbl.checked ? { role: ablRole.value, probability: Number(ablProb.value) } : null,
     };
     for (const readExtra of extraReads) Object.assign(out, readExtra());
     return out;
@@ -1633,11 +1619,9 @@ async function renderOverview(seq) {
   ];
 
   const optional = (on, title, text, href, linkLabel) => row(on ? "on" : "off", title, text, href, linkLabel);
-  const abliterates = Object.values(roles.channels).some((ch) => ch.abliterate !== null);
   const mcpCount = Object.keys(cfg.mcp_servers).length;
   const optionals = [
-    optional(cfg.decision.enabled, "Decision model", "A fast classifier that lets channels pick the effort per message, route around refusals and judge voice requests. Without it every channel follows fixed rules.", "#models", "Models"),
-    optional(abliterates, "Abliterated role", "A model without a content filter that a channel switches to when a refusal is likely. Needs the decision model.", "#models", "Models"),
+    optional(cfg.decision.enabled, "Decision model", "A fast classifier that lets channels pick the effort for each conversation, close finished topics and judge voice requests. Without it every channel follows fixed rules.", "#models", "Models"),
     optional(st.channels.voice.configured, "Voice", "An endpoint for a voice assistant, so Pris can be spoken to and answer aloud.", "#voice", "Voice"),
     optional(cfg.speech.enabled, "Speech", "Transcribes voice notes and audio files, and lets Pris send spoken replies.", "#integrations", "Integrations"),
     optional(st.channels.webhook.configured, "Webhooks", "Lets other systems start a Pris turn over HTTP.", "#webhooks", "Webhooks"),
@@ -1696,7 +1680,7 @@ async function renderModels(seq) {
   // A role a channel uses cannot be removed here; switch the channel to another role first.
   const usedBy = {};
   for (const [channel, ch] of Object.entries(roles.channels)) {
-    for (const role of [ch.main.role, ch.subagent.role].concat(ch.abliterate !== null ? [ch.abliterate.role] : [])) {
+    for (const role of [ch.main.role, ch.subagent.role]) {
       if (!(role in usedBy)) usedBy[role] = new Set();
       usedBy[role].add(CHANNEL_PAGES.find((p) => p.name === channel).title);
     }
@@ -4028,8 +4012,7 @@ const PROMPT_GROUPS = [
 
 // The families of decision criteria, as the server names them (brain.PROMPT_DECISION_FAMILIES).
 const PROMPT_FAMILIES = {
-  effort: { title: "Effort", text: "Which effort a message needs." },
-  abliterate: { title: "Abliterated role", text: "Whether a filtered model would refuse or answer worse." },
+  effort: { title: "Effort", text: "Which effort a conversation needs." },
   "voice-session": { title: "Voice: new conversation", text: "Whether a voice request starts a new conversation." },
   "voice-duration": { title: "Voice: answer time", text: "How long a voice request will take, to choose its opener." },
   "voice-delay": { title: "Voice: late answer", text: "How many more minutes a late voice answer needs." },

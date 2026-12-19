@@ -28,9 +28,9 @@ Pris is a self-hosted assistant harness: one agent with a persona, memory and sk
 - Hash-routed single-page app in plain HTML, CSS and JavaScript (no framework, no build step), backed by `/api/admin/*`.
 - Every setting has an admin control; a feature without one is not done (AGENTS.md).
 - Secrets are never shown unmasked.
-- Optional parts (decision model, abliterated role, voice, webhooks, speech, MCP servers, remote browser) must be clearly optional: Pris works without each.
+- Optional parts (decision model, voice, webhooks, speech, MCP servers, remote browser) must be clearly optional: Pris works without each.
 - Copy is terse, clear English. No i18n.
-- Terms that stay: brain, inbox, persona, prompt, override, extra, command, skill (knowledge or action), role, channel, effort, decision model, abliterated.
+- Terms that stay: brain, inbox, persona, prompt, override, extra, command, skill (knowledge or action), role, channel, effort, decision model.
 
 ## Brand Commitments
 

@@ -139,7 +139,6 @@ def _channel_view(name: str, ch: ChannelConfig) -> dict:
         "main": {"role": ch.main.role, "effort": ch.main.effort},
         "subagent": {"role": ch.subagent.role, "effort": ch.subagent.effort},
         "efforts": None if ch.efforts is None else list(ch.efforts),
-        "abliterate": None if ch.abliterate is None else {"role": ch.abliterate.role, "probability": ch.abliterate.probability},
     }
     if name == "voice":
         view |= {

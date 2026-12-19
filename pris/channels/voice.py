@@ -332,14 +332,14 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
         # The decision model's verdicts for this request, asked at once. Each option is optional by design.
         judge_session = not mergeable and conv_id is not None and not busy and channel.new_probability is not None
         effort_conv_id = None if busy or expired else conv_id
-        new_session, (effort, abliterated), estimate = await asyncio.gather(
+        new_session, effort, estimate = await asyncio.gather(
             decision.starts_new_session(cfg, conv_id, prompt, channel.new_probability) if judge_session else _none(),
             # No /model or /effort for the voice chat: input is speech.
-            decision.turn_verdicts(cfg, "voice", effort_conv_id, prompt, model=None, effort=None),
+            decision.turn_effort(cfg, "voice", effort_conv_id, prompt, model=None, effort=None),
             _estimate_seconds(cfg, prompt) if channel.opener is not None else _none(),
         )
         if not mergeable:
-            # turn_verdicts reused the prior conversation's frozen effort while starts_new_session ran in parallel.
+            # turn_effort reused the prior conversation's frozen effort while starts_new_session ran in parallel.
             split_from_frozen = (
                 judge_session
                 and new_session
@@ -349,7 +349,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             if conv_id is None or busy or expired or (judge_session and new_session):
                 conv_id = str(uuid.uuid4())
             if split_from_frozen:
-                model_id = cfg.models[channel.abliterate.role if abliterated else channel.main.role].model
+                model_id = cfg.models[channel.main.role].model
                 effort = await decision.pick_effort(cfg, None, prompt, model_id, channel.efforts)
             speculation.note_request(conv_id)
         opener, wait_seconds, delay_on_timeout = _opening(cfg, estimate)
@@ -379,7 +379,6 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             model=None,
             effort=effort,
             title=" ".join(prompt.split())[:120],
-            abliterated=abliterated,
         )
         # Subscribed before anything awaits, so no text delta of the new turn is missed.
         deltas = subscribe_deltas(conv_id) if stream_mode else None

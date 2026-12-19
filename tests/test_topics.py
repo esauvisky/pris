@@ -119,7 +119,7 @@ def _tg_cfg(cfg):
         topics=cfg.telegram.topics,
     )
     # No decision model, so no channel option asks one.
-    channels = {name: dataclasses.replace(ch, efforts=None, abliterate=None) for name, ch in cfg.channels.items()}
+    channels = {name: dataclasses.replace(ch, efforts=None) for name, ch in cfg.channels.items()}
     return types.SimpleNamespace(**{**cfg.__dict__, "telegram": tg, "decision": None, "channels": channels})
 
 
@@ -140,7 +140,7 @@ def _fakes(monkeypatch, bot, *, titles):
         rec.sent.append(method)
         return types.SimpleNamespace(message_id=1000 + len(rec.sent))
 
-    async def fake_start_or_steer(cur_cfg, cid, *, source, actor, prompt, images, user_event, model, effort, title=None, abliterated=False):
+    async def fake_start_or_steer(cur_cfg, cid, *, source, actor, prompt, images, user_event, model, effort, title=None):
         if db.get_conversation(cid) is None:
             db.create_conversation(cid, source, actor.user_id, (user_event["text"] if title is None else title)[:120], "m")
         else:

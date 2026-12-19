@@ -76,13 +76,6 @@ class RoleUse:
 
 
 @dataclass(frozen=True)
-class AbliterateUse:
-    role: str  # a key of Config.models
-    # A turn runs on `role` when the decision model finds a refusal or a worse answer this likely.
-    probability: float
-
-
-@dataclass(frozen=True)
 class SubagentProfile:
     model: str
     effort: str  # one of EFFORTS
@@ -225,10 +218,8 @@ class ChannelConfig:
     main: RoleUse
     subagent: RoleUse
     # Each option below is optional by design: None turns it off and keeps the rule without the decision model.
-    # The efforts the decision model picks a turn's from, per message; a chat's /effort override still wins.
+    # The efforts the decision model picks a conversation's from on turn 1; a chat's /effort override still wins.
     efforts: tuple[str, ...] | None
-    # Ask the decision model whether a turn runs on an abliterated role; a chat's /model override still wins.
-    abliterate: AbliterateUse | None
     # Voice only. A request starts a conversation of its own at this NEW probability, instead of the idle cutoff.
     new_probability: float | None
     opener: VoiceOpenerDecisionConfig | None
@@ -457,14 +448,14 @@ def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) ->
         if not isinstance(raw, dict):
             raise ValueError(f"{path} must be an object")
         own = VOICE_OPTIONS if name == "voice" else REFLECT_OPTIONS if name == "reflect" else ()
-        unknown = set(raw) - {"main", "subagent", "efforts", "abliterate", *own}
+        unknown = set(raw) - {"main", "subagent", "efforts", *own}
         if unknown:
             raise ValueError(f"{path} has unknown options {', '.join(sorted(unknown))}")
         for field in ("main", "subagent"):
             if field not in raw:
                 raise ValueError(f"{path}.{field} is required")
         # Every option is optional by design: null or absent turns it off.
-        options = {field: raw[field] for field in ("efforts", "abliterate", *own) if field in raw and raw[field] is not None}
+        options = {field: raw[field] for field in ("efforts", *own) if field in raw and raw[field] is not None}
         if options and not decision_on:
             raise ValueError(f"{path}.{', '.join(sorted(options))} needs the decision section")
         raw_efforts = options["efforts"] if "efforts" in options else None
@@ -473,23 +464,11 @@ def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) ->
             or len(set(raw_efforts)) != len(raw_efforts)
         ):
             raise ValueError(f"{path}.efforts must list two or more distinct efforts of {', '.join(EFFORTS)}, or be null")
-        raw_abl = options["abliterate"] if "abliterate" in options else None
-        abliterate = None
-        if raw_abl is not None:
-            if not isinstance(raw_abl, dict) or "role" not in raw_abl or "probability" not in raw_abl:
-                raise ValueError(f"{path}.abliterate must be an object with role and probability, or null")
-            if raw_abl["role"] not in models:
-                raise ValueError(f"{path}.abliterate.role {raw_abl['role']!r} is not a role in models")
-            abliterate = AbliterateUse(
-                role=raw_abl["role"],
-                probability=_require_probability(raw_abl["probability"], f"{path}.abliterate.probability"),
-            )
         channels[name] = ChannelConfig(
             main=_parse_role_use(raw["main"], f"{path}.main", models),
             subagent=_parse_role_use(raw["subagent"], f"{path}.subagent", models),
             # Kept in EFFORTS order, lowest first, whatever order the config lists them in.
             efforts=None if raw_efforts is None else tuple(e for e in EFFORTS if e in raw_efforts),
-            abliterate=abliterate,
             new_probability=_optional_probability(options, "new_probability", path),
             opener=None if "opener" not in options else _parse_voice_opener_decision(options["opener"], f"{path}.opener"),
             follow_up_probability=_optional_probability(options, "follow_up_probability", path),
