@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from claude_agent_sdk import (
@@ -603,7 +603,6 @@ class Turn:
         self.in_flight = False
         self.interrupting = False
         self.stopping = False
-        self.switched = False  # a skill's model: replaced the profile's model in the running CLI
         # Ids of the CLI's background tasks (a Workflow) that are still running. The CLI wakes the model when one
         # finishes and answers again, so the turn ends only at a result that leaves none running.
         self.background: set[str] = set()
@@ -616,10 +615,12 @@ class Turn:
         self.failed: BaseException | None = None
 
     async def _switch_model(self, model: str) -> None:
-        # Marked before the request: a hook that is cancelled or times out after the write has still changed
-        # the CLI's model. A switch back that was not needed is harmless, a missed one is not.
-        self.switched = True
+        # Sticky for the rest of the conversation so steered messages and follow-up turns do not bounce back
+        # and invalidate the prompt cache.
         await self.client.set_model(model)
+        self.profile = replace(self.profile, model=model, sampling=None)
+        db.set_conversation_model(self.conversation_id, model)
+        db.touch_conversation(self.conversation_id, model)
 
     async def events(self) -> AsyncIterator[dict]:
         global _warm_voice
@@ -729,18 +730,12 @@ class Turn:
                             self.pending = []
                             self.finished = True
                             return
-                        if self.pending and self.switched:
-                            # A skill's model lasts to the end of its turn: the steered message runs on the
-                            # profile's again. Done before pending is taken, so a stop during the wait still
-                            # drops the message and a steer during it joins the batch.
-                            await client.set_model(self.profile.model)
-                            self.switched = False
                         if not self.pending and self.background:
                             continue
                         if self.stopping or not self.pending:
                             self.pending = []
                             self.finished = True
-                            if keep_warm and not self.switched and not message.is_error:
+                            if keep_warm and not message.is_error:
                                 final_key = _warm_key(
                                     self.conversation_id, self.session_id, self.profile, options, prompt_path
                                 )
@@ -827,9 +822,6 @@ class Turn:
         steered, self.pending = self.pending, []
         self.taken.extend(event for _, _, event in steered)
         self.in_flight = True
-        if self.switched:
-            await self.client.set_model(self.profile.model)
-            self.switched = False
         await self.client.query(_user_message(
             "\n\n".join(text for text, _, _ in steered),
             [image for _, batch, _ in steered for image in batch],

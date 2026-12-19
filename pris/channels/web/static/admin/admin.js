@@ -5679,7 +5679,7 @@ async function renderSkills(seq, category, param) {
     pageHead(
       meta.title,
       meta.intro,
-      info("Every turn can load every skill that is on. A skill's frontmatter may set effort: and model: for the turn that loads it; model: applies to the main agent only. A skill switched off is loaded by nobody.", "skills"),
+      info("Every turn can load every skill that is on. A skill's frontmatter may set effort: for the turn and model: for the rest of the conversation (main agent only) so the prompt cache stays warm. A skill switched off is loaded by nobody.", "skills"),
       null,
     ),
     wb.root,

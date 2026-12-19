@@ -370,8 +370,9 @@ def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> Re
     db.delete_events_from(conversation_id, from_seq)
     db.set_conversation_session(conversation_id, new_session_id, resume_at=new_resume_at)
     if not kept:
-        # Turn 1 is gone: the fresh CLI session picks its own effort again.
+        # Turn 1 is gone: the fresh CLI session picks its own effort and model again.
         db.clear_conversation_effort(conversation_id)
+        db.clear_conversation_model(conversation_id)
 
     turns_word = "turns" if removed_turns > 1 else "turn"
     note = f"note: what the removed {turns_word} did was not undone ({', '.join(side_effects)})" if side_effects else ""
@@ -609,8 +610,9 @@ async def start_or_steer(
         ),
         sampling=role.sampling,
     )
-    if model is not None:
-        profile = replace(profile, model=model, sampling=None)
+    effective_model = model if model is not None else db.conversation_model(conversation_id)
+    if effective_model is not None:
+        profile = replace(profile, model=effective_model, sampling=None)
     effective_effort = effort
     if effective_effort is None and channel.efforts is not None:
         # Keeps the conversation's turn-1 effort on paths that skip turn_verdicts (plain /retry, continuation).

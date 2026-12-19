@@ -209,3 +209,71 @@ def test_system_prompt_is_frozen_on_resume_and_rebuilt_on_actor_change(admin, me
     agent._options(cfg, cid, str(uuid.uuid4()), None, admin_actor, "telegram", profile, conv, _no_switch)
     fourth = (conv / "system_prompt.md").read_text(encoding="utf-8")
     assert "MEM-V3" in fourth and "## Not an admin" not in fourth
+
+
+def test_skill_model_switch_stays_sticky_until_override_or_turn_one_rewind(admin, monkeypatch):
+    import types
+    from pris.core import db
+
+    cfg = load_config()
+    cid = str(uuid.uuid4())
+    actor = users.actor_for_user(admin)
+    db.create_conversation(cid, "telegram", admin.id, "skill model test", "m-default")
+
+    switched_calls = []
+
+    class FakeClient:
+        async def set_model(self, model: str) -> None:
+            switched_calls.append(model)
+
+    ch = cfg.channels["telegram"]
+    turn = agent.Turn(
+        cfg=cfg,
+        conversation_id=cid,
+        session_id=cid,
+        resume_at=None,
+        actor=actor,
+        channel="telegram",
+        profile=TurnProfile(cfg.models[ch.main.role].model, ch.main.effort, SubagentProfile(cfg.models[ch.subagent.role].model, ch.subagent.effort), {"temperature": 0.5}),
+        prompt="hi",
+        images=[],
+        conversation=runtime.ensure_conv_dirs(cid),
+    )
+    turn.client = FakeClient()
+
+    asyncio.run(turn._switch_model("skill-model-x"))
+    assert switched_calls == ["skill-model-x"]
+    assert turn.profile.model == "skill-model-x" and turn.profile.sampling is None
+    assert db.conversation_model(cid) == "skill-model-x"
+
+    seen = []
+
+    class FakeTurn:
+        def __init__(self, **kw):
+            seen.append(kw["profile"])
+            self.profile = kw["profile"]
+
+    monkeypatch.setattr(runtime, "Turn", FakeTurn)
+    monkeypatch.setattr(runtime, "_drive", lambda c, r: asyncio.sleep(0))
+    monkeypatch.setattr(runtime.db, "mark_turn_running", lambda c: None)
+    monkeypatch.setattr(runtime, "model_efforts", lambda c: asyncio.sleep(0, result={}))
+
+    async def start(model: str | None) -> runtime.Started:
+        s = await runtime.start_or_steer(
+            cfg, cid, source="telegram", actor=actor, prompt="next", images=[],
+            user_event={"type": "user", "text": "next", "images": [], "files": [], "at": 0.0},
+            model=model, effort="high",
+        )
+        runtime.RUNS.pop(cid)
+        return s
+
+    # Turn 2 with no /model override stays on the sticky skill model.
+    s2 = asyncio.run(start(None))
+    assert s2.model == "skill-model-x" and seen[-1].sampling is None
+    # Explicit /model override wins.
+    s3 = asyncio.run(start("explicit-model"))
+    assert s3.model == "explicit-model"
+    # Rewinding turn 1 clears the sticky skill model.
+    first_seq = next(seq for seq, ev in db.conversation_events_with_seq(cid) if ev["type"] == "user")
+    runtime.rewind_conversation(cid, first_seq)
+    assert db.conversation_model(cid) is None

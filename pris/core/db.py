@@ -192,6 +192,11 @@ CREATE TABLE IF NOT EXISTS conversation_efforts (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
     effort          TEXT NOT NULL
 );
+-- Model switched to by a skill's frontmatter, kept for later turns of the conversation so the prompt cache stays warm.
+CREATE TABLE IF NOT EXISTS conversation_models (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
+    model           TEXT NOT NULL
+);
 """
 
 class _ThreadLocalConn:
@@ -287,6 +292,27 @@ def set_conversation_effort(conversation_id: str, effort: str) -> None:
 
 def clear_conversation_effort(conversation_id: str) -> None:
     _conn.execute("DELETE FROM conversation_efforts WHERE conversation_id = ?", (conversation_id,))
+
+
+def conversation_model(conversation_id: str) -> str | None:
+    """Sticky model set by a skill's frontmatter for `conversation_id`, or None."""
+    row = _conn.execute(
+        "SELECT model FROM conversation_models WHERE conversation_id = ?",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else row["model"]
+
+
+def set_conversation_model(conversation_id: str, model: str) -> None:
+    _conn.execute(
+        "INSERT INTO conversation_models (conversation_id, model) VALUES (?, ?) "
+        "ON CONFLICT(conversation_id) DO UPDATE SET model = excluded.model",
+        (conversation_id, model),
+    )
+
+
+def clear_conversation_model(conversation_id: str) -> None:
+    _conn.execute("DELETE FROM conversation_models WHERE conversation_id = ?", (conversation_id,))
 
 
 def list_conversations(
