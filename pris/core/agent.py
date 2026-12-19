@@ -199,69 +199,6 @@ def _options(
 
     external_names = sorted(name for name in mcp_servers if name != "pris")
 
-    parts: list[str] = []
-    # Who Pris is. SOUL.md is required; IDENTITY.md is optional so a fresh instance can boot with only SOUL.md.
-    identity = BRAIN_DIR / "IDENTITY.md"
-    if identity.exists():
-        parts.append(identity.read_text(encoding="utf-8").strip())
-    parts.append((BRAIN_DIR / "SOUL.md").read_text(encoding="utf-8").strip())
-    # Household memory. The file is optional so a fresh instance can boot with only SOUL.md.
-    memory_file = BRAIN_DIR / "MEMORY.md"
-    if memory_file.exists():
-        parts.append(memory_file.read_text(encoding="utf-8").strip())
-    # This person's profile. None: system actors have none. The file exists once the account
-    # was created or the profile was saved.
-    profile_file = None if actor.profile_path is None else BRAIN_DIR / actor.profile_path
-    if profile_file is not None and profile_file.exists():
-        parts.append(profile_file.read_text(encoding="utf-8").strip())
-
-    extra_tools = ", ".join(external_names) if external_names else "none"
-    parts.append(load_prompt(
-        "harness",
-        root=str(PRIS_ROOT),
-        brain=str(BRAIN_DIR),
-        skills=str(SKILLS_DIR),
-        scripts=str(SCRIPTS_DIR),
-        config=str(CONFIG_PATH),
-        workspace=str(WORKSPACE_DIR),
-        channel=channel,
-        user_name=actor.name,
-        profile="none" if profile_file is None else str(profile_file),
-        extra_tools=extra_tools,
-    ))
-    # What is specific to a deployment (its host, a device map for voice) comes in as the extras of these prompts.
-    if channel == "voice":
-        parts.append(load_prompt("voice"))
-        if actor.is_admin:
-            parts.append(load_prompt("voice-admin"))
-    if not actor.is_admin:
-        parts.append(load_prompt("non-admin", name=actor.name))
-    sys_prompt = "\n\n---\n\n".join(parts)
-    prompt_path = conversation / "system_prompt.md"
-    fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            fd = -1
-            f.write(sys_prompt)
-    finally:
-        if fd != -1:
-            os.close(fd)
-
-    external_mcp_tools = [f"mcp__{name}__*" for name in external_names]
-    # The pris server registers only the tools this person may use, so its whole namespace is allowed.
-    # No "Skill" in allowed_tools: the SDK adds it from skills="all".
-    allowed_tools = [t for t in TOOLS if t != "Skill"] + ["mcp__pris__*"] + external_mcp_tools
-    agents = {
-        "worker": AgentDefinition(
-            description=load_prompt("worker-description"),
-            prompt=sys_prompt + "\n\n" + load_prompt("worker"),
-            tools=[t for t in TOOLS if t not in ("Agent", "Workflow")] + subagent_mcp_tools,
-            model=profile.subagent.model,
-            effort=profile.subagent.effort,
-        )
-    }
-
     if resume_at is not None:
         # Rewind after /undo: fork the CLI transcript at the last message of the kept turn.
         if not cli_session_exists(session_id):
@@ -281,6 +218,91 @@ def _options(
         opt_resume_at = None
         opt_fork = False
         opt_session_id = session_id
+
+    # Freeze system_prompt.md per conversation so edits to MEMORY.md, profiles or prompt extras do not
+    # invalidate the prompt cache mid-conversation. Rebuild on a fresh session or when actor/role/channel/MCPs change.
+    prompt_path = conversation / "system_prompt.md"
+    prompt_meta_path = conversation / "system_prompt.meta.json"
+    prompt_meta = {
+        "user_id": actor.user_id,
+        "is_admin": actor.is_admin,
+        "channel": channel,
+        "external_names": external_names,
+    }
+    reuse_prompt = (
+        opt_resume is not None
+        and prompt_path.exists()
+        and prompt_meta_path.exists()
+        and json.loads(prompt_meta_path.read_text(encoding="utf-8")) == prompt_meta
+    )
+    if reuse_prompt:
+        sys_prompt = prompt_path.read_text(encoding="utf-8")
+    else:
+        parts: list[str] = []
+        # Who Pris is. SOUL.md is required; IDENTITY.md is optional so a fresh instance can boot with only SOUL.md.
+        identity = BRAIN_DIR / "IDENTITY.md"
+        if identity.exists():
+            parts.append(identity.read_text(encoding="utf-8").strip())
+        parts.append((BRAIN_DIR / "SOUL.md").read_text(encoding="utf-8").strip())
+        # Household memory. The file is optional so a fresh instance can boot with only SOUL.md.
+        memory_file = BRAIN_DIR / "MEMORY.md"
+        if memory_file.exists():
+            parts.append(memory_file.read_text(encoding="utf-8").strip())
+        # This person's profile. None: system actors have none. The file exists once the account
+        # was created or the profile was saved.
+        profile_file = None if actor.profile_path is None else BRAIN_DIR / actor.profile_path
+        if profile_file is not None and profile_file.exists():
+            parts.append(profile_file.read_text(encoding="utf-8").strip())
+
+        extra_tools = ", ".join(external_names) if external_names else "none"
+        parts.append(load_prompt(
+            "harness",
+            root=str(PRIS_ROOT),
+            brain=str(BRAIN_DIR),
+            skills=str(SKILLS_DIR),
+            scripts=str(SCRIPTS_DIR),
+            config=str(CONFIG_PATH),
+            workspace=str(WORKSPACE_DIR),
+            channel=channel,
+            user_name=actor.name,
+            profile="none" if profile_file is None else str(profile_file),
+            extra_tools=extra_tools,
+        ))
+        # What is specific to a deployment (its host, a device map for voice) comes in as the extras of these prompts.
+        if channel == "voice":
+            parts.append(load_prompt("voice"))
+            if actor.is_admin:
+                parts.append(load_prompt("voice-admin"))
+        if not actor.is_admin:
+            parts.append(load_prompt("non-admin", name=actor.name))
+        sys_prompt = "\n\n---\n\n".join(parts)
+        for target, text in (
+            (prompt_path, sys_prompt),
+            (prompt_meta_path, json.dumps(prompt_meta, sort_keys=True)),
+        ):
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    fd = -1
+                    f.write(text)
+            finally:
+                if fd != -1:
+                    os.close(fd)
+
+    external_mcp_tools = [f"mcp__{name}__*" for name in external_names]
+    # The pris server registers only the tools this person may use, so its whole namespace is allowed.
+    # No "Skill" in allowed_tools: the SDK adds it from skills="all".
+    allowed_tools = [t for t in TOOLS if t != "Skill"] + ["mcp__pris__*"] + external_mcp_tools
+    agents = {
+        "worker": AgentDefinition(
+            description=load_prompt("worker-description"),
+            prompt=sys_prompt + "\n\n" + load_prompt("worker"),
+            tools=[t for t in TOOLS if t not in ("Agent", "Workflow")] + subagent_mcp_tools,
+            model=profile.subagent.model,
+            effort=profile.subagent.effort,
+        )
+    }
 
     hooks = {
         "PreToolUse": [HookMatcher(matcher="Bash", hooks=[guard_brain_git])],

@@ -168,3 +168,44 @@ def test_usage_records_per_result_tokens_and_cumulative_cost_deltas(admin):
     first_seq = next(seq for seq, ev in db.conversation_events_with_seq(cid) if ev["type"] == "user")
     runtime.rewind_conversation(cid, first_seq)
     assert db.last_result_cost(cid) is None
+
+
+def test_system_prompt_is_frozen_on_resume_and_rebuilt_on_actor_change(admin, member, monkeypatch):
+    cfg = load_config()
+    cid = str(uuid.uuid4())
+    conv = runtime.ensure_conv_dirs(cid)
+    ch = cfg.channels["telegram"]
+    profile = TurnProfile(
+        model=cfg.models[ch.main.role].model,
+        effort=ch.main.effort,
+        subagent=SubagentProfile(model=cfg.models[ch.subagent.role].model, effort=ch.subagent.effort),
+        sampling=None,
+    )
+    write("MEMORY.md", "# Memory\nMEM-V1\n")
+    admin_actor = users.actor_for_user(admin)
+    member_actor = users.actor_for_user(member)
+
+    # Turn 1 (fresh session): writes system_prompt.md with MEM-V1.
+    monkeypatch.setattr(agent, "cli_session_exists", lambda sid: False)
+    agent._options(cfg, cid, cid, None, admin_actor, "telegram", profile, conv, _no_switch)
+    first = (conv / "system_prompt.md").read_text(encoding="utf-8")
+    assert "MEM-V1" in first and "## Not an admin" not in first
+
+    # Turn 2 (resumed session, same actor): keeps MEM-V1 frozen even after MEMORY.md changes.
+    write("MEMORY.md", "# Memory\nMEM-V2\n")
+    monkeypatch.setattr(agent, "cli_session_exists", lambda sid: True)
+    agent._options(cfg, cid, cid, None, admin_actor, "telegram", profile, conv, _no_switch)
+    second = (conv / "system_prompt.md").read_text(encoding="utf-8")
+    assert second == first and "MEM-V2" not in second
+
+    # Different actor (non-admin) in the same conversation rebuilds system_prompt.md for security and profile.
+    agent._options(cfg, cid, cid, None, member_actor, "telegram", profile, conv, _no_switch)
+    third = (conv / "system_prompt.md").read_text(encoding="utf-8")
+    assert "MEM-V2" in third and "## Not an admin" in third
+
+    # Fresh session (e.g. after turn-1 rewind) rebuilds system_prompt.md.
+    write("MEMORY.md", "# Memory\nMEM-V3\n")
+    monkeypatch.setattr(agent, "cli_session_exists", lambda sid: False)
+    agent._options(cfg, cid, str(uuid.uuid4()), None, admin_actor, "telegram", profile, conv, _no_switch)
+    fourth = (conv / "system_prompt.md").read_text(encoding="utf-8")
+    assert "MEM-V3" in fourth and "## Not an admin" not in fourth
