@@ -95,6 +95,29 @@ function markdown(text) {
 // kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
 function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
 
+// An image that opens in the viewer.
+function thumb(url, alt) {
+  const a = document.createElement("a");
+  a.href = url; a.target = "_blank"; a.rel = "noopener";
+  const img = document.createElement("img");
+  img.src = url; img.alt = alt; img.loading = "lazy";
+  a.append(img);
+  return a;
+}
+
+function player(kind, url, name) {
+  const fig = document.createElement("figure");
+  fig.className = `player ${kind}`;
+  const media = document.createElement(kind);
+  media.controls = true; media.preload = "metadata"; media.src = url;
+  const cap = document.createElement("figcaption");
+  const link = document.createElement("a");
+  link.href = url; link.download = name; link.textContent = name;
+  cap.append(link);
+  fig.append(media, cap);
+  return fig;
+}
+
 // Markdown markup out, identifiers (snake_case, *.png) intact.
 function plain(text) {
   return text
@@ -232,6 +255,8 @@ class Turn {
     this.questions = new Map();    // question_id -> rendered question card record
     this.pendingQuestionId = null; // active unanswered question id while live
     this.approvals = new Map();    // approval id -> its line in .approvals
+    this.outFiles = [];            // out/ files of an out_files event not yet listed under the answer
+    this.shown = new Set();        // out/ files the agent already showed with show_image
     this.stopping = false;
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
     this.started = started;
@@ -831,6 +856,47 @@ class Turn {
     this.pendingText = null;
   }
 
+  // An image the agent showed with show_image, in the answer column where it called the tool.
+  showImage({ filename, caption }) {
+    this.shown.add(filename);
+    const fig = document.createElement("figure");
+    fig.className = "shown";
+    const link = thumb(fileUrl("out", filename), caption ? caption : filename);
+    fig.append(link);
+    if (caption) {
+      const cap = document.createElement("figcaption");
+      cap.textContent = caption;
+      fig.append(cap);
+    }
+    const a = this.$(".answer");
+    a.append(fig);
+    a.hidden = false;
+  }
+
+  // Files the turn wrote to out/ that neither show_image nor the answer's own links already put on screen.
+  renderOutFiles() {
+    const box = this.$(".outputs");
+    const onScreen = new Set([...this.$(".answer").querySelectorAll("img[src], a[href]")].map((e) => (e.tagName === "IMG" ? e.src : e.href)));
+    for (const name of this.outFiles.splice(0)) {
+      const url = fileUrl("out", name);
+      if (this.shown.has(name) || onScreen.has(new URL(url, location.href).href)) continue;
+      if (/\.(png|jpe?g|gif|webp|svg)$/i.test(name)) {
+        box.append(thumb(url, name));
+      } else if (/\.(mp3|m4a|ogg|opus|wav|flac|aac)$/i.test(name)) {
+        box.append(player("audio", url, name));
+      } else if (/\.(mp4|webm|mov)$/i.test(name)) {
+        box.append(player("video", url, name));
+      } else {
+        const chip = document.createElement("a");
+        chip.className = "file-chip";
+        chip.href = url; chip.target = "_blank"; chip.rel = "noopener";
+        chip.textContent = name;
+        box.append(chip);
+      }
+    }
+    box.hidden = box.children.length === 0;
+  }
+
   // One event that cannot be drawn becomes a note in its turn; the rest of the conversation still renders.
   render(ev) {
     try {
@@ -927,6 +993,7 @@ class Turn {
         if (!ev.agent) this.flushText();
         // Listed under the tool's name first: a label that cannot be built still leaves the call, its input, and later its result in the list.
         const d = this.addStep(who, ev.name, false);
+        d.dataset.tool = ev.name;
         this.steps.set(ev.id, d);
         this.status(ev.agent ? `Subagent: ${ev.name}` : ev.name);
         const pre = document.createElement("pre");
@@ -949,9 +1016,25 @@ class Turn {
         pre.className = "out";
         pre.textContent = ev.content;
         d.append(pre);
+        // Tool results stored before tool images were kept have no images field.
+        if ("images" in ev && ev.images.length > 0) {
+          const inStep = document.createElement("div");
+          inStep.className = "shots";
+          const strip = this.$(".tool-shots");
+          for (const name of ev.images) {
+            inStep.append(thumb(fileUrl("tool-images", name), "Tool image"));
+            strip.append(thumb(fileUrl("tool-images", name), "Tool image"));
+          }
+          d.append(inStep);
+          strip.hidden = false;
+        }
+        if (d.dataset.tool === "mcp__pris__show_image" && !ev.is_error) this.showImage(JSON.parse(ev.content));
         this.finishToolActivity(ev.tool_use_id);
         return;
       }
+      case "out_files":
+        this.outFiles.push(...ev.files);
+        return;
       case "result":
         // The turn stays open for a background task and answers again when it ends: the answer so far
         // shows now and the live lines go on under it. Results stored before `waiting` existed lack it.
@@ -959,7 +1042,8 @@ class Turn {
           this.waiting = true;
           this.resultMs += ev.duration_ms;
           this.showAnswer();
-          this.$(".answer").after(this.$(".live"), this.$(".activities"), this.$(".thought"));
+          this.renderOutFiles();
+          this.$(".outputs").after(this.$(".live"), this.$(".activities"), this.$(".thought"));
           this.$(".thought").hidden = true;
           this.status("Working in the background");
           return;
@@ -1011,6 +1095,7 @@ class Turn {
     this.$(".live").hidden = true;
     this.$(".thought").hidden = true;
     this.showAnswer();
+    this.renderOutFiles();
     const n = this.$(".steps").children.length;
     this.$(".steps-toggle").textContent = `Show steps (${n})`;
     this.$(".stats").textContent = clock(ms);
@@ -1824,6 +1909,25 @@ linkBtn.onclick = async () => {
   }
 };
 document.getElementById("link-close").onclick = () => linkDialog.close();
+
+// ---------- image viewer ----------
+
+// Any conversation image (attached, from a tool, shown or delivered) opens full screen instead of in a new tab.
+const viewer = document.getElementById("viewer");
+const viewerImg = document.getElementById("viewer-img");
+const viewerSave = document.getElementById("viewer-save");
+thread.addEventListener("click", (e) => {
+  const img = e.target.closest("a > img");
+  if (img === null || !img.src.includes("/api/files/")) return;
+  e.preventDefault();
+  viewerImg.src = img.src;
+  viewerImg.alt = img.alt;
+  viewerSave.href = img.src;
+  viewerSave.download = decodeURIComponent(new URL(img.src).pathname.split("/").pop());
+  viewer.showModal();
+});
+document.getElementById("viewer-close").onclick = () => viewer.close();
+viewer.addEventListener("click", (e) => { if (e.target === viewer) viewer.close(); });
 // Every way out of the dialog (the button, Esc, the link landing, the code expiring) ends the polling.
 linkDialog.addEventListener("close", () => { clearInterval(linkPoll); linkPoll = null; });
 

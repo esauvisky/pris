@@ -178,7 +178,7 @@ def conversation_stream(
 @web_app.get("/api/files/{conversation_id}/{kind}/{name}")
 def conversation_file(
     conversation_id: str,
-    kind: Literal["uploads", "out"],
+    kind: Literal["uploads", "out", "tool-images"],
     name: str,
     request: Request,
 ) -> FileResponse:

@@ -292,6 +292,22 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .answer hr { border: 0; border-top: 1px solid var(--rule); margin: 1.4em 0; }
 .answer .embed { display: block; width: 100%; height: min(70vh, 560px); margin: 0 0 1em; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--white); }
 .answer img { max-width: 100%; height: auto; border-radius: var(--r-ctl); box-shadow: 0 0 0 1px var(--rule); }
+.tool-shots, .outputs { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
+.tool-shots img { width: 72px; height: 72px; object-fit: cover; border-radius: var(--r-ctl); box-shadow: 0 0 0 1px var(--rule); }
+.step .shots { margin: 6px 0 0; }
+.outputs { flex-direction: column; align-items: flex-start; margin-top: 14px; }
+.outputs img, .shown img { display: block; max-width: 100%; max-height: 60vh; height: auto; border-radius: var(--r-ctl); box-shadow: 0 0 0 1px var(--rule); }
+.shown { margin: 0 0 .85em; }
+.shown figcaption, .player figcaption { margin-top: 4px; font-size: .8125rem; color: var(--muted); }
+.player { margin: 0; width: min(100%, 28rem); }
+.player audio { display: block; width: 100%; }
+.player video { display: block; max-width: 100%; max-height: 60vh; border-radius: var(--r-ctl); }
+#viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #000; }
+#viewer[open] { display: flex; flex-direction: column; }
+#viewer::backdrop { background: rgb(0 0 0 / .36); }
+#viewer-img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+.viewer-bar { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+.viewer-bar a, .viewer-bar button { min-height: 2.25rem; padding: 0 14px; display: inline-flex; align-items: center; border: 1px solid #fff; border-radius: var(--r-ctl); background: transparent; color: #fff; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 
 /* interactive choices */
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

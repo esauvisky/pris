@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -6,6 +7,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -48,6 +50,7 @@ from pris.core.config import (
 from pris.core.users import Actor
 
 SRC_DIR = Path(__file__).resolve().parents[2]
+TOOL_IMAGE_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "Agent", "Workflow", "WebSearch", "WebFetch", "Skill"]
 
 log = logging.getLogger("pris.agent")
@@ -386,7 +389,23 @@ def _workflow_agents(data: dict) -> list[dict] | None:
     return agents
 
 
-def _browser_events(message) -> list[dict]:
+def _tool_result_images(content: str | list[dict] | None, conversation: Path) -> list[str]:
+    """Writes the image parts of a tool result to the conversation's tool-images directory, which the chat
+    shows under the tool's step. Returns the file names in order."""
+    if not isinstance(content, list):
+        return []
+    names = []
+    for part in content:
+        if part["type"] != "image":
+            continue
+        source = part["source"]
+        name = f"{uuid.uuid4().hex}.{TOOL_IMAGE_EXTENSIONS[source['media_type']]}"
+        (conversation / "tool-images" / name).write_bytes(base64.b64decode(source["data"]))
+        names.append(name)
+    return names
+
+
+def _browser_events(message, conversation: Path) -> list[dict]:
     if isinstance(message, AssistantMessage):
         agent = message.parent_tool_use_id
         # Only top-level messages have transcript UUIDs valid for resume_session_at.
@@ -419,6 +438,7 @@ def _browser_events(message) -> list[dict]:
                     "tool_use_id": block.tool_use_id,
                     "is_error": bool(block.is_error),
                     "content": _tool_result_text(block.content),
+                    "images": _tool_result_images(block.content, conversation),
                 } | extra)
             elif isinstance(block, TextBlock):
                 events.append({"type": "prompt", "agent": agent, "text": block.text} | extra)
@@ -727,7 +747,7 @@ class Turn:
                                             "MCP server %s is %s in conversation %s: %s",
                                             server["name"], server["status"], self.conversation_id, server.get("error"),
                                         )
-                        events = _browser_events(message)
+                        events = _browser_events(message, self.conversation)
                         if not isinstance(message, ResultMessage):
                             for event in events:
                                 if event["type"] == "task" and event["workflow"] is not None:

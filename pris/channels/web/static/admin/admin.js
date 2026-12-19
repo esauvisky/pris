@@ -4425,6 +4425,7 @@ function buildTranscript(convId, events) {
               textContent: ev.name === "Bash" ? ev.input.command : JSON.stringify(ev.input, null, 2),
             }),
           );
+          d.dataset.tool = ev.name;
           stepsMap.set(ev.id, d);
           turnBody.append(d);
           break;
@@ -4438,6 +4439,13 @@ function buildTranscript(convId, events) {
               d.open = true;
             }
             d.append(outPre);
+            if (d.dataset.tool === "mcp__pris__show_image" && !ev.is_error) {
+              const { filename, caption } = JSON.parse(ev.content);
+              const url = `/api/files/${encodeURIComponent(convId)}/out/${encodeURIComponent(filename)}`;
+              turnBody.append(el("figure", { className: "shown" },
+                el("a", { href: url, target: "_blank", rel: "noopener" }, el("img", { src: url, alt: caption ? caption : filename })),
+                caption ? el("figcaption", { textContent: caption }) : null));
+            }
           } else {
             const orphan = el(
               "details",
@@ -4447,6 +4455,31 @@ function buildTranscript(convId, events) {
             );
             turnBody.append(orphan);
           }
+          // Tool results stored before tool images were kept have no images field.
+          if ("images" in ev && ev.images.length > 0) {
+            turnBody.append(el("div", { className: "tool-shots" }, ev.images.map((name) => {
+              const url = `/api/files/${encodeURIComponent(convId)}/tool-images/${encodeURIComponent(name)}`;
+              return el("a", { href: url, target: "_blank", rel: "noopener" }, el("img", { src: url, alt: "Tool image" }));
+            })));
+          }
+          break;
+        }
+        case "out_files": {
+          const box = el("div", { className: "outputs" });
+          for (const name of ev.files) {
+            const url = `/api/files/${encodeURIComponent(convId)}/out/${encodeURIComponent(name)}`;
+            if (/\.(png|jpe?g|gif|webp|svg)$/i.test(name)) {
+              box.append(el("a", { href: url, target: "_blank", rel: "noopener" }, el("img", { src: url, alt: name })));
+            } else if (/\.(mp3|m4a|ogg|opus|wav|flac|aac|mp4|webm|mov)$/i.test(name)) {
+              const kind = /\.(mp4|webm|mov)$/i.test(name) ? "video" : "audio";
+              box.append(el("figure", { className: `player ${kind}` },
+                el(kind, { controls: true, preload: "metadata", src: url }),
+                el("figcaption", null, el("a", { href: url, download: name, textContent: name }))));
+            } else {
+              box.append(el("a", { className: "file-chip", href: url, target: "_blank", rel: "noopener", textContent: name }));
+            }
+          }
+          turnBody.append(box);
           break;
         }
         case "brain": {

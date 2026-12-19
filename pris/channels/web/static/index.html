@@ -101,6 +101,14 @@
   </div>
 </dialog>
 
+<dialog id="viewer" aria-label="Image">
+  <img id="viewer-img" alt="">
+  <div class="viewer-bar">
+    <a id="viewer-save" download>Save</a>
+    <button id="viewer-close" type="button">Close</button>
+  </div>
+</dialog>
+
 <template id="turn-tpl">
   <details class="turn" open>
     <summary>
@@ -127,7 +135,9 @@
       <p class="thought" role="button" tabindex="0" aria-expanded="false" title="Show full thought" hidden></p>
       <div class="questions" hidden></div>
       <div class="approvals" hidden></div>
+      <div class="tool-shots" hidden></div>
       <div class="answer" hidden></div>
+      <div class="outputs" hidden></div>
       <div class="choices" hidden></div>
       <p class="notice" hidden></p>
       <div class="brain" hidden></div>

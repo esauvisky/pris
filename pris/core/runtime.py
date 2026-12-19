@@ -90,7 +90,7 @@ RUNS: dict[str, Run] = {}
 
 def ensure_conv_dirs(conversation_id: str) -> Path:
     conv = CONVERSATIONS_DIR / conversation_id
-    for sub in ("uploads", "out", "work"):
+    for sub in ("uploads", "out", "work", "tool-images"):
         (conv / sub).mkdir(parents=True, exist_ok=True)
     return conv
 
@@ -470,6 +470,10 @@ def _settle_brain(conversation_id: str, run: Run, before: str, head_before: str)
     return after
 
 
+def _out_snapshot(out_dir: Path) -> dict[str, int]:
+    return {p.name: p.stat().st_mtime_ns for p in out_dir.iterdir() if p.is_file()}
+
+
 async def _drive(conversation_id: str, run: Run) -> None:
     active_ask_user: set[str] = set()
     question_watcher: asyncio.Task | None = None
@@ -486,6 +490,8 @@ async def _drive(conversation_id: str, run: Run) -> None:
 
     before = brain.snapshot(BRAIN_DIR)
     head_before = brain.head(BRAIN_DIR)
+    out_dir = run.turn.conversation / "out"
+    out_seen = _out_snapshot(out_dir)
     try:
         async with contextlib.aclosing(run.turn.events()) as events:
             async for event in events:
@@ -496,6 +502,13 @@ async def _drive(conversation_id: str, run: Run) -> None:
                 _update_active_tasks(run.active_tasks, event)
                 etype = event["type"]
                 prev_cost = db.last_result_cost(conversation_id) if etype == "result" else None
+                if etype == "result":
+                    # Files written or changed in out/ since the last answer are delivered with this one.
+                    out_now = _out_snapshot(out_dir)
+                    new_files = sorted((n for n in out_now.items() if n not in out_seen.items()), key=lambda n: n[1])
+                    out_seen = out_now
+                    if new_files:
+                        db.append_event(conversation_id, {"type": "out_files", "files": [n for n, _ in new_files]})
                 db.append_event(conversation_id, event)
                 if etype == "tool_use" and event["name"] in _WATCHED_TOOLS:
                     active_ask_user.add(event["id"])

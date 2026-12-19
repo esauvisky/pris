@@ -1,6 +1,11 @@
 import asyncio
 import json
+import os
+import re
+import shutil
 import time
+import uuid
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -12,9 +17,28 @@ POLL_INTERVAL_SECONDS = 0.15
 QUESTION_TIMEOUT_SECONDS = 600.0
 MAX_OPTIONS = 6
 MAX_OPTION_LEN = 60
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
 def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
+    @mcp.tool(description=load_prompt("tool-show_image"))
+    async def show_image(path: str, caption: str = "") -> str:
+        source = Path(path)
+        if source.suffix.lower() not in IMAGE_SUFFIXES:
+            raise ToolError(f"not an image: {path} (accepted: {', '.join(sorted(IMAGE_SUFFIXES))})")
+        if not source.is_file():
+            raise ToolError(f"no such file: {path}")
+        out_dir = Path(os.environ["PRIS_OUT_DIR"])
+        if source.resolve().parent == out_dir.resolve():
+            name = source.name
+        else:
+            # The chat serves plain file names only; an image of the same name already in out/ is kept.
+            name = re.sub(r"[^A-Za-z0-9._-]", "_", source.name).lstrip("._")
+            if (out_dir / name).exists():
+                name = f"{Path(name).stem}-{uuid.uuid4().hex[:8]}{source.suffix}"
+            shutil.copyfile(source, out_dir / name)
+        return json.dumps({"filename": name, "caption": caption.strip()})
+
     @mcp.tool(description=load_prompt("tool-ask_user"))
     async def ask_user(question: str, options: list[str] | None = None) -> str:
         q = question.strip()
