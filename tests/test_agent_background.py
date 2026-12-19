@@ -48,6 +48,7 @@ def _turn(monkeypatch):
         return clients[0]
 
     monkeypatch.setattr(agent, "_options", lambda *args: None)
+    monkeypatch.setattr(agent, "WARM_CHANNELS", frozenset())
     monkeypatch.setattr(agent, "ClaudeSDKClient", make)
     cfg = load_config()
     conversation = CONVERSATIONS_DIR / "bg-test"

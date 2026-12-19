@@ -277,3 +277,79 @@ def test_skill_model_switch_stays_sticky_until_override_or_turn_one_rewind(admin
     first_seq = next(seq for seq, ev in db.conversation_events_with_seq(cid) if ev["type"] == "user")
     runtime.rewind_conversation(cid, first_seq)
     assert db.conversation_model(cid) is None
+
+
+def test_warm_client_pool_reuses_interactive_turns_and_evicts_lru(admin, monkeypatch):
+    from claude_agent_sdk import ResultMessage
+    from pris.core import db
+
+    cfg = load_config()
+    actor = users.actor_for_user(admin)
+    ch = cfg.channels["telegram"]
+    profile = TurnProfile(
+        cfg.models[ch.main.role].model, ch.main.effort,
+        SubagentProfile(cfg.models[ch.subagent.role].model, ch.subagent.effort), None,
+    )
+    created: list["FakeSDKClient"] = []
+
+    class FakeSDKClient:
+        def __init__(self, options):
+            self.options = options
+            self.connected = False
+            self.disconnected = False
+            self.queries = 0
+            created.append(self)
+
+        async def connect(self):
+            self.connected = True
+
+        async def query(self, _stream):
+            self.queries += 1
+
+        async def receive_messages(self):
+            yield ResultMessage(
+                subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                num_turns=1, session_id="s", total_cost_usd=0.01, usage={}, result="ok",
+            )
+
+        async def disconnect(self):
+            self.disconnected = True
+
+    monkeypatch.setattr(agent, "ClaudeSDKClient", FakeSDKClient)
+    monkeypatch.setattr(agent, "WARM_MAX_CLIENTS", 2)
+
+    async def run_turn(cid: str, channel: str = "telegram", prof: TurnProfile = profile) -> None:
+        if db.get_conversation(cid) is None:
+            db.create_conversation(cid, channel, admin.id, "warm", prof.model)
+        turn = agent.Turn(
+            cfg=cfg, conversation_id=cid, session_id=cid, resume_at=None,
+            actor=actor, channel=channel, profile=prof, prompt="hi", images=[],
+            conversation=runtime.ensure_conv_dirs(cid),
+        )
+        async for _ in turn.events():
+            pass
+
+    async def play():
+        await agent.close_warm_clients()
+        c1, c2, c3 = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        # Telegram turn 1 parks; turn 2 reuses the same client without reconnecting.
+        await run_turn(c1, "telegram")
+        assert len(created) == 1 and not created[0].disconnected
+        await run_turn(c1, "telegram")
+        assert len(created) == 1 and created[0].queries == 2 and not created[0].disconnected
+
+        # Web turn parks in slot 2; third conversation evicts LRU (c1).
+        await run_turn(c2, "web")
+        assert len(created) == 2 and not created[0].disconnected and not created[1].disconnected
+        await run_turn(c3, "voice")
+        assert len(created) == 3 and created[0].disconnected and not created[1].disconnected and not created[2].disconnected
+
+        # Non-interactive channel (cron) is never parked.
+        c4 = str(uuid.uuid4())
+        await run_turn(c4, "cron")
+        assert created[3].disconnected and set(agent._warm_clients) == {c2, c3}
+
+        await agent.close_warm_clients()
+        assert created[1].disconnected and created[2].disconnected and not agent._warm_clients
+
+    asyncio.run(play())

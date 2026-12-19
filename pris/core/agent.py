@@ -519,18 +519,22 @@ def _browser_events(message) -> list[dict]:
     return [{"type": "other", "agent": None, "kind": type(message).__name__}]
 
 
-VOICE_WARM_IDLE_SECONDS = 1200.0
+WARM_CHANNELS: frozenset[str] = frozenset({"voice", "telegram", "web"})
+WARM_IDLE_SECONDS = 900.0
+WARM_MAX_CLIENTS = 4
 
 
 @dataclass
-class _WarmVoice:
+class _WarmClient:
+    conversation_id: str
     client: ClaudeSDKClient
     key: tuple
     active_turn: list["Turn"]
     idle_task: asyncio.Task
 
 
-_warm_voice: _WarmVoice | None = None
+# Ordered oldest-used first (LRU); capped at WARM_MAX_CLIENTS.
+_warm_clients: dict[str, _WarmClient] = {}
 
 
 def _warm_key(
@@ -546,30 +550,45 @@ def _warm_key(
     return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json)
 
 
-async def _evict_warm_voice() -> None:
-    global _warm_voice
-    slot = _warm_voice
-    if slot is None:
-        return
-    _warm_voice = None
+def _client_alive(client: ClaudeSDKClient) -> bool:
+    transport = getattr(client, "_transport", None)
+    proc = getattr(transport, "_process", None)
+    return proc is None or proc.returncode is None
+
+
+async def _disconnect_slot(slot: _WarmClient) -> None:
     cur = asyncio.current_task()
     if slot.idle_task is not cur and not slot.idle_task.done():
         slot.idle_task.cancel()
     try:
         await slot.client.disconnect()
     except Exception:
-        log.exception("Failed to disconnect warm voice client")
+        log.exception("Failed to disconnect warm client for %s", slot.conversation_id)
+
+
+async def _park_warm(slot: _WarmClient) -> None:
+    prev = _warm_clients.pop(slot.conversation_id, None)
+    if prev is not None:
+        await _disconnect_slot(prev)
+    _warm_clients[slot.conversation_id] = slot
+    while len(_warm_clients) > WARM_MAX_CLIENTS:
+        oldest_id = next(iter(_warm_clients))
+        await _disconnect_slot(_warm_clients.pop(oldest_id))
 
 
 async def close_warm_clients() -> None:
-    """Closes any idle warm CLI client (called on service shutdown)."""
-    await _evict_warm_voice()
+    """Closes all idle warm CLI clients (called on service shutdown)."""
+    slots = list(_warm_clients.values())
+    _warm_clients.clear()
+    for slot in slots:
+        await _disconnect_slot(slot)
 
 
-async def _warm_idle_expire(slot: _WarmVoice) -> None:
-    await asyncio.sleep(VOICE_WARM_IDLE_SECONDS)
-    if _warm_voice is slot:
-        await _evict_warm_voice()
+async def _warm_idle_expire(slot: _WarmClient) -> None:
+    await asyncio.sleep(WARM_IDLE_SECONDS)
+    if _warm_clients.get(slot.conversation_id) is slot:
+        _warm_clients.pop(slot.conversation_id, None)
+        await _disconnect_slot(slot)
 
 
 class Turn:
@@ -623,7 +642,6 @@ class Turn:
         db.touch_conversation(self.conversation_id, model)
 
     async def events(self) -> AsyncIterator[dict]:
-        global _warm_voice
         try:
             CLAUDE_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             active_turn: list[Turn] = [self]
@@ -643,20 +661,20 @@ class Turn:
                 _dispatch_switch,
             )
             prompt_path = self.conversation / "system_prompt.md"
-            keep_warm = self.channel == "voice" and self.resume_at is None
-            key = _warm_key(self.conversation_id, self.session_id, self.profile, options, prompt_path) if keep_warm else None
+            warm_channel = self.channel in WARM_CHANNELS
+            can_reuse = warm_channel and self.resume_at is None
+            key = _warm_key(self.conversation_id, self.session_id, self.profile, options, prompt_path) if warm_channel else None
 
-            if keep_warm and _warm_voice is not None and _warm_voice.key == key:
-                slot = _warm_voice
-                _warm_voice = None
+            slot = _warm_clients.pop(self.conversation_id, None)
+            if slot is not None and can_reuse and slot.key == key and _client_alive(slot.client):
                 if not slot.idle_task.done():
                     slot.idle_task.cancel()
                 slot.active_turn[0] = self
                 active_turn = slot.active_turn
                 client = slot.client
             else:
-                if keep_warm and _warm_voice is not None:
-                    await _evict_warm_voice()
+                if slot is not None:
+                    await _disconnect_slot(slot)
                 client = ClaudeSDKClient(options)
                 await client.connect()
 
@@ -735,18 +753,19 @@ class Turn:
                         if self.stopping or not self.pending:
                             self.pending = []
                             self.finished = True
-                            if keep_warm and not message.is_error:
+                            if warm_channel and not message.is_error and not db.is_resume_search(self.conversation_id):
                                 final_key = _warm_key(
                                     self.conversation_id, self.session_id, self.profile, options, prompt_path
                                 )
-                                slot = _WarmVoice(
+                                slot = _WarmClient(
+                                    conversation_id=self.conversation_id,
                                     client=client,
                                     key=final_key,
                                     active_turn=active_turn,
                                     idle_task=None,  # type: ignore[arg-type]
                                 )
                                 slot.idle_task = asyncio.create_task(_warm_idle_expire(slot))
-                                _warm_voice = slot
+                                await _park_warm(slot)
                                 parked = True
                             return
                         steered, self.pending = self.pending, []
