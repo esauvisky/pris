@@ -1274,3 +1274,123 @@ def test_turn_verdicts_ask_only_what_the_channel_uses_and_pick_the_effort_for_th
     # A channel without options asks nothing.
     assert asyncio.run(decision.turn_verdicts(cfg, "web", None, "x", model=None, effort=None)) == (None, False)
     assert asked == []
+
+
+def test_effort_is_frozen_after_turn_one_and_cleared_on_turn_one_rewind(admin, monkeypatch):
+    from pris.core import runtime, users
+
+    raw = copy.deepcopy(load_config().raw)
+    raw["channels"]["telegram"]["efforts"] = ["low", "medium", "high"]
+    raw["channels"]["telegram"]["main"]["effort"] = "high"
+    cfg = save_config(raw)
+    monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(runtime, "model_efforts", lambda c: asyncio.sleep(0, result={}))
+
+    seen_profiles = []
+
+    class FakeTurn:
+        def __init__(self, **kw):
+            seen_profiles.append(kw["profile"])
+            self.profile = kw["profile"]
+
+    monkeypatch.setattr(runtime, "Turn", FakeTurn)
+    monkeypatch.setattr(runtime, "_drive", lambda cid, run: asyncio.sleep(0))
+    monkeypatch.setattr(runtime.db, "mark_turn_running", lambda cid: None)
+
+    asked = _answering(monkeypatch, {"low": 0.8, "medium": 0.1, "high": 0.1})
+    actor = users.actor_for_user(admin)
+    cid = str(uuid.uuid4())
+
+    async def start_turn(text: str, effort: str | None) -> runtime.Started:
+        started = await runtime.start_or_steer(
+            cfg, cid, source="telegram", actor=actor, prompt=text, images=[],
+            user_event={"type": "user", "text": text, "images": [], "files": [], "at": 0.0},
+            model=None, effort=effort,
+        )
+        runtime.RUNS.pop(cid)
+        return started
+
+    async def play():
+        # Turn 1 asks the decision model and freezes its effort.
+        e1, _ = await decision.turn_verdicts(cfg, "telegram", None, "hi", model=None, effort=None)
+        assert e1 == "low" and len(asked) == 1
+        s1 = await start_turn("hi", e1)
+        assert s1.effort == "low" and db.conversation_effort(cid) == "low"
+        db.append_event(cid, {"type": "text", "agent": None, "text": "hello", "msg_id": "m1"})
+
+        # Turn 2 reuses the frozen effort without calling the decision model again.
+        e2, _ = await decision.turn_verdicts(cfg, "telegram", cid, "deep dive", model=None, effort=None)
+        assert e2 == "low" and len(asked) == 1
+        s2 = await start_turn("deep dive", e2)
+        assert s2.effort == "low"
+        db.append_event(cid, {"type": "text", "agent": None, "text": "done", "msg_id": "m2"})
+
+        # Explicit /effort override still wins without calling the decision model or changing the frozen value.
+        e_ov, _ = await decision.turn_verdicts(cfg, "telegram", cid, "more", model=None, effort="high")
+        assert e_ov == "high" and len(asked) == 1
+        s_ov = await start_turn("more", e_ov)
+        assert s_ov.effort == "high" and db.conversation_effort(cid) == "low"
+
+        # Paths that skip turn_verdicts (plain /retry, post-restart continuation) still reuse the frozen effort.
+        s_retry = await start_turn("retry", None)
+        assert s_retry.effort == "low"
+
+        # Rewinding turn 2 keeps the frozen effort; rewinding turn 1 clears it so turn 1 picks fresh.
+        runtime.rewind_conversation(cid)
+        assert db.conversation_effort(cid) == "low"
+        first_user_seq = next(seq for seq, ev in db.conversation_events_with_seq(cid) if ev["type"] == "user")
+        assert runtime.check_rewind(cid, first_user_seq) is True
+        runtime.rewind_conversation(cid, first_user_seq)
+        assert db.conversation_effort(cid) is None
+        e_new, _ = await decision.turn_verdicts(cfg, "telegram", cid, "fresh start", model=None, effort=None)
+        assert e_new == "low" and len(asked) == 2
+
+    asyncio.run(play())
+
+
+def test_voice_reuses_frozen_effort_on_continue_and_picks_fresh_on_split(monkeypatch):
+    from pris.channels import voice
+    from pris.core import runtime
+
+    cfg = load_config()
+    c1 = str(uuid.uuid4())
+    db.create_conversation(c1, "voice", "voice", "lights", "m")
+    db.set_conversation_effort(c1, "low")
+    db.append_event(c1, {"type": "user", "text": "turn on lights"})
+    db.set_chat_state("voice", active_conversation_id=c1)
+    monkeypatch.setattr(voice, "_slots", {
+        c1: voice._Slot(c1, "turn on lights", None, 30, True, answered_at=1.0, superseded=False),
+    })
+    monkeypatch.setattr(voice, "_last_conv_id", c1)
+
+    picked = []
+
+    async def fake_pick_effort(c, cid, prompt, model, efforts):
+        picked.append((cid, prompt))
+        return "high"
+
+    started = []
+
+    async def fake_start(c, cid, **kw):
+        started.append((cid, kw["effort"]))
+        return runtime.Started(cid, 0, False, {}, "m", kw["effort"])
+
+    verdicts = iter([False, True])
+    monkeypatch.setattr(decision, "starts_new_session", lambda *a: asyncio.sleep(0, result=next(verdicts)))
+    monkeypatch.setattr(decision, "pick_effort", fake_pick_effort)
+    monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
+    monkeypatch.setattr(voice, "start_or_steer", fake_start)
+    monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
+
+    async def play():
+        # Continuing c1 reuses frozen "low" without calling pick_effort.
+        await voice._begin_turn(cfg, "turn them off", stream_mode=False)
+        assert started[-1] == (c1, "low") and picked == []
+
+        # Splitting into a new conversation picks a fresh effort ("high") instead of inheriting c1's "low".
+        voice._slots[c1].answered_at = 1.0
+        await voice._begin_turn(cfg, "compare five laptops", stream_mode=False)
+        assert started[-1][0] != c1 and started[-1][1] == "high"
+        assert picked == [(None, "compare five laptops")]
+
+    asyncio.run(play())

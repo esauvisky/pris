@@ -222,7 +222,7 @@ async def edit_message(
     if not new_text:
         raise HTTPException(400, "message must not be empty")
     try:
-        check_rewind(conversation_id, body.seq)
+        is_first_turn = check_rewind(conversation_id, body.seq)
     except KeyError as e:
         raise HTTPException(404, e.args[0]) from e
     except ValueError as e:
@@ -233,7 +233,7 @@ async def edit_message(
     st = db.get_chat_state(chat_key)
     # Asked before anything is removed: a failing decision call leaves the conversation as it was.
     effort, abliterated = await decision.turn_verdicts(
-        cfg, "web", conversation_id, new_text,
+        cfg, "web", None if is_first_turn else conversation_id, new_text,
         model=None if st is None else st["model"],
         effort=None if st is None else st["effort"],
     )

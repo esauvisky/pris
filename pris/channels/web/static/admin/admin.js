@@ -890,9 +890,9 @@ function channelBehavior(name, roles, notes) {
     return { effort: e, box, node: el("label", { className: "check-field" }, box, el("span", { textContent: e })) };
   });
   const useEfforts = option(
-    "Pick the effort for each message",
+    "Pick the effort for each conversation",
     ch.efforts !== null,
-    "The decision model reads the message and picks one of the efforts below. Off: every message runs at the effort set above. An effort set in a chat with /effort still wins.",
+    "The decision model reads the first message of a conversation and picks one of the efforts below; later turns keep it so the prompt cache stays warm. Off: every message runs at the effort set above. An effort set in a chat with /effort still wins.",
     "effort-route",
     [field("Efforts to pick from", el("div", { className: "check-group" }, effortBoxes.map((b) => b.node)), { hint: "Only the ones the turn's model accepts are offered. Pick at least two." })],
   );

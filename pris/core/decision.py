@@ -278,13 +278,18 @@ async def turn_verdicts(
     cfg: Config, channel: str, conversation_id: str | None, message: str, *, model: str | None, effort: str | None
 ) -> tuple[str | None, bool]:
     """The decision model's verdicts for a message that starts a turn on `channel`, as start_or_steer takes them:
-    whether it runs on the abliterate role, then its effort (None: the channel's), picked among the channel's
-    efforts that the model it runs on accepts. A chat's /model and /effort overrides win; each verdict is asked
-    only when the channel uses it."""
+    whether it runs on the abliterate role, then its effort (None: the channel's), picked on turn 1 among the
+    channel's efforts that the model it runs on accepts and frozen for later turns of the conversation so the
+    prompt cache stays warm. A chat's /model and /effort overrides win; each verdict is asked only when the
+    channel uses it."""
     ch = cfg.channels[channel]
     abliterated = await wants_abliterated(cfg, channel, conversation_id, message, model)
     if ch.efforts is None or effort is not None:
         return effort, abliterated
+    if conversation_id is not None:
+        frozen = db.conversation_effort(conversation_id)
+        if frozen is not None:
+            return frozen, abliterated
     if model is None:
         model = cfg.models[ch.abliterate.role if abliterated else ch.main.role].model
     return await pick_effort(cfg, conversation_id, message, model, ch.efforts), abliterated

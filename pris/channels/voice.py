@@ -339,8 +339,18 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             _estimate_seconds(cfg, prompt) if channel.opener is not None else _none(),
         )
         if not mergeable:
+            # turn_verdicts reused the prior conversation's frozen effort while starts_new_session ran in parallel.
+            split_from_frozen = (
+                judge_session
+                and new_session
+                and channel.efforts is not None
+                and db.conversation_effort(conv_id) is not None
+            )
             if conv_id is None or busy or expired or (judge_session and new_session):
                 conv_id = str(uuid.uuid4())
+            if split_from_frozen:
+                model_id = cfg.models[channel.abliterate.role if abliterated else channel.main.role].model
+                effort = await decision.pick_effort(cfg, None, prompt, model_id, channel.efforts)
             speculation.note_request(conv_id)
         opener, wait_seconds, delay_on_timeout = _opening(cfg, estimate)
         slot = _Slot(

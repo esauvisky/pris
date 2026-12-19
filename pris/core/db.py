@@ -187,6 +187,11 @@ CREATE TABLE IF NOT EXISTS resume_searches (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
     target_id       TEXT REFERENCES conversations (id)  -- NULL until the person picks a session
 );
+-- Effort frozen on a conversation's first turn so later turns keep the prompt cache warm.
+CREATE TABLE IF NOT EXISTS conversation_efforts (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
+    effort          TEXT NOT NULL
+);
 """
 
 class _ThreadLocalConn:
@@ -261,6 +266,27 @@ def set_conversation_title(conversation_id: str, title: str) -> None:
     cur = _conn.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
     if cur.rowcount == 0:
         raise KeyError(conversation_id)
+
+
+def conversation_effort(conversation_id: str) -> str | None:
+    """Effort frozen for `conversation_id` on turn 1, or None when none is stored."""
+    row = _conn.execute(
+        "SELECT effort FROM conversation_efforts WHERE conversation_id = ?",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else row["effort"]
+
+
+def set_conversation_effort(conversation_id: str, effort: str) -> None:
+    _conn.execute(
+        "INSERT INTO conversation_efforts (conversation_id, effort) VALUES (?, ?) "
+        "ON CONFLICT(conversation_id) DO UPDATE SET effort = excluded.effort",
+        (conversation_id, effort),
+    )
+
+
+def clear_conversation_effort(conversation_id: str) -> None:
+    _conn.execute("DELETE FROM conversation_efforts WHERE conversation_id = ?", (conversation_id,))
 
 
 def list_conversations(

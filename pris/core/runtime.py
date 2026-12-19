@@ -330,9 +330,11 @@ def _locate_rewind(conversation_id: str, user_seq: int | None) -> tuple[dict, li
     return conv, rows, target_idx
 
 
-def check_rewind(conversation_id: str, user_seq: int | None = None) -> None:
-    """Raises KeyError/ValueError unless conversation_id can be rewound to user_seq (or its last user event)."""
-    _locate_rewind(conversation_id, user_seq)
+def check_rewind(conversation_id: str, user_seq: int | None = None) -> bool:
+    """Raises KeyError/ValueError unless conversation_id can be rewound to user_seq (or its last user event).
+    Returns True when rewinding removes turn 1 (leaving no earlier turn)."""
+    _, _, target_idx = _locate_rewind(conversation_id, user_seq)
+    return target_idx == 0
 
 
 def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> RewoundTurn:
@@ -367,6 +369,9 @@ def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> Re
 
     db.delete_events_from(conversation_id, from_seq)
     db.set_conversation_session(conversation_id, new_session_id, resume_at=new_resume_at)
+    if not kept:
+        # Turn 1 is gone: the fresh CLI session picks its own effort again.
+        db.clear_conversation_effort(conversation_id)
 
     turns_word = "turns" if removed_turns > 1 else "turn"
     note = f"note: what the removed {turns_word} did was not undone ({', '.join(side_effects)})" if side_effects else ""
@@ -612,8 +617,12 @@ async def start_or_steer(
     )
     if model is not None:
         profile = replace(profile, model=model, sampling=None)
-    if effort is not None:
-        profile = replace(profile, effort=effort)
+    effective_effort = effort
+    if effective_effort is None and channel.efforts is not None:
+        # Keeps the conversation's turn-1 effort on paths that skip turn_verdicts (plain /retry, continuation).
+        effective_effort = db.conversation_effort(conversation_id)
+    if effective_effort is not None:
+        profile = replace(profile, effort=effective_effort)
     # An effort the model does not accept fails every request of the turn: it runs on the nearest one above.
     efforts = await model_efforts(cfg)
     main_effort = snap_effort(profile.effort, accepted_efforts(efforts, profile.model))
@@ -636,6 +645,8 @@ async def start_or_steer(
         )
     else:
         db.touch_conversation(conversation_id, profile.model)
+    if channel.efforts is not None and db.conversation_effort(conversation_id) is None:
+        db.set_conversation_effort(conversation_id, profile.effort)
 
     # A finished or failing turn keeps its entry while the CLI closes. Never steer across people: a steered
     # message shares the running CLI process, its tool set, its system prompt and its pris MCP server's
