@@ -569,6 +569,18 @@ def list_chat_overrides() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def last_result_cost(conversation_id: str) -> float | None:
+    """Cumulative total_cost_usd of the newest stored result event in `conversation_id` that carries one, or None."""
+    row = _conn.execute(
+        "SELECT json_extract(event, '$.total_cost_usd') AS cost FROM events "
+        "WHERE conversation_id = ? AND json_extract(event, '$.type') = 'result' "
+        "AND json_extract(event, '$.total_cost_usd') IS NOT NULL "
+        "ORDER BY seq DESC LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else float(row["cost"])
+
+
 def insert_usage(
     conversation_id: str,
     source: str,

@@ -116,3 +116,55 @@ def test_only_a_resume_search_turn_gets_resume_session(admin):
     result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-800:]
     assert "resume_session" in result.stdout and "ask_user" in result.stdout
+
+
+def test_usage_records_per_result_tokens_and_cumulative_cost_deltas(admin):
+    import types
+    from pris.core import db
+
+    cid = str(uuid.uuid4())
+    db.create_conversation(cid, "telegram", admin.id, "usage test", "m1")
+    actor = users.actor_for_user(admin)
+
+    def fake_run():
+        turn = types.SimpleNamespace(
+            channel="telegram",
+            actor=actor,
+            profile=TurnProfile("m1", "high", SubagentProfile("m2", "low"), None),
+        )
+        return types.SimpleNamespace(turn=turn)
+
+    def emit_result(usage: dict, cost: float | None, msg_id: str) -> None:
+        db.append_event(cid, {"type": "user", "text": "q", "images": [], "files": [], "at": 0.0})
+        db.append_event(cid, {"type": "text", "agent": None, "text": "a", "msg_id": msg_id})
+        prev = db.last_result_cost(cid)
+        db.append_event(cid, {"type": "result", "usage": usage, "total_cost_usd": cost})
+        runtime._record_usage(cid, fake_run(), usage, cost, prev)
+
+    # Turn 1: full cost and tokens.
+    emit_result({"input_tokens": 10, "output_tokens": 500, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 50000}, 0.60, "m1")
+    # Turn 2: smaller cache_creation (must stay positive, not 1200 - 50000) and cumulative cost delta (0.95 - 0.60 = 0.35).
+    emit_result({"input_tokens": 4, "output_tokens": 200, "cache_read_input_tokens": 50000, "cache_creation_input_tokens": 1200}, 0.95, "m2")
+    # Turn 3 across a new client/resume: cost delta is still against turn 2 (1.20 - 0.95 = 0.25).
+    emit_result({"input_tokens": 2, "output_tokens": 100, "cache_read_input_tokens": 51200, "cache_creation_input_tokens": 800}, 1.20, "m3")
+
+    rows = [
+        dict(r) for r in db._conn.execute(
+            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd "
+            "FROM usage WHERE conversation_id = ? ORDER BY id",
+            (cid,),
+        ).fetchall()
+    ]
+    assert [(r["input_tokens"], r["output_tokens"], r["cache_read_tokens"], r["cache_creation_tokens"]) for r in rows] == [
+        (10, 500, 0, 50000),
+        (4, 200, 50000, 1200),
+        (2, 100, 51200, 800),
+    ]
+    assert [round(r["cost_usd"], 4) for r in rows] == [0.60, 0.35, 0.25]
+
+    # Rewinding turn 3 restores turn 2's cumulative cost as the baseline; rewinding turn 1 resets to None.
+    runtime.rewind_conversation(cid)
+    assert db.last_result_cost(cid) == pytest.approx(0.95)
+    first_seq = next(seq for seq, ev in db.conversation_events_with_seq(cid) if ev["type"] == "user")
+    runtime.rewind_conversation(cid, first_seq)
+    assert db.last_result_cost(cid) is None

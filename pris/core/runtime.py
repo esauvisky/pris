@@ -392,33 +392,32 @@ def load_event_images(conversation_id: str, image_names: list[str]) -> list[dict
     return images
 
 
-# Per conversation: (client, usage totals, cost total) at its last result. A client keeps running totals across
-# its results (a warm voice client serves many turns), so a row stores the difference to the previous result of
-# the same client.
-_usage_totals: dict[str, tuple[object, dict, float | None]] = {}
-
-
-def _insert_usage_delta(conversation_id: str, run: Run, usage: dict, cost: float | None) -> None:
-    client = run.turn.client
-    prev = _usage_totals.get(conversation_id)
-    prev_usage, prev_cost = ({}, None) if prev is None or prev[0] is not client else (prev[1], prev[2])
-    _usage_totals[conversation_id] = (client, usage, cost)
-
-    def delta(key: str) -> int:
+def _record_usage(
+    conversation_id: str, run: Run, usage: dict, cost: float | None, prev_cost: float | None
+) -> None:
+    # ResultMessage.usage is per-result (not cumulative), while total_cost_usd accumulates across the whole
+    # CLI session (including across --resume processes and restarts), so only cost is differenced.
+    def count(key: str) -> int:
         # The API omits the cache counters when caching is unused.
-        return (usage[key] if key in usage else 0) - (prev_usage[key] if key in prev_usage else 0)
+        return usage[key] if key in usage else 0
+
+    if cost is None:
+        delta_cost = None
+    elif prev_cost is not None and cost >= prev_cost:
+        delta_cost = cost - prev_cost
+    else:
+        delta_cost = cost
 
     db.insert_usage(
         conversation_id,
         run.turn.channel,
         run.turn.actor.user_id,
         run.turn.profile.model,
-        delta("input_tokens"),
-        delta("output_tokens"),
-        delta("cache_read_input_tokens"),
-        delta("cache_creation_input_tokens"),
-        # No cost without a cost total (unverified when the SDK reports None on a non-synthetic result).
-        None if cost is None else cost - (0.0 if prev_cost is None else prev_cost),
+        count("input_tokens"),
+        count("output_tokens"),
+        count("cache_read_input_tokens"),
+        count("cache_creation_input_tokens"),
+        delta_cost,
     )
 
 
@@ -494,8 +493,9 @@ async def _drive(conversation_id: str, run: Run) -> None:
                         queue.put_nowait(event)
                     continue
                 _update_active_tasks(run.active_tasks, event)
-                db.append_event(conversation_id, event)
                 etype = event["type"]
+                prev_cost = db.last_result_cost(conversation_id) if etype == "result" else None
+                db.append_event(conversation_id, event)
                 if etype == "tool_use" and event["name"] in _WATCHED_TOOLS:
                     active_ask_user.add(event["id"])
                     if question_watcher is None or question_watcher.done():
@@ -518,7 +518,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
                     usage = event["usage"]
                     # None on a synthetic interrupted result (stopped before the CLI answered): nothing was spent.
                     if usage is not None:
-                        _insert_usage_delta(conversation_id, run, usage, event["total_cost_usd"])
+                        _record_usage(conversation_id, run, usage, event["total_cost_usd"], prev_cost)
                     before = _settle_brain(conversation_id, run, before, head_before)
                     head_before = brain.head(BRAIN_DIR)
                 run.notify()
