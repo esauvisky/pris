@@ -55,6 +55,17 @@ function markdown(text) {
     table.replaceWith(wrap);
     wrap.append(table);
   }
+  // Code blocks get a copy button. The clipboard API exists only in a secure context (https or localhost).
+  if (window.isSecureContext) {
+    for (const pre of holder.querySelectorAll("pre")) {
+      const wrap = document.createElement("div");
+      wrap.className = "code-wrap";
+      pre.replaceWith(wrap);
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "copy-btn"; btn.textContent = "Copy";
+      wrap.append(pre, btn);
+    }
+  }
   // The agent names the PNGs it wrote for this conversation; they are served per conversation.
   for (const img of holder.querySelectorAll("img")) {
     const src = img.getAttribute("src");
@@ -94,6 +105,20 @@ function markdown(text) {
 
 // kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
 function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
+
+// Writes text to the clipboard and says so on the button for a moment.
+async function copyText(btn, text) {
+  await navigator.clipboard.writeText(text);
+  const label = btn.textContent;
+  btn.textContent = "Copied";
+  setTimeout(() => { btn.textContent = label; }, 1500);
+}
+
+thread.addEventListener("click", (e) => {
+  const btn = e.target.closest(".copy-btn");
+  if (btn === null) return;
+  copyText(btn, btn.parentElement.querySelector("pre").textContent);
+});
 
 // An image that opens in the viewer.
 function thumb(url, alt) {
@@ -259,12 +284,14 @@ class Turn {
     this.shown = new Set();        // out/ files the agent already showed with show_image
     this.stopping = false;
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
+    this.answerParts = [];         // markdown of every answer shown, for Copy answer
     this.started = started;
     this.text = question;
     this.seq = null;               // event seq of this turn's stored user event; null for commands/unsent
     this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
     this.done = false;
     this.$(".steps-toggle").onclick = () => this.toggleSteps();
+    this.$(".copy-answer").onclick = (e) => copyText(e.currentTarget, this.answerParts.join("\n\n"));
     const editBtn = this.$(".edit-btn");
     const editForm = this.$(".edit-form");
     const editInput = this.$(".edit-input");
@@ -853,6 +880,8 @@ class Turn {
     if (!a.hidden) a.append(document.createElement("hr"));
     a.insertAdjacentHTML("beforeend", markdown(this.pendingText));
     a.hidden = false;
+    this.answerParts.push(this.pendingText);
+    this.$(".copy-answer").hidden = !window.isSecureContext;
     this.pendingText = null;
   }
 
@@ -1100,7 +1129,7 @@ class Turn {
     this.$(".steps-toggle").textContent = `Show steps (${n})`;
     this.$(".stats").textContent = clock(ms);
     this.$(".when").textContent = clock(ms);
-    this.$(".turn-foot").hidden = n === 0;
+    this.$(".turn-foot").hidden = n === 0 && this.answerParts.length === 0;
     // A turn that ran on this page may have queued brain changes: admins get the inbox's current count.
     if (me.admin && this.live) this.linkInbox(ms);
   }

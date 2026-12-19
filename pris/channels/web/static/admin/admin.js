@@ -185,6 +185,14 @@ function renderMarkdown(text, convId) {
   const html = DOMPurify.sanitize(marked.parse(text));
   const holder = document.createElement("div");
   holder.innerHTML = html;
+  // Code blocks get a copy button. The clipboard API exists only in a secure context (https or localhost).
+  if (window.isSecureContext) {
+    for (const pre of holder.querySelectorAll("pre")) {
+      const wrap = el("div", { className: "code-wrap" });
+      pre.replaceWith(wrap);
+      wrap.append(pre, el("button", { type: "button", className: "copy-btn", textContent: "Copy" }));
+    }
+  }
   for (const table of holder.querySelectorAll("table")) {
     const wrap = el("div", { className: "table-scroll" });
     table.replaceWith(wrap);
@@ -6090,3 +6098,12 @@ async function boot() {
 }
 
 boot();
+
+// Copy buttons of code blocks in rendered answers (renderMarkdown).
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".copy-btn");
+  if (btn === null) return;
+  await navigator.clipboard.writeText(btn.parentElement.querySelector("pre").textContent);
+  btn.textContent = "Copied";
+  setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+});
