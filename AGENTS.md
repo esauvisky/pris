@@ -75,6 +75,13 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `mcp__pris__show_image(path, caption)` (interactive channels) copies an image into `out/` and returns `{filename, caption}`. Web and admin show it in the answer column where it was called, with its caption; Telegram sends it as a photo with the turn's files.
 - `/api/files/{conversation}/{uploads|out|tool-images}/{name}` serves these files to the owner and admins. Every conversation image in the web chat opens in the full-screen viewer (`#viewer`) with Save.
 
+## Web Chat Rail and Composer
+
+- `GET /api/conversations` adds each row's `state` (`app._with_state`): `needs_you` while a pending question or purchase approval waits in it, `running` while a turn runs, else `idle`. The rail lists `needs_you` rows first under "Needs you · N" (magenta), marks running rows with a pulsing dot, shows the last activity time of the rest, and reloads every 15 s while the page is visible. Admin `#status` already lists what waits.
+- `?q=` searches (`db.search_conversations`, shared with admin `#history`): message text through `events_fts`, plus titles containing every word, newest activity first; a message hit shows its snippet with the words in bold.
+- Unsent composer text is kept per conversation in `localStorage` (`pris.draft.<id>`, `pris.draft.new` for the empty chat) and cleared on send. Attachments are not kept.
+- Code blocks in answers (web and admin `#history`) get a Copy button, and a finished turn a Copy answer link with the answer's markdown; both exist only in a secure context, where the clipboard API does.
+
 ## Models and Channels
 
 - `config.json["models"]` sets each model once, by role: `{role: {model, sampling}}`. `main` and `fast` are required (`config.REQUIRED_ROLES`); `abliterated` and any other name (letters, digits, `-`, `_`) are optional. Admin `#models`, which also holds the gateway (`llm`) and the decision model's connection.
