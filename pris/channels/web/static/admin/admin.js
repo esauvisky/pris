@@ -4508,6 +4508,18 @@ function buildTranscript(convId, events) {
                 el("a", { href: url, target: "_blank", rel: "noopener" }, el("img", { src: url, alt: caption ? caption : filename })),
                 caption ? el("figcaption", { textContent: caption }) : null));
             }
+            if (d.dataset.tool === "Workflow" && !ev.is_error) {
+              const runId = PrisWorkflow.extractRunId(ev.content);
+              if (runId !== null) {
+                const card = PrisWorkflow.createCard({
+                  conversationId: convId,
+                  runId,
+                  renderMarkdown: (text) => renderMarkdown(text, convId),
+                  onAuthError: () => { location.href = "/"; },
+                });
+                turnBody.append(card.el);
+              }
+            }
           } else {
             const orphan = el(
               "details",

@@ -175,7 +175,9 @@ def _target(name: str, tool_input: dict, secrets: tuple[str, ...]) -> str:
     # The model writes tool input: a malformed call can lack the field its tool is known by, and an
     # MCP tool has no such field. Both show the plain values of their input.
     field = _TARGET_FIELD.get(name)
-    if field is not None and isinstance(tool_input.get(field), str):
+    if name == "Bash" and isinstance(tool_input.get("description"), str) and tool_input["description"].strip():
+        text = tool_input["description"].strip()
+    elif field is not None and isinstance(tool_input.get(field), str):
         text = tool_input[field]
         if field == "file_path":
             # A file is known by its name.

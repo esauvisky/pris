@@ -17,7 +17,7 @@ from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
 from pris.channels.web.pages import STATIC, page
-from pris.core import db, decision, status
+from pris.core import db, decision, status, workflows
 from pris.core.commands import RESUME_EFFORT, commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
@@ -214,6 +214,46 @@ def conversation_file(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+def _readable_conversation(conversation_id: str, request: Request) -> dict:
+    # Two readers: an admin (the History page shows everybody's conversations) and the conversation's owner.
+    if current_admin(request) is None:
+        return _owned(conversation_id, require_session(request))
+    conv = db.get_conversation(conversation_id)
+    if conv is None:
+        raise HTTPException(404, "conversation not found")
+    return conv
+
+
+@web_app.get("/api/conversations/{conversation_id}/workflows/{run_id}")
+def conversation_workflow(conversation_id: str, run_id: str, request: Request) -> Response:
+    conv = _readable_conversation(conversation_id, request)
+    if not workflows.is_valid_run_id(run_id):
+        raise HTTPException(400, f"invalid workflow run id: {run_id}")
+    session_dir = workflows.find_session_dir(conv["session_id"], db.conversation_events(conversation_id), run_id)
+    if session_dir is None:
+        raise HTTPException(404, f"workflow not found: {run_id}")
+    data = workflows.read_workflow(session_dir, run_id)
+    if data is None:
+        raise HTTPException(404, f"workflow not found: {run_id}")
+    return Response(json.dumps(data), media_type="application/json")
+
+
+@web_app.get("/api/conversations/{conversation_id}/workflows/{run_id}/agents/{agent_id}")
+def conversation_workflow_agent(conversation_id: str, run_id: str, agent_id: str, request: Request) -> Response:
+    conv = _readable_conversation(conversation_id, request)
+    if not workflows.is_valid_run_id(run_id):
+        raise HTTPException(400, f"invalid workflow run id: {run_id}")
+    if not workflows.is_valid_agent_id(agent_id):
+        raise HTTPException(400, f"invalid workflow agent id: {agent_id}")
+    session_dir = workflows.find_session_dir(conv["session_id"], db.conversation_events(conversation_id), run_id)
+    if session_dir is None:
+        raise HTTPException(404, f"workflow not found: {run_id}")
+    data = workflows.read_workflow_agent(session_dir, run_id, agent_id)
+    if data is None:
+        raise HTTPException(404, f"workflow agent not found: {agent_id}")
+    return Response(json.dumps(data), media_type="application/json")
 
 
 @web_app.post("/api/conversations/{conversation_id}/stop", status_code=204)

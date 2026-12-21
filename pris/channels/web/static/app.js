@@ -301,6 +301,7 @@ class Turn {
     this.taskSteps = new Map();    // task_id -> folded task step record
     this.activeTasks = new Map();  // task_id | tool_use_id -> live activity entry
     this.workflows = new Map();    // task_id of a workflow -> {name, agents: index -> {label, state, tool, startedAt}}
+    this.workflowCards = new Map(); // tool_use_id -> {el, refresh} mounted in .workflows
     this.waiting = false;          // answered, and open only for a background task
     this.resultMs = 0;             // duration of the results that left the turn open
     this.questions = new Map();    // question_id -> rendered question card record
@@ -636,6 +637,9 @@ class Turn {
         const fresh = prev === undefined || (a.state === "running" && prev.state !== "running");
         workflow.agents.set(a.index, { label: a.label, state: a.state, tool: a.tool, startedAt: fresh ? now : prev.startedAt });
       }
+    }
+    if (ev.phase === "done" && tuid !== null && this.workflowCards.has(tuid)) {
+      this.workflowCards.get(tuid).refresh();
     }
     if (this.live && !this.done) {
       if (ev.phase === "done") {
@@ -1132,6 +1136,21 @@ class Turn {
           strip.hidden = false;
         }
         if (d.dataset.tool === "mcp__pris__show_image" && !ev.is_error) this.showImage(JSON.parse(ev.content));
+        if (d.dataset.tool === "Workflow" && !ev.is_error && current !== null) {
+          const runId = PrisWorkflow.extractRunId(ev.content);
+          if (runId !== null && !this.workflowCards.has(ev.tool_use_id)) {
+            const box = this.$(".workflows");
+            const card = PrisWorkflow.createCard({
+              conversationId: current,
+              runId,
+              renderMarkdown: markdown,
+              onAuthError: () => location.reload(),
+            });
+            this.workflowCards.set(ev.tool_use_id, card);
+            box.append(card.el);
+            box.hidden = false;
+          }
+        }
         this.finishToolActivity(ev.tool_use_id);
         return;
       }

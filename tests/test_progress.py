@@ -339,3 +339,22 @@ def test_an_answer_the_writer_did_not_send_goes_out_before_the_last_one():
     calls, early, final = asyncio.run(play())
     assert [m.rich_message.markdown.split("\n")[0] for m in calls] == ["Started.", "All good."]
     assert (early, final) == ([1], [2])
+
+
+def test_bash_prefers_description_over_command():
+    async def play() -> tuple[list[str], list[str]]:
+        p1, _ = _progress()
+        _use(p1, "b1", "Bash", {"command": "git status -s && git diff", "description": "Check git status"})
+        _use(p1, "b2", "Bash", {"command": "uname -a"})
+        rows1 = p1._rows(list(p1._entries), 0.0).removeprefix("<footer>").removesuffix("</footer>").split("<br>")
+        p1.stop()
+
+        p2, _ = _progress()
+        _use(p2, "b1", "Bash", {"command": "git status -s && git diff", "description": "Check git status"})
+        rows2 = p2._rows(list(p2._entries), 0.0).removeprefix("<footer>").removesuffix("</footer>").split("<br>")
+        p2.stop()
+        return rows1, rows2
+
+    rows1, rows2 = asyncio.run(play())
+    assert rows1 == ["• Bash (2x) uname -a"]
+    assert rows2 == ["• Bash Check git status"]
