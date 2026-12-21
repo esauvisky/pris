@@ -161,6 +161,30 @@ function clock(ms) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+function sameDay(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function fmtFullTime(ts) {
+  const d = new Date(ts * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function fmtStamp(ts) {
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (sameDay(d, now)) return hm;
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (sameDay(d, yesterday)) return `Yesterday ${hm}`;
+  const opts = d.getFullYear() === now.getFullYear()
+    ? { month: "short", day: "numeric" }
+    : { month: "short", day: "numeric", year: "numeric" };
+  return `${d.toLocaleDateString("en-US", opts)}, ${hm}`;
+}
+
 // Plain-words label for one step. Bash's description is optional in the tool's schema.
 function label(ev) {
   const i = ev.input;
@@ -332,6 +356,7 @@ class Turn {
     thought.onclick = expand;
     thought.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); expand(); } };
     if (this.live) {
+      this.setWhen(started / 1000);
       this.timer = setInterval(() => {
         const now = Date.now();
         this.$(".elapsed").textContent = clock(now - this.started);
@@ -399,12 +424,21 @@ class Turn {
     if (editingTurn === this) editingTurn = null;
   }
 
+  setWhen(ts) {
+    const el = this.$(".when");
+    el.textContent = fmtStamp(ts);
+    el.dateTime = new Date(ts * 1000).toISOString();
+    el.title = fmtFullTime(ts);
+    el.hidden = false;
+  }
+
   // ev is a user event: the turn's own, shown with what was attached to it.
   attachments(ev) {
     this.asked = true;
     this.text = ev.text;
     this.seq = ev.seq;
     this.$(".q").textContent = ev.text;
+    this.setWhen(ev.at);
     this.$(".edit-btn").hidden = false;
     delete this.el.dataset.command;
     const box = this.$(".shots");
@@ -1168,7 +1202,6 @@ class Turn {
     const n = this.$(".steps").children.length;
     this.$(".steps-toggle").textContent = `Show steps (${n})`;
     this.$(".stats").textContent = clock(ms);
-    this.$(".when").textContent = clock(ms);
     this.$(".turn-foot").hidden = n === 0 && this.answerParts.length === 0;
     // A turn that ran on this page may have queued brain changes: admins get the inbox's current count.
     if (me.admin && this.live) this.linkInbox(ms);

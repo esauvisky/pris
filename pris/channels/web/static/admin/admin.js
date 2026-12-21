@@ -89,6 +89,33 @@ function fmtTime(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function sameDay(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function fmtStamp(ts) {
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (sameDay(d, now)) return hm;
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (sameDay(d, yesterday)) return `Yesterday ${hm}`;
+  const opts = d.getFullYear() === now.getFullYear()
+    ? { month: "short", day: "numeric" }
+    : { month: "short", day: "numeric", year: "numeric" };
+  return `${d.toLocaleDateString("en-US", opts)}, ${hm}`;
+}
+
+function stampEl(ts) {
+  return el("time", {
+    className: "tx-time",
+    dateTime: new Date(ts * 1000).toISOString(),
+    title: fmtTime(ts),
+    textContent: fmtStamp(ts),
+  });
+}
+
 function fmtRelative(ts) {
   const diff = Math.round(Date.now() / 1000 - ts);
   const abs = Math.abs(diff);
@@ -4397,7 +4424,7 @@ function buildTranscript(convId, events) {
       "div",
       { className: "tx-user" },
       el("div", { className: "tx-user-text", textContent: headerText }),
-      ts !== null ? el("span", { className: "muted mono", style: "font-size:.78rem;white-space:nowrap", textContent: fmtTime(ts) }) : null,
+      ts !== null ? stampEl(ts) : null,
     );
     container.append(el("article", { className: "tx-turn" }, head, turnBody));
   }
@@ -4881,7 +4908,7 @@ async function renderHistory(seq, selectedId) {
                 badge(c.user_name, "muted"),
                 badge(c.model, "muted"),
                 data.running ? badge("running", "warn") : null,
-                el("span", { className: "muted mono", style: "font-size:.76rem", textContent: fmtTime(c.created_at) }),
+                stampEl(c.created_at),
               ),
             ),
             el("div", { className: "head-actions" }, actions),
