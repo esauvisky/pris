@@ -1,0 +1,1 @@
+The newest eval runs of a skill (up to 5): status, totals (expectations met with and without the skill, how often the skill loaded, tokens, cost) and each case's verdicts with evidence and the ids of its three conversations (with skill, without skill, grader).

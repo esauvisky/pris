@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin
 from pris.channels.web.pages import page
-from pris.core import brain, db, decision, restart, runtime, skills, status, users, websessions
+from pris.core import brain, db, decision, restart, runtime, skill_evals, skills, status, users, websessions
 from pris.core.config import (
     BRAIN_ARCHIVE_DIR,
     BRAIN_DIR,
@@ -821,6 +821,31 @@ def install_admin_routes(app: FastAPI) -> None:
             detail = _key_detail(e) if isinstance(e, KeyError) else str(e)
             raise HTTPException(404, detail) from e
         return {"skill": skill, "commit": None if committed is None else committed.commit}
+
+    @app.get("/api/admin/skills/{name}/evals")
+    def admin_skill_evals(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            brain.get_skill(name, {})
+            path = skill_evals.evals_path(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        cases, cases_error = None, None
+        if path.is_file():
+            try:
+                cases = [asdict(c) for c in skill_evals.load_cases(name)]
+            except ValueError as e:
+                cases_error = str(e)
+        return {"path": str(path), "cases": cases, "cases_error": cases_error, "runs": db.list_skill_eval_runs(name)}
+
+    @app.post("/api/admin/skills/{name}/evals/run", status_code=202)
+    def admin_skill_evals_run(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            skill_evals.require_runnable(name)
+        except (ValueError, FileNotFoundError) as e:
+            raise HTTPException(400, str(e)) from e
+        return {"run": db.queue_skill_eval(name, "admin", admin.id)}
 
     @app.post("/api/admin/skills/{name}/enabled")
     def admin_set_skill_enabled(name: str, body: SkillEnabledIn, admin: User = Depends(require_admin)) -> dict:

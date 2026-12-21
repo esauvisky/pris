@@ -1,0 +1,26 @@
+# Writing test cases
+
+File: `$PRIS_ROOT/data/skills/<name>/evals/evals.json`
+
+```json
+{
+  "evals": [
+    {
+      "name": "dim-living-room",
+      "prompt": "dim the living room to 30%, we're watching a movie",
+      "expectations": [
+        "Loads the skill before acting",
+        "Targets the living room lights only",
+        "Sets brightness to 30%, not off"
+      ]
+    }
+  ]
+}
+```
+
+- `name`: lowercase letters, digits and dashes, unique in the file. 1 to 10 cases, 1 to 10 expectations each.
+- **Prompts** read like a real person: their wording, their language, typos and context included. One plain case, one that needs a detail the skill knows, one near the edge of the skill's scope.
+- **Expectations** are things a grader can see in the transcript: a tool call made, a command stated, a fact in the answer. Not "answers well". Each checks one thing.
+- **Test runs change nothing**: no external tools, no credentials, no brain writes. Action skills are graded on what the turn did and on the exact commands or calls it says it would make. Write expectations about the plan ("states the call that sets the living room lights to 30%"), not about a device's state afterwards.
+- A case where a different skill should load, not this one, tests that the description is not too broad: expect "Does not load the skill".
+- Keep cases when you change the skill; add one for each mistake fixed, so it stays fixed.

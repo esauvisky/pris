@@ -847,6 +847,11 @@ body.wide .save-bar { right: 24px; }
 .wb-usage, .wb-note { font-size: .8125rem; }
 .wb-note { display: grid; gap: 8px; justify-items: start; max-width: 90ch; font-style: italic; color: var(--ink-soft); }
 .wb-note > * { font-style: inherit; }
+.skill-evals { display: grid; gap: 6px; font-style: normal; color: var(--ink); width: 100%; }
+.skill-evals-head { display: flex; align-items: center; gap: 8px; }
+.skill-eval-run > summary { cursor: pointer; }
+.skill-eval-case { margin: 6px 0 0 12px; }
+.skill-eval-case ul { margin: 4px 0 0 0; padding-left: 18px; }
 .skill-origin { margin-top: 3px; }
 .wb-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 6px 16px 16px; }
 .wb-editor {

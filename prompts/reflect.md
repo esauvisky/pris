@@ -10,8 +10,10 @@ Triggered by the nightly reflection job, not by a person. Read `{{transcripts_pa
   - `{{skills}}/actions/<skill-name>/` (what you do: produce a file, fill a form, buy, change a device, run a script)
   - `{{skills}}/knowledge/<skill-name>/` (what you know, to answer or advise: topic facts, guidance the person carries out)
   - Non-shipped skills only; never touch shipped skills: {{shipped_skills}}
+  - `$PRIS_ROOT/data/skills/<skill-name>/evals/evals.json` (test cases of a skill you created or changed)
 - Any edit outside those paths is automatically reverted by the harness and reported. Never touch `SOUL.md`, `IDENTITY.md`, `prompts/`, `scripts/`, or shipped skills, and never run a git command that changes `{{brain}}`.
 - Read existing files before editing so updates merge cleanly without duplicating facts.
-- When you create or rewrite a skill, follow the skill rules of the system prompt: pre-filter decisions with `mcp__pris__classify` (and keep working without it), and put tasks a filtered model would refuse on the abliterated model.
+- When you create or rewrite a skill, follow the `skill-creator` skill and the skill rules of the system prompt: pre-filter decisions with `mcp__pris__classify` (and keep working without it), and put tasks a filtered model would refuse on the abliterated model.
+- Every skill you create or change gets test cases (`skill-creator`, `references/evals.md`): add or update them in its `evals.json`. After this turn the harness runs evals of the skills you changed that have test cases; you do not run them.
 - If nothing warrants an update, make no changes.
 - Reply with a concise summary of changes made, or why none were needed.

@@ -33,7 +33,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from pris.core import db, speculation, status
+from pris.core import db, skills, speculation, status
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.config import (
     BRAIN_DIR,
@@ -41,6 +41,7 @@ from pris.core.config import (
     CONFIG_PATH,
     PRIS_ROOT,
     SCRIPTS_DIR,
+    SKILL_EVAL_CHANNEL,
     SKILLS_DIR,
     WORKSPACE_DIR,
     Config,
@@ -191,7 +192,9 @@ def _options(
         },
     }
     subagent_mcp_tools: list[str] = ["mcp__pris__*"]
-    for name, spec in cfg.mcp_servers.items():
+    # A skill eval turn is a test run: no external server (devices, services) is attached.
+    external_servers = {} if channel == SKILL_EVAL_CHANNEL else cfg.mcp_servers
+    for name, spec in external_servers.items():
         if name == "pris":
             raise ValueError("mcp_servers cannot override the built-in 'pris' server")
         # "subagent" is an optional Pris-only bool (default True) controlling worker access to this server.
@@ -314,7 +317,9 @@ def _options(
     }
     if channel == "voice":
         hooks["PreToolUse"].append(HookMatcher(hooks=[pre_tool_use], timeout=cfg.voice.confirm_seconds + 30))
-    env = cfg.child_env() | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")}
+    # A skill eval turn gets no $PRIS_ROOT/.env: its scripts reach no external service.
+    base_env = cfg.harness_env() if channel == SKILL_EVAL_CHANNEL else cfg.child_env()
+    env = base_env | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")}
     if profile.sampling is not None:
         # The CLI merges this object into every request body of the process: main agent, subagent and side queries.
         env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(profile.sampling)
@@ -328,7 +333,10 @@ def _options(
         permission_mode="dontAsk",
         cwd=str(WORKSPACE_DIR),
         setting_sources=["project"],
-        skills="all",
+        # A skill eval's run without the skill lists every other active skill by name.
+        skills="all" if not profile.exclude_skills else [
+            name for name in skills.active_skill_names() if name not in profile.exclude_skills
+        ],
         strict_mcp_config=True,
         env=env,
         agents=agents,

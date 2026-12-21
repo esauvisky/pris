@@ -40,6 +40,10 @@
       "main": {"role": "main", "effort": "high"},
       "subagent": {"role": "deep", "effort": "medium"},
       "close_topic_probability": 0.8
+    },
+    "skill-eval": {
+      "main": {"role": "main", "effort": "medium"},
+      "subagent": {"role": "deep", "effort": "low"}
     }
   },
 
@@ -120,7 +124,8 @@
   },
   "reflection": {
     "enabled": true,
-    "at": "04:30"
+    "at": "04:30",
+    "skill_evals": 3
   },
   "speech": {
     "groq_api_key": "YOUR_GROQ_API_KEY",

@@ -14,6 +14,7 @@ async def main() -> None:
     import uvicorn
 
     from pris.channels.cron import reflection_loop
+    from pris.channels.skill_eval import eval_loop
     from pris.core import brain, db, restart, skills, status, users
     from pris.core.config import CHANNELS, load_config
     from pris.core.runtime import RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer
@@ -165,6 +166,8 @@ async def main() -> None:
     if cfg.reflection is not None and cfg.reflection.enabled:
         status.set_channel_state("reflect", "starting")
     tasks.append(asyncio.create_task(reflection_loop(bot, stop_event), name="reflection"))
+    status.set_channel_state("skill-eval", "starting")
+    tasks.append(asyncio.create_task(eval_loop(stop_event), name="skill-evals"))
 
     async def _watch_restart() -> None:
         while not stop_event.is_set():

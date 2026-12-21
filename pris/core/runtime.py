@@ -13,6 +13,7 @@ from pris.core.agent import Turn, close_warm_clients
 from pris.core.config import (
     BRAIN_DIR,
     CONVERSATIONS_DIR,
+    SKILL_EVAL_CHANNEL,
     Config,
     SubagentProfile,
     TurnProfile,
@@ -439,6 +440,9 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
 
 def _turn_may_change(turn: Turn, rel_path: str) -> bool:
     # A person's turn may change every brain path. Reflection is not a person: it has its own list of paths.
+    # A skill eval turn is a test run: it may change nothing.
+    if turn.channel == SKILL_EVAL_CHANNEL:
+        return False
     return turn.channel != "reflect" or brain.is_reflect_allowed(rel_path)
 
 
@@ -607,11 +611,13 @@ async def start_or_steer(
     model: str | None,
     effort: str | None,
     title: str | None = None,
+    exclude_skills: tuple[str, ...] = (),
 ) -> Started:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. The turn runs on the roles its channel (`source`)
     picks; model and effort override the main agent's, None meaning this chat or job has no override.
-    Each runs its effort snapped to the efforts its model accepts. A steered message does not change the running turn's."""
+    Each runs its effort snapped to the efforts its model accepts. A steered message does not change the running turn's.
+    exclude_skills: skills the turn does not load (a skill eval's run without the skill)."""
     channel = cfg.channels[source]
     role = cfg.models[channel.main.role]
     profile = TurnProfile(
@@ -622,6 +628,7 @@ async def start_or_steer(
             effort=channel.subagent.effort,
         ),
         sampling=role.sampling,
+        exclude_skills=exclude_skills,
     )
     effective_model = model if model is not None else db.conversation_model(conversation_id)
     if effective_model is not None:

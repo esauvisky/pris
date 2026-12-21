@@ -12,9 +12,10 @@ from aiogram import Bot
 from aiogram.types import FSInputFile
 
 from pris.channels.telegram.format import clip, one_line, send_admin_notices, send_answer
-from pris.core import brain, db, decision, skills, status, users
+from pris.core import brain, db, decision, skill_evals, skills, status, users
 from pris.core.config import (
     BRAIN_DIR,
+    SKILL_EVAL_CHANNEL,
     SKILLS_DIR,
     Config,
     load_config,
@@ -54,6 +55,9 @@ class ReflectionResult:
     conversation_id: str | None
     reverted: tuple[str, ...]
     error: str | None
+    # Skills reflection changed: those queued for an eval run, and those left out (no test cases, or over the cap).
+    evals_queued: tuple[str, ...] = ()
+    evals_skipped: tuple[str, ...] = ()
 
 
 # One cron turn at a time: they share external resources, and after downtime every overdue job is due at once.
@@ -258,10 +262,11 @@ async def scheduler_loop(bot: Bot, stop_event: asyncio.Event) -> None:
 
 def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple[str, int]:
     """Formats turns whose user event timestamp satisfies start_ts <= at < end_ts across all
-    conversations from db.conversations_in_window(start_ts, end_ts, exclude_sources=('reflect',)).
+    conversations from db.conversations_in_window(start_ts, end_ts, exclude_sources=('reflect', 'skill-eval')).
     Leaves out conversations of somebody who no longer resolves to an actor.
     Scrubs cfg.secret_values() from the output. Returns (markdown_text, conversation_count)."""
-    convs = db.conversations_in_window(start_ts, end_ts, exclude_sources=("reflect",))
+    # Reflection's own runs and skill eval test turns are not the household's conversations.
+    convs = db.conversations_in_window(start_ts, end_ts, exclude_sources=("reflect", SKILL_EVAL_CHANNEL))
     sections: list[str] = []
     for conv in convs:
         try:
@@ -487,13 +492,40 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
                 reports.append(f"reflection {label}: reverted disallowed brain changes: {', '.join(reverted)}")
             await send_admin_notices(bot, reports)
 
+        queued, skipped = queue_reflection_evals(cfg, conversation_id)
         return ReflectionResult(
             day=label,
             skipped=False,
             conversation_id=conversation_id,
             reverted=reverted,
             error=out.error,
+            evals_queued=queued,
+            evals_skipped=skipped,
         )
+
+
+def queue_reflection_evals(cfg: Config, conversation_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Queues an eval run for each skill the reflection turn changed that has test cases, up to
+    reflection.skill_evals. Returns (queued, skipped); a skipped skill is logged with why."""
+    changed = skill_evals.changed_skills(db.conversation_events(conversation_id))
+    # A run started by hand works without a reflection section: then no eval runs follow it.
+    cap = 0 if cfg.reflection is None else cfg.reflection.skill_evals
+    queued: list[str] = []
+    skipped: list[str] = []
+    for name in changed:
+        if len(queued) >= cap:
+            log.info("Reflection %s: no eval run for %s, over the cap of %d", conversation_id, name, cap)
+            skipped.append(name)
+            continue
+        try:
+            skill_evals.require_runnable(name)
+        except (ValueError, FileNotFoundError) as e:
+            log.info("Reflection %s: no eval run for %s: %s", conversation_id, name, e)
+            skipped.append(name)
+            continue
+        db.queue_skill_eval(name, "reflect", "reflect")
+        queued.append(name)
+    return tuple(queued), tuple(skipped)
 
 
 def is_reflection_running() -> bool:

@@ -36,7 +36,9 @@ WORKSPACE_SKILLS_DIR = WORKSPACE_DIR / ".claude" / "skills"
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 SAMPLING_FIELDS: tuple[str, ...] = ("temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty")
 # The channels turns come from: the `source` values passed to start_or_steer and the keys of config.json["channels"].
-CHANNELS: tuple[str, ...] = ("web", "telegram", "webhook", "voice", "cron", "reflect")
+CHANNELS: tuple[str, ...] = ("web", "telegram", "webhook", "voice", "cron", "reflect", "skill-eval")
+# The channel of skill eval turns (pris.core.skill_evals): contained, no external tools, no .env, no brain writes.
+SKILL_EVAL_CHANNEL: str = "skill-eval"
 # Roles every config sets in config.json["models"]; "abliterated" and any other name are optional.
 REQUIRED_ROLES: tuple[str, ...] = ("main", "fast")
 # Channel options only one channel has.
@@ -89,6 +91,8 @@ class TurnProfile:
     effort: str  # one of EFFORTS
     subagent: SubagentProfile
     sampling: dict[str, float] | None
+    # Skills this turn does not load (a skill eval's run without the skill); empty: every active skill.
+    exclude_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -169,6 +173,7 @@ class WebhookConfig:
 class ReflectionConfig:
     enabled: bool
     at: str  # 24-hour "HH:MM" in cfg.timezone, e.g. "04:30"
+    skill_evals: int  # skills reflection created or changed that get an eval run afterwards, at most; 0: none
 
 
 @dataclass(frozen=True)
@@ -334,8 +339,12 @@ class Config:
     mcp_servers: dict[str, dict]
 
     def child_env(self) -> dict[str, str]:
-        env = load_env_file(ENV_PATH)
-        env.update({
+        """The agent shell's environment: $PRIS_ROOT/.env plus the harness's own variables."""
+        return load_env_file(ENV_PATH) | self.harness_env()
+
+    def harness_env(self) -> dict[str, str]:
+        """The harness's own variables without $PRIS_ROOT/.env: what a contained skill eval turn gets."""
+        env = {
             "ANTHROPIC_BASE_URL": self.llm.base_url,
             "ANTHROPIC_API_KEY": self.llm.api_key,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
@@ -348,7 +357,7 @@ class Config:
             "PRIS_BRAIN": str(BRAIN_DIR),
             "PRIS_WORKSPACE": str(WORKSPACE_DIR),
             "TZ": self.timezone.key,
-        })
+        }
         if self.speech is not None and self.speech.groq_api_key is not None:
             env["GROQ_API_KEY"] = self.speech.groq_api_key
         return env
@@ -779,7 +788,11 @@ def _parse_reflection(raw_refl) -> ReflectionConfig:
     at = raw_refl["at"]
     if not isinstance(at, str) or _REFLECTION_AT_RE.fullmatch(at) is None:
         raise ValueError(f"reflection.at must be HH:MM (24-hour), found {at!r}")
-    return ReflectionConfig(enabled=raw_refl["enabled"], at=at)
+    # skill_evals is optional by design: absent means no eval runs after reflection.
+    skill_evals = raw_refl["skill_evals"] if "skill_evals" in raw_refl else 0
+    if isinstance(skill_evals, bool) or not isinstance(skill_evals, int) or skill_evals < 0:
+        raise ValueError(f"reflection.skill_evals must be a whole number of 0 or more, found {skill_evals!r}")
+    return ReflectionConfig(enabled=raw_refl["enabled"], at=at, skill_evals=skill_evals)
 
 
 def _parse_config(raw: dict) -> Config:
@@ -1138,9 +1151,9 @@ def masked_config_view(cfg: Config) -> dict:
         "browser": browser_view,
         "cron": {"enabled": cfg.cron_enabled},
         "reflection": (
-            {"enabled": False, "at": None}
+            {"enabled": False, "at": None, "skill_evals": 0}
             if cfg.reflection is None
-            else {"enabled": cfg.reflection.enabled, "at": cfg.reflection.at}
+            else {"enabled": cfg.reflection.enabled, "at": cfg.reflection.at, "skill_evals": cfg.reflection.skill_evals}
         ),
         "speech": speech_view,
         "decision": decision_view,
@@ -1469,16 +1482,21 @@ def _update_config_sections(patch: dict) -> Config:
             if not isinstance(refl, dict) or "enabled" not in refl or not isinstance(refl["enabled"], bool):
                 raise ValueError("reflection must be an object with boolean 'enabled'")
             enabled = refl["enabled"]
+            # skill_evals may be omitted: the current value stays (none without a reflection section).
+            if "skill_evals" in refl:
+                skill_evals = refl["skill_evals"]
+            else:
+                skill_evals = 0 if cfg.reflection is None else cfg.reflection.skill_evals
             # "at" may be omitted or empty when disabling reflection.
             raw_at = refl["at"] if "at" in refl else None
             if raw_at is not None and raw_at != "":
                 if not isinstance(raw_at, str) or _REFLECTION_AT_RE.fullmatch(raw_at) is None:
                     raise ValueError(f"reflection.at must be HH:MM (24-hour), found {raw_at!r}")
-                raw["reflection"] = {"enabled": enabled, "at": raw_at}
+                raw["reflection"] = {"enabled": enabled, "at": raw_at, "skill_evals": skill_evals}
             elif enabled:
                 raise ValueError("reflection.at is required when reflection is enabled")
             elif cfg.reflection is not None:
-                raw["reflection"] = {"enabled": False, "at": cfg.reflection.at}
+                raw["reflection"] = {"enabled": False, "at": cfg.reflection.at, "skill_evals": skill_evals}
             else:
                 raw.pop("reflection", None)
 

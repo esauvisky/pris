@@ -2928,6 +2928,8 @@ async function renderReflectionChannel(seq) {
   const enabled = el("input", { type: "checkbox", checked: cfg.reflection.enabled });
   const at = el("input", { type: "time", className: "mono", value: cfg.reflection.at !== null ? cfg.reflection.at : "04:30" });
   const behavior = channelBehavior("reflect", roles, { model: "Reflection reads a whole day at once, so a strong model and a high effort pay off." });
+  const evalCap = el("input", { type: "number", min: "0", step: "1", className: "mono", value: String(cfg.reflection.skill_evals) });
+  const evalBehavior = channelBehavior("skill-eval", roles, { model: "Eval turns run each test case of a skill twice and grade it once, so a mid model keeps the nightly cost down." });
   const runBtn = el("button", {
     type: "button",
     className: "btn btn-ghost",
@@ -2957,10 +2959,16 @@ async function renderReflectionChannel(seq) {
         { className: "stack" },
         ...behavior.panels,
       )),
+      panel(
+        "Skill evals",
+        { depth: 2, intro: "After reflection, each skill it created or changed that has test cases gets an eval run: every case once with the skill, once without, then graded. Eval turns are contained: no external tools, no .env, no brain changes. Each turn shows in History. 0: no eval runs after reflection; a skill page's Run evals still works." },
+        el("div", { className: "form-grid" }, field("Eval runs per night", evalCap, { hint: "Skills over this number are skipped and logged." })),
+      ),
+      ...evalBehavior.panels,
     ],
     () => saveChannelPage({
-      reflection: { enabled: enabled.checked, at: at.value.trim() },
-      channels: { reflect: behavior.read() },
+      reflection: { enabled: enabled.checked, at: at.value.trim(), skill_evals: Number(evalCap.value) },
+      channels: { reflect: behavior.read(), "skill-eval": evalBehavior.read() },
     }),
     () => renderReflectionChannel(seq),
   );
@@ -5605,6 +5613,90 @@ const SKILL_CATEGORIES = {
   },
 };
 
+// A skill's test cases and eval runs (`/api/admin/skills/{name}/evals`): each case runs once with the skill and
+// once without it as contained test turns, and a third turn grades both. Every turn is a conversation in #history.
+function skillEvalsBox(name) {
+  const url = `/api/admin/skills/${encodeURIComponent(name)}/evals`;
+  const box = el("div", { className: "skill-evals" }, el("div", { className: "muted", textContent: "Loading evals…" }));
+  const rate = (r) => (r === null ? "n/a" : `${Math.round(r * 100)}%`);
+  const convLink = (label, id) => el("a", { href: `#history/${encodeURIComponent(id)}`, textContent: label });
+
+  function caseRow(c) {
+    return el(
+      "div",
+      { className: "skill-eval-case" },
+      el(
+        "div",
+        null,
+        el("span", { className: "mono", textContent: c.name }),
+        " ",
+        c.with_skill.skill_loaded ? badge("skill loaded", "ok") : badge("skill not loaded", "warn"),
+        " · ",
+        convLink("with", c.with_skill.conversation_id),
+        " · ",
+        convLink("without", c.without_skill.conversation_id),
+        " · ",
+        convLink("grader", c.grader.conversation_id),
+      ),
+      el(
+        "ul",
+        null,
+        c.expectations.map((e) => el(
+          "li",
+          { title: e.evidence },
+          `${e.with_skill ? "✓" : "✗"} with · ${e.without_skill ? "✓" : "✗"} without — ${e.text}`,
+        )),
+      ),
+    );
+  }
+
+  function runRow(run) {
+    const sum = run.result !== null ? run.result.summary : null;
+    const headline = [
+      fmtTime(run.created_at).slice(0, 16),
+      run.trigger,
+      run.status,
+      sum !== null ? `with ${rate(sum.pass_rate_with_skill)} · without ${rate(sum.pass_rate_without_skill)}` : null,
+      sum !== null && sum.cost_usd !== null ? fmtCost(sum.cost_usd) : null,
+    ].filter((x) => x !== null).join(" · ");
+    return el(
+      "details",
+      { className: "skill-eval-run" },
+      el("summary", { textContent: headline }),
+      run.error !== null ? el("div", { className: "cell-error", textContent: run.error }) : null,
+      run.result !== null ? run.result.cases.map(caseRow) : null,
+    );
+  }
+
+  async function load() {
+    const data = await api(url);
+    const runBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Run evals",
+      disabled: data.cases === null,
+      onClick: () => runAction(runBtn, async () => {
+        await api(`${url}/run`, { method: "POST" });
+        showOk(`Eval run of ${name} queued. Its turns appear in History.`);
+        await load();
+      }),
+    });
+    const casesText = data.cases_error !== null
+      ? `Test cases are invalid: ${data.cases_error}`
+      : data.cases === null
+        ? `No test cases yet. Pris writes them to ${data.path} when it creates or changes this skill.`
+        : `${data.cases.length} test case${data.cases.length === 1 ? "" : "s"} in ${data.path}.`;
+    box.replaceChildren(
+      el("div", { className: "skill-evals-head" }, el("strong", { textContent: "Evals" }), " ", runBtn),
+      el("div", { className: data.cases_error !== null ? "cell-error" : "muted", textContent: casesText }),
+      ...(data.runs.length === 0 ? [el("div", { className: "muted", textContent: "No eval runs yet." })] : data.runs.map(runRow)),
+    );
+  }
+
+  load().catch(showError);
+  return box;
+}
+
 async function renderSkills(seq, category, param) {
   const meta = SKILL_CATEGORIES[category];
   const loadSkills = async () => (await api("/api/admin/skills")).skills.filter((s) => s.category === category);
@@ -5760,6 +5852,7 @@ async function renderSkills(seq, category, param) {
               textContent: `Origin: ${s.origin.subject} · ${fmtTime(s.origin.timestamp).slice(0, 16)}`,
             })
           : null,
+        skillEvalsBox(s.name),
       ),
       content: s.content,
       readOnly: false,

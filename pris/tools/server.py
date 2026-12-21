@@ -4,8 +4,8 @@ import os
 from mcp.server.mcpserver import MCPServer
 
 from pris.core import db
-from pris.core.config import INTERACTIVE_CHANNELS, load_config
-from pris.tools import classify, cron, interaction, purchases, sessions, speech, system, telegram, topics
+from pris.core.config import INTERACTIVE_CHANNELS, SKILL_EVAL_CHANNEL, load_config
+from pris.tools import classify, cron, interaction, purchases, sessions, skill_evals, speech, system, telegram, topics
 
 
 def build_server() -> MCPServer:
@@ -18,6 +18,12 @@ def build_server() -> MCPServer:
     channel = os.environ["PRIS_CHANNEL"]
     is_admin = {"1": True, "0": False}[os.environ["PRIS_IS_ADMIN"]]
     cfg = load_config()
+    # A skill eval turn is a test run: only tools without side effects (session search, the classifier).
+    if channel == SKILL_EVAL_CHANNEL:
+        sessions.register(mcp, cfg, own_conversation_id=conversation_id, user_id=None if is_admin else user_id)
+        if cfg.decision is not None:
+            classify.register(mcp, cfg)
+        return mcp
     # An admin searches every conversation, anybody else their own.
     sessions.register(mcp, cfg, own_conversation_id=conversation_id, user_id=None if is_admin else user_id)
     # Clarifying questions exist on interactive channels only, for everyone.
@@ -29,6 +35,8 @@ def build_server() -> MCPServer:
             )
     if is_admin:
         system.register(mcp, cfg, conversation_id=conversation_id, user_name=user_name)
+        # Queuing an eval run spends tokens on test turns: admins only.
+        skill_evals.register(mcp, cfg, user_id=user_id)
     # Each tool module below also needs its config section.
     if cfg.cron_enabled:
         cron.register(mcp, cfg, user_id=user_id, is_admin=is_admin)

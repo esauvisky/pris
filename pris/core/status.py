@@ -16,7 +16,7 @@ LOG_LEVELS: dict[str, int] = {
     "ERROR": logging.ERROR,
     "CRITICAL": logging.CRITICAL,
 }
-CHANNEL_NAMES: tuple[str, ...] = ("web", "telegram", "voice", "webhook", "cron", "reflect")
+CHANNEL_NAMES: tuple[str, ...] = ("web", "telegram", "voice", "webhook", "cron", "reflect", "skill-eval")
 _CHANNEL_STATES = frozenset({"starting", "up", "degraded", "down"})
 
 
@@ -180,6 +180,8 @@ def get_channel_states(cfg: Config) -> dict[str, dict]:
         "webhook": cfg.webhook is not None,
         "cron": cfg.cron_enabled,
         "reflect": cfg.reflection is not None and cfg.reflection.enabled,
+        # Eval runs are queued by the admin panel, the MCP tool and reflection: the loop always runs.
+        "skill-eval": True,
     }
     secrets = cfg.secret_values()
     with _state_lock:

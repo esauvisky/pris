@@ -39,6 +39,11 @@ def sync_workspace_skills() -> list[str]:
     return sorted(targets)
 
 
+def active_skill_names() -> list[str]:
+    """Names of the skills in effect and switched on (a SKILL.md, not SKILL.md.disabled), sorted."""
+    return sorted(name for name, entry, _ in brain.skill_dirs() if (entry / "SKILL.md").is_file())
+
+
 def origins() -> dict[str, dict]:
     """Skill name -> {"commit", "subject", "timestamp"} of the oldest brain commit that touched skills/<name>/ or
     skills/<category>/<name>/, for every name the history knows. One git call, for the Skills list."""

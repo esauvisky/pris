@@ -202,6 +202,22 @@ CREATE TABLE IF NOT EXISTS conversation_models (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
     model           TEXT NOT NULL
 );
+
+-- One eval run of a skill (pris.core.skill_evals): queued by the admin panel, the skill_eval_run tool or
+-- reflection, run one at a time by skill_evals.eval_loop. result is the run's JSON (cases, totals).
+CREATE TABLE IF NOT EXISTS skill_eval_runs (
+    id           TEXT PRIMARY KEY,
+    skill        TEXT NOT NULL,
+    trigger      TEXT NOT NULL,    -- admin | tool | reflect
+    requested_by TEXT NOT NULL,    -- users.id or a system id
+    status       TEXT NOT NULL,    -- queued | running | done | failed
+    created_at   REAL NOT NULL,
+    started_at   REAL,
+    finished_at  REAL,
+    result       TEXT,
+    error        TEXT
+);
+CREATE INDEX IF NOT EXISTS skill_eval_runs_skill ON skill_eval_runs (skill, created_at);
 """
 
 class _ThreadLocalConn:
@@ -1647,3 +1663,98 @@ def move_chat_session(chat_key: str, conversation_id: str) -> int:
     except BaseException:
         _conn.execute("ROLLBACK")
         raise
+
+
+SKILL_EVAL_TRIGGERS: tuple[str, ...] = ("admin", "tool", "reflect")
+
+
+def _skill_eval_run(row: sqlite3.Row) -> dict:
+    run = dict(row)
+    run["result"] = None if row["result"] is None else json.loads(row["result"])
+    return run
+
+
+def queue_skill_eval(skill: str, trigger: str, requested_by: str) -> dict:
+    """Queues an eval run of `skill`. A skill with a run already queued or running gets that run back instead."""
+    if trigger not in SKILL_EVAL_TRIGGERS:
+        raise ValueError(f"trigger must be one of {', '.join(SKILL_EVAL_TRIGGERS)}, got {trigger!r}")
+    row = _conn.execute(
+        "SELECT * FROM skill_eval_runs WHERE skill = ? AND status IN ('queued', 'running') ORDER BY created_at LIMIT 1",
+        (skill,),
+    ).fetchone()
+    if row is not None:
+        return _skill_eval_run(row)
+    run_id = uuid.uuid4().hex[:12]
+    _conn.execute(
+        "INSERT INTO skill_eval_runs (id, skill, trigger, requested_by, status, created_at) VALUES (?, ?, ?, ?, 'queued', ?)",
+        (run_id, skill, trigger, requested_by, time.time()),
+    )
+    return get_skill_eval_run(run_id)
+
+
+def get_skill_eval_run(run_id: str) -> dict:
+    """KeyError when there is no such run."""
+    row = _conn.execute("SELECT * FROM skill_eval_runs WHERE id = ?", (run_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"no skill eval run {run_id!r}")
+    return _skill_eval_run(row)
+
+
+def list_skill_eval_runs(skill: str | None = None, limit: int = 20) -> list[dict]:
+    """Newest first; every skill's when skill is None."""
+    if skill is None:
+        rows = _conn.execute("SELECT * FROM skill_eval_runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    else:
+        rows = _conn.execute(
+            "SELECT * FROM skill_eval_runs WHERE skill = ? ORDER BY created_at DESC LIMIT ?", (skill, limit)
+        ).fetchall()
+    return [_skill_eval_run(r) for r in rows]
+
+
+def claim_next_skill_eval() -> dict | None:
+    """Marks the oldest queued run running and returns it; None when nothing is queued."""
+    row = _conn.execute("SELECT id FROM skill_eval_runs WHERE status = 'queued' ORDER BY created_at LIMIT 1").fetchone()
+    if row is None:
+        return None
+    _conn.execute(
+        "UPDATE skill_eval_runs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'",
+        (time.time(), row["id"]),
+    )
+    return get_skill_eval_run(row["id"])
+
+
+def finish_skill_eval(run_id: str, result: dict) -> None:
+    _conn.execute(
+        "UPDATE skill_eval_runs SET status = 'done', finished_at = ?, result = ? WHERE id = ? AND status = 'running'",
+        (time.time(), json.dumps(result, ensure_ascii=False), run_id),
+    )
+
+
+def fail_skill_eval(run_id: str, error: str, result: dict | None) -> None:
+    """result keeps the cases that finished before the failure; None when none did."""
+    _conn.execute(
+        "UPDATE skill_eval_runs SET status = 'failed', finished_at = ?, error = ?, result = ? WHERE id = ? AND status = 'running'",
+        (time.time(), error, None if result is None else json.dumps(result, ensure_ascii=False), run_id),
+    )
+
+
+def fail_interrupted_skill_evals() -> int:
+    """At startup: a run still marked running was cut off by a restart. Returns how many were marked failed."""
+    cur = _conn.execute(
+        "UPDATE skill_eval_runs SET status = 'failed', finished_at = ?, error = 'interrupted by a restart' "
+        "WHERE status = 'running'",
+        (time.time(),),
+    )
+    return cur.rowcount
+
+
+def conversation_usage(conversation_id: str) -> dict:
+    """Token and cost totals of one conversation from the usage table. cost_usd is None when no turn reported one."""
+    row = _conn.execute(
+        "SELECT COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+        "COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, "
+        "COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens, SUM(cost_usd) AS cost_usd "
+        "FROM usage WHERE conversation_id = ?",
+        (conversation_id,),
+    ).fetchone()
+    return dict(row)

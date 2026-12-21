@@ -10,14 +10,14 @@ src/
 ├── deploy/                 # systemd unit templates, pris-restart helper and browser-session.sh (run as root)
 ├── prompts/                # shipped terse English default prompts
 ├── templates/              # starter persona files for `pris init`
-├── skills/                 # shipped skills (pris-development/, ...), overridable from the brain
+├── skills/                 # shipped skills (pris-development/, skill-creator/, ...), overridable from the brain
 └── pris/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <admin|user> [telegram_id]
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # account CLI: add an account (`useradd`)
-    ├── core/               # config, users, db, agent, runtime, commands, speculation, speech, decision, brain, status, restart, websessions, skills
-    ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py
-    └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system, purchases, classify, topics)
+    ├── core/               # config, users, db, agent, runtime, commands, speculation, speech, decision, brain, status, restart, websessions, skills, skill_evals
+    ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py, skill_eval.py
+    └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system, purchases, classify, topics, skill_evals)
 ```
 
 ### Import Boundaries
@@ -90,7 +90,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 ## Models and Channels
 
 - `config.json["models"]` sets each model once, by role: `{role: {model, sampling}}`. `main` and `fast` are required (`config.REQUIRED_ROLES`); `abliterated` and any other name (letters, digits, `-`, `_`) are optional. Admin `#models`, which also holds the gateway (`llm`) and the decision model's connection.
-- `config.json["channels"]` has one entry per channel (`config.CHANNELS`: `web`, `telegram`, `webhook`, `voice`, `cron`, `reflect`; the keys are the `source` values of `start_or_steer`): `main` and `subagent` (`{role, effort}`), and the decision model options, each null or absent for off: `efforts` (Effort), voice only `new_probability`, `opener`, `follow_up_probability`, reflect only `close_topic_probability`. Each channel's admin page (`#web`, `#telegram`, `#voice`, `#webhooks`, `#schedule`, `#reflection`) edits its entry together with the channel's own section, in one save. A new channel adds its name to `CHANNELS` and its entry to `config.example.json`.
+- `config.json["channels"]` has one entry per channel (`config.CHANNELS`: `web`, `telegram`, `webhook`, `voice`, `cron`, `reflect`, `skill-eval`; the keys are the `source` values of `start_or_steer`): `main` and `subagent` (`{role, effort}`), and the decision model options, each null or absent for off: `efforts` (Effort), voice only `new_probability`, `opener`, `follow_up_probability`, reflect only `close_topic_probability`. Each channel's admin page (`#web`, `#telegram`, `#voice`, `#webhooks`, `#schedule`, `#reflection`) edits its entry together with the channel's own section, in one save; `#reflection` also edits `skill-eval`. A new channel adds its name to `CHANNELS` and its entry to `config.example.json`.
 - Config load fails when a channel names a role `models` does not set, when an option is on without the `decision` section, or when a channel has an option of another one. The admin panel disables the options while no decision model is set, and does not remove a role a channel uses.
 - `start_or_steer` resolves a turn's `TurnProfile` (model, effort, subagent model and effort, sampling) from its channel: the main agent on `main.role` with that role's sampling, the subagent on `subagent.role`.
 - Per-chat `/model` and `/effort` live in `chat_state` and override the main agent's model and effort. Slash commands show and act on the defaults of the channel they were typed in (`execute_command(source=...)`).
@@ -197,10 +197,11 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Nightly Reflection
 
-- Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`) and `channels.reflect`; `reflection_loop` runs independently of `cron.enabled`.
-- Days without conversations are skipped. Otherwise the harness writes the day's transcripts (all non-`reflect` channels, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`. Each header names the speaker and their profile file: `## [<source>] <name> - <title> (<id>, <time>) [profile: <path or none>]`.
+- Configured via `config.json["reflection"]` (`enabled`, `at` in `HH:MM` of `timezone`, `skill_evals`: eval runs after it, 0 or absent for none) and `channels.reflect`; `reflection_loop` runs independently of `cron.enabled`.
+- Days without conversations are skipped. Otherwise the harness writes the day's transcripts (every channel but `reflect` and `skill-eval`, secrets scrubbed) to `work/transcripts.md` and starts a `reflect` turn with `prompts/reflect.md`. Each header names the speaker and their profile file: `## [<source>] <name> - <title> (<id>, <time>) [profile: <path or none>]`.
 - Topic closing: with `telegram.topics` on, `cron.topics_to_review` offers the live bot-DM topics (positive chat id, not deleted, turn not running) to the reflect turn: their newest messages go to `work/topics.md` and `prompts/reflect-topics.md` is added to the prompt. With `channels.reflect.close_topic_probability` set, the decision model scores each one (`prompts/topic-close-*.md`, CLOSE vs KEEP, given today's date) and only those at the threshold or above are offered (`prompts/reflect-topics-filter.md`); without it every live topic is offered. The reflect turn closes a finished one with `mcp__pris__close_topic(conversation_id)` (`pris/tools/topics.py`, admins only, `telegram.topics` on): `deleteForumTopic`, then `telegram_topics.deleted_at` is set and the topic's session is cleared from `chat_state`; the transcript stays. A topic already deleted by hand is marked the same way. Nothing else deletes topics.
 - Only `brain/MEMORY.md`, `brain/users/` (profiles), and non-shipped `brain/skills/actions/<name>/` and `brain/skills/knowledge/<name>/` directories may be modified; the harness puts any other change of the reflection turn back to how it was when the turn started and reports that revert to the Telegram DM of every admin. Nothing is committed: reflection's changes wait in `#inbox` like any turn's.
+- Reflection writes the test cases of a skill it creates or changes (`data/skills/<name>/evals/evals.json`, outside the brain). After its turn, `cron.queue_reflection_evals` queues an eval run for each skill the turn's brain events changed that has valid test cases, up to `reflection.skill_evals`; the others are logged and returned as `ReflectionResult.evals_skipped`.
 
 ## Safe Restart with Rollback
 
@@ -211,7 +212,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Shipped Skills
 
-- Shipped skills live under `src/skills/<name>/SKILL.md` (including `pris-development` and `resume-session`) and are symlinked flat alongside active brain skills into `$PRIS_ROOT/workspace/.claude/skills/<name>` by `skills.sync_workspace_skills()`.
+- Shipped skills live under `src/skills/<name>/SKILL.md` (including `pris-development`, `resume-session` and `skill-creator`) and are symlinked flat alongside active brain skills into `$PRIS_ROOT/workspace/.claude/skills/<name>` by `skills.sync_workspace_skills()`.
 - A brain skill with a shipped skill's name is that skill's override, as `brain/prompts/<name>.md` overrides a shipped prompt: `brain.skill_dirs()` yields it in place of the shipped one, and the workspace link points to it. Saving a shipped skill in `#actions` (`PUT /api/admin/skills/{name}`, `brain.save_skill`) copies its whole directory to `brain/skills/actions/<name>/` with the edited `SKILL.md` (`admin: override skill <name>`); later changes to the shipped copy's other files do not reach the override. "Reset to built-in" (`DELETE /api/admin/skills/{name}`, `brain.reset_skill_override`) deletes the override directory. A person's turn may write an override like any brain path (it waits in `#inbox`); nightly reflection never touches a shipped skill's name. Two brain skills with one name raise `FileExistsError` and stop startup for manual resolution.
 
 ## Skills
@@ -219,6 +220,14 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - The brain's skills live in `brain/skills/actions/<name>/` (what Pris does: produce a file, fill a form, buy, change a device, run a script) and `brain/skills/knowledge/<name>/` (what Pris knows, to answer or advise: topic facts, guidance the person carries out); a skill goes by its end product, never split in two. Shipped ones live in `src/skills/<name>/`. Skill names are unique across both categories (`brain.SKILL_CATEGORY_DIRS`). `skills.sync_workspace_skills()` symlinks all of them into `workspace/.claude/skills/<name>`. There are no tiers: turns, reflection and the admin panel edit a brain skill in place.
 - `#knowledge` and `#actions` list the skills of one category each (`category` of `GET /api/admin/skills`; a shipped skill is an action) and show each skill's origin (the oldest brain commit that touched the skill's directory, `skills/actions|knowledge/<name>/` or its pre-category `skills/<name>/`, so a skill moved into a category keeps its origin; its file history spans both) next to its use count and last use, and has a "Not used in 30 days" filter on last use.
 - Every turn loads every active skill (`skills="all"`). A skill switched off in the admin panel is loaded by nobody.
+
+## Skill Evals
+
+- A skill's test cases are data: `data/skills/<name>/evals/evals.json`, `{"evals": [{name, prompt, expectations}]}` (`skill_evals.load_cases` checks them; 1 to 10 cases of 1 to 10 expectations). The shipped `skill-creator` skill tells turns and reflection how to write a skill and its cases.
+- Runs are rows of `skill_eval_runs` (`queued`, `running`, `done`, `failed`), queued by the admin panel (`POST /api/admin/skills/{name}/evals/run`), the `skill_eval_run` tool (admins) and reflection; one skill has at most one open run. `skill_eval.eval_loop` (started by the supervisor, channel state `skill-eval`) takes one at a time and marks a run a restart cut off as failed.
+- A run (`skill_eval.execute`) takes each case through three turns on the `skill-eval` channel, each its own conversation (admin `#history`, source `skill-eval`): the task with every active skill, the same task without the tested skill (`TurnProfile.exclude_skills`, the SDK's `skills` list), and a grader turn that reads both transcripts and answers JSON verdicts per expectation (`prompts/skill-eval-grade.md`; an unreadable answer fails the run). The two runs share one effort (`decision.turn_effort`, used when `channels.skill-eval.efforts` is on). The result stores each case's verdicts, whether the skill loaded, every conversation id and its usage, and totals (`skill_evals.summarize`). A failed run keeps the cases that finished.
+- Eval turns are contained test runs: no external MCP servers and no `.env` (`Config.harness_env`), only `session_search` and `classify` from the pris server, no brain change survives (`runtime._turn_may_change`), and `prompts/skill-eval-case.md` tells the turn to state any outside action instead of attempting it. Action skills are graded on the plan.
+- Surfaces: Admin shows a skill's cases and runs under its description in `#actions`/`#knowledge` (`skillEvalsBox`, `GET /api/admin/skills/{name}/evals`) with Run evals, and the nightly cap and the eval channel's model on `#reflection`. Web and Telegram reach evals through the tools in an admin's turn (`skill_eval_run`, `skill_eval_results`), as do admin-owned cron jobs and admin voice turns. There is no slash command: a run takes minutes and reports in the admin panel.
 
 ## Terse English Defaults
 

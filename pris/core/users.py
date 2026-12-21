@@ -9,7 +9,7 @@ from pris.core.config import BRAIN_DIR, Config, load_config
 
 VOICE_ID = "voice"
 # Turns that are not an account's: no row is read for them.
-SYSTEM_IDS: frozenset[str] = frozenset({"cron", "reflect", VOICE_ID})
+SYSTEM_IDS: frozenset[str] = frozenset({"cron", "reflect", "skill-eval", VOICE_ID})
 RESERVED_NAMES: frozenset[str] = SYSTEM_IDS
 NAME_MAX = 40
 
@@ -205,7 +205,7 @@ def actor_for_user(user: User) -> Actor:
 
 
 def system_actor(user_id: str, *, is_admin: bool) -> Actor:
-    """The actor of a turn that is not an account's (cron, reflect, voice): no profile."""
+    """The actor of a turn that is not an account's (cron, reflect, skill-eval, voice): no profile."""
     if user_id not in SYSTEM_IDS:
         raise ValueError(f"not a system user id: {user_id!r}")
     return Actor(user_id, user_id, is_admin, None)
