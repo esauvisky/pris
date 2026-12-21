@@ -2981,7 +2981,132 @@ async function renderReflectionChannel(seq) {
       [el("a", { className: "btn btn-ghost", href: "#prompts/reflect", textContent: "Reflection prompt" }), runBtn],
     ),
     form,
+    reflectionEvalsBox(),
   );
+}
+
+// Reflection evals: recorded days reflection runs again on a scratch brain, checked for the topics it closes and
+// keeps and the skills and files it changes.
+function reflectionEvalsBox() {
+  const url = "/api/admin/reflection/evals";
+  const box = el("div", { className: "skill-evals" }, el("div", { className: "muted", textContent: "Loading reflection evals…" }));
+  const convLink = (label, id) => el("a", { href: `#history/${encodeURIComponent(id)}`, textContent: label });
+  const list = (label, items) => (items.length === 0 ? null : el("li", null, `${label}: ${items.join(", ")}`));
+
+  function runRow(run, topicNames) {
+    const r = run.result;
+    const name = (id) => (topicNames[id] !== undefined ? topicNames[id] : id);
+    const headline = [
+      fmtTime(run.created_at).slice(0, 16),
+      run.case_name,
+      run.status,
+      r !== null ? (r.passed ? "passed" : "failed checks") : null,
+      r !== null && r.usage.cost_usd !== null ? fmtCost(r.usage.cost_usd) : null,
+    ].filter((x) => x !== null).join(" · ");
+    const body = r === null ? [] : [
+      el(
+        "div",
+        null,
+        convLink("reflection", r.conversation_id),
+        r.grader_conversation_id !== null ? " · " : null,
+        r.grader_conversation_id !== null ? convLink("grader", r.grader_conversation_id) : null,
+        ` · ${r.model} ${r.effort}`,
+      ),
+      r.error !== null ? el("div", { className: "cell-error", textContent: r.error }) : null,
+      el(
+        "ul",
+        null,
+        list("Closed", r.closed.map(name)),
+        list("Changed", r.changed),
+        list("Should have closed", r.checks.close_missed.map(name)),
+        list("Closed but should keep", r.checks.closed_but_keep.map(name)),
+        list("Closed, not in the case", r.checks.closed_unexpected.map(name)),
+        list("Skills not changed", r.checks.skills_missed),
+        list("Files not changed", r.checks.files_missed),
+        list("Live brain writes (reverted)", r.checks.outside_writes),
+        ...r.expectations.map((e) => el("li", { title: e.evidence }, `${e.met ? "✓" : "✗"} ${e.text}`)),
+      ),
+      el("details", null, el("summary", { textContent: "Summary" }), el("pre", { className: "mono", textContent: r.summary })),
+    ];
+    return el(
+      "details",
+      { className: "skill-eval-run" },
+      el("summary", { textContent: headline }),
+      run.error !== null ? el("div", { className: "cell-error", textContent: run.error }) : null,
+      ...body,
+    );
+  }
+
+  function caseRow(entry, runs) {
+    const runBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Run",
+      disabled: entry.case === null,
+      onClick: () => runAction(runBtn, async () => {
+        await api(`${url}/${encodeURIComponent(entry.name)}/run`, { method: "POST" });
+        showOk(`Reflection eval ${entry.name} queued. Its turns appear in History.`);
+        await load();
+      }),
+    });
+    if (entry.case === null) {
+      return el("div", { className: "skill-eval-case" }, el("span", { className: "mono", textContent: entry.name }), " ", runBtn,
+        el("div", { className: "cell-error", textContent: entry.error }));
+    }
+    const c = entry.case;
+    const topicNames = Object.fromEntries(c.topics.map((t) => [t.conversation_id, t.name]));
+    const raw = {
+      day: c.day,
+      source: c.source,
+      topics: c.topics,
+      expect: { close: c.close, keep: c.keep, skills: c.skills, files: c.files, expectations: c.expectations },
+    };
+    const editor = el("textarea", { className: "mono", rows: 16, value: JSON.stringify(raw, null, 2) });
+    const saveBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Save case",
+      onClick: () => runAction(saveBtn, async () => {
+        await api(`${url}/${encodeURIComponent(entry.name)}`, { method: "PUT", body: JSON.parse(editor.value) });
+        showOk(`Case ${entry.name} saved.`);
+        await load();
+      }),
+    });
+    const caseRuns = runs.filter((r) => r.case_name === entry.name);
+    return el(
+      "div",
+      { className: "skill-eval-case" },
+      el("div", null, el("span", { className: "mono", textContent: entry.name }), ` · ${c.day} · close ${c.close.length}, keep ${c.keep.length} `, runBtn),
+      el("details", null, el("summary", { textContent: "Edit case" }), editor, saveBtn),
+      ...(caseRuns.length === 0 ? [el("div", { className: "muted", textContent: "No runs yet." })] : caseRuns.map((r) => runRow(r, topicNames))),
+    );
+  }
+
+  async function load() {
+    const data = await api(url);
+    const source = el("select", null, data.reflections.map((c) => el("option", { value: c.id, textContent: c.title })));
+    const name = el("input", { type: "text", className: "mono", placeholder: "case-name" });
+    const seedBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "New case from this night",
+      disabled: data.reflections.length === 0,
+      onClick: () => runAction(seedBtn, async () => {
+        await api(`${url}/seed`, { method: "POST", body: { name: name.value.trim(), conversation_id: source.value } });
+        showOk("Case created with what that night did as the expectations. Edit them to what it should have done.");
+        await load();
+      }),
+    });
+    box.replaceChildren(
+      el("div", { className: "skill-evals-head" }, el("strong", { textContent: "Reflection evals" })),
+      el("div", { className: "muted", textContent: "A case is a recorded night: reflection runs again on its day and topics, on a scratch copy of the brain, and is checked for the topics it closes and keeps and the skills and files it changes. Closing a topic only records it. Runs spend tokens on the reflect model." }),
+      el("div", { className: "skill-evals-head" }, source, name, seedBtn),
+      ...(data.cases.length === 0 ? [el("div", { className: "muted", textContent: "No cases yet." })] : data.cases.map((c) => caseRow(c, data.runs))),
+    );
+  }
+
+  load().catch(showError);
+  return panel("Reflection evals", { depth: 2 }, box);
 }
 
 // ============================================================

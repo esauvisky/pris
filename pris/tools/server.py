@@ -5,7 +5,9 @@ from mcp.server.mcpserver import MCPServer
 
 from pris.core import db
 from pris.core.config import INTERACTIVE_CHANNELS, SKILL_EVAL_CHANNEL, load_config
-from pris.tools import classify, cron, interaction, purchases, sessions, skill_evals, speech, system, telegram, topics
+from pris.tools import (
+    classify, cron, interaction, purchases, reflection_evals, sessions, skill_evals, speech, system, telegram, topics,
+)
 
 
 def build_server() -> MCPServer:
@@ -23,6 +25,10 @@ def build_server() -> MCPServer:
         sessions.register(mcp, cfg, own_conversation_id=conversation_id, user_id=None if is_admin else user_id)
         if cfg.decision is not None:
             classify.register(mcp, cfg)
+        # A reflection eval's turn gets close_topic as reflection does, but it only records the call.
+        run = db.reflection_eval_run_of_conversation(conversation_id)
+        if run is not None:
+            reflection_evals.register_recording_close(mcp, run)
         return mcp
     # An admin searches every conversation, anybody else their own.
     sessions.register(mcp, cfg, own_conversation_id=conversation_id, user_id=None if is_admin else user_id)
@@ -37,6 +43,7 @@ def build_server() -> MCPServer:
         system.register(mcp, cfg, conversation_id=conversation_id, user_name=user_name)
         # Queuing an eval run spends tokens on test turns: admins only.
         skill_evals.register(mcp, cfg, user_id=user_id)
+        reflection_evals.register(mcp, cfg, user_id=user_id)
     # Each tool module below also needs its config section.
     if cfg.cron_enabled:
         cron.register(mcp, cfg, user_id=user_id, is_admin=is_admin)

@@ -185,22 +185,32 @@ async def execute(run: dict) -> None:
 
 
 async def eval_loop(stop_event: asyncio.Event) -> None:
-    """Always-running loop: takes queued runs one at a time. Runs left running by a restart are marked failed."""
+    """Always-running loop: takes queued runs one at a time, skill evals before reflection evals. Runs left running
+    by a restart are marked failed."""
+    # Imported here: reflection_eval imports this module's transcript.
+    from pris.channels import reflection_eval
     interrupted = db.fail_interrupted_skill_evals()
     if interrupted:
         log.warning("Marked %d skill eval run(s) cut off by a restart as failed", interrupted)
+    interrupted = db.fail_interrupted_reflection_evals()
+    if interrupted:
+        log.warning("Marked %d reflection eval run(s) cut off by a restart as failed", interrupted)
     status.set_channel_state(SKILL_EVAL_CHANNEL, "up")
     log.info("Skill eval loop started")
     try:
         while not stop_event.is_set():
             run = db.claim_next_skill_eval()
-            if run is None:
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
-                except TimeoutError:
-                    pass
+            if run is not None:
+                await execute(run)
                 continue
-            await execute(run)
+            run = db.claim_next_reflection_eval()
+            if run is not None:
+                await reflection_eval.execute(run)
+                continue
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=POLL_SECONDS)
+            except TimeoutError:
+                pass
     finally:
         status.set_channel_state(SKILL_EVAL_CHANNEL, "down")
         log.info("Skill eval loop stopped")

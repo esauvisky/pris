@@ -218,6 +218,29 @@ CREATE TABLE IF NOT EXISTS skill_eval_runs (
     error        TEXT
 );
 CREATE INDEX IF NOT EXISTS skill_eval_runs_skill ON skill_eval_runs (skill, created_at);
+
+-- One run of a reflection eval case (pris.core.reflection_evals), queued by the admin panel or the
+-- reflection_eval_run tool and run by skill_evals' loop. conversation_id is the run's reflection turn, set
+-- before it starts so its tool server knows it is a test (close_topic only records, below).
+CREATE TABLE IF NOT EXISTS reflection_eval_runs (
+    id              TEXT PRIMARY KEY,
+    case_name       TEXT NOT NULL,
+    requested_by    TEXT NOT NULL,
+    status          TEXT NOT NULL,    -- queued | running | done | failed
+    created_at      REAL NOT NULL,
+    started_at      REAL,
+    finished_at     REAL,
+    conversation_id TEXT,
+    result          TEXT,
+    error           TEXT
+);
+CREATE INDEX IF NOT EXISTS reflection_eval_runs_case ON reflection_eval_runs (case_name, created_at);
+
+CREATE TABLE IF NOT EXISTS reflection_eval_closes (
+    run_id                TEXT NOT NULL REFERENCES reflection_eval_runs (id),
+    topic_conversation_id TEXT NOT NULL,
+    at                    REAL NOT NULL
+);
 """
 
 class _ThreadLocalConn:
@@ -1786,3 +1809,110 @@ def conversation_usage(conversation_id: str) -> dict:
         (conversation_id,),
     ).fetchone()
     return dict(row)
+
+
+def _reflection_eval_run(row: sqlite3.Row) -> dict:
+    run = dict(row)
+    run["result"] = None if row["result"] is None else json.loads(row["result"])
+    return run
+
+
+def queue_reflection_eval(case_name: str, requested_by: str) -> dict:
+    """Queues a run of a reflection eval case. A case with a run already queued or running gets that run back."""
+    row = _conn.execute(
+        "SELECT * FROM reflection_eval_runs WHERE case_name = ? AND status IN ('queued', 'running') "
+        "ORDER BY created_at LIMIT 1",
+        (case_name,),
+    ).fetchone()
+    if row is not None:
+        return _reflection_eval_run(row)
+    run_id = uuid.uuid4().hex[:12]
+    _conn.execute(
+        "INSERT INTO reflection_eval_runs (id, case_name, requested_by, status, created_at) VALUES (?, ?, ?, 'queued', ?)",
+        (run_id, case_name, requested_by, time.time()),
+    )
+    return get_reflection_eval_run(run_id)
+
+
+def get_reflection_eval_run(run_id: str) -> dict:
+    """KeyError when there is no such run."""
+    row = _conn.execute("SELECT * FROM reflection_eval_runs WHERE id = ?", (run_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"no reflection eval run {run_id!r}")
+    return _reflection_eval_run(row)
+
+
+def list_reflection_eval_runs(case_name: str | None = None, limit: int = 20) -> list[dict]:
+    """Newest first; every case's when case_name is None."""
+    if case_name is None:
+        rows = _conn.execute("SELECT * FROM reflection_eval_runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    else:
+        rows = _conn.execute(
+            "SELECT * FROM reflection_eval_runs WHERE case_name = ? ORDER BY created_at DESC LIMIT ?", (case_name, limit)
+        ).fetchall()
+    return [_reflection_eval_run(r) for r in rows]
+
+
+def claim_next_reflection_eval() -> dict | None:
+    """Marks the oldest queued run running and returns it; None when nothing is queued."""
+    row = _conn.execute(
+        "SELECT id FROM reflection_eval_runs WHERE status = 'queued' ORDER BY created_at LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    _conn.execute(
+        "UPDATE reflection_eval_runs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'",
+        (time.time(), row["id"]),
+    )
+    return get_reflection_eval_run(row["id"])
+
+
+def set_reflection_eval_conversation(run_id: str, conversation_id: str) -> None:
+    _conn.execute("UPDATE reflection_eval_runs SET conversation_id = ? WHERE id = ?", (conversation_id, run_id))
+
+
+def reflection_eval_run_of_conversation(conversation_id: str) -> dict | None:
+    """The running reflection eval whose turn is this conversation; None for any other conversation."""
+    row = _conn.execute(
+        "SELECT * FROM reflection_eval_runs WHERE conversation_id = ? AND status = 'running'", (conversation_id,)
+    ).fetchone()
+    return None if row is None else _reflection_eval_run(row)
+
+
+def record_reflection_eval_close(run_id: str, topic_conversation_id: str) -> None:
+    _conn.execute(
+        "INSERT INTO reflection_eval_closes (run_id, topic_conversation_id, at) VALUES (?, ?, ?)",
+        (run_id, topic_conversation_id, time.time()),
+    )
+
+
+def reflection_eval_closes(run_id: str) -> list[str]:
+    """Topic conversation ids the run's close_topic calls named, first call first, each once."""
+    rows = _conn.execute(
+        "SELECT topic_conversation_id FROM reflection_eval_closes WHERE run_id = ? ORDER BY at", (run_id,)
+    ).fetchall()
+    return list(dict.fromkeys(r["topic_conversation_id"] for r in rows))
+
+
+def finish_reflection_eval(run_id: str, result: dict) -> None:
+    _conn.execute(
+        "UPDATE reflection_eval_runs SET status = 'done', finished_at = ?, result = ? WHERE id = ? AND status = 'running'",
+        (time.time(), json.dumps(result, ensure_ascii=False), run_id),
+    )
+
+
+def fail_reflection_eval(run_id: str, error: str) -> None:
+    _conn.execute(
+        "UPDATE reflection_eval_runs SET status = 'failed', finished_at = ?, error = ? WHERE id = ? AND status = 'running'",
+        (time.time(), error, run_id),
+    )
+
+
+def fail_interrupted_reflection_evals() -> int:
+    """At startup: a run still marked running was cut off by a restart. Returns how many were marked failed."""
+    cur = _conn.execute(
+        "UPDATE reflection_eval_runs SET status = 'failed', finished_at = ?, error = 'interrupted by a restart' "
+        "WHERE status = 'running'",
+        (time.time(),),
+    )
+    return cur.rowcount

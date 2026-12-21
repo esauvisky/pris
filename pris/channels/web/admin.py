@@ -13,10 +13,13 @@ from pydantic import BaseModel
 from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin
 from pris.channels.web.pages import page
-from pris.core import brain, db, decision, restart, runtime, skill_evals, skills, status, users, websessions
+from pris.core import (
+    brain, db, decision, reflection_evals, restart, runtime, skill_evals, skills, status, users, websessions,
+)
 from pris.core.config import (
     BRAIN_ARCHIVE_DIR,
     BRAIN_DIR,
+    CONVERSATIONS_DIR,
     CHANNELS,
     EFFORTS,
     REFLECT_OPTIONS,
@@ -295,6 +298,54 @@ def install_admin_routes(app: FastAPI) -> None:
         except (RuntimeError, FileExistsError) as e:
             raise HTTPException(409, str(e)) from e
         return {"status": "started"}
+
+    @app.get("/api/admin/reflection/evals")
+    def admin_reflection_evals(admin: User = Depends(require_admin)) -> dict:
+        return {
+            "cases": reflection_evals.list_cases(),
+            "runs": db.list_reflection_eval_runs(None, 30),
+            "reflections": db.list_conversations(20, source="reflect"),
+        }
+
+    @app.post("/api/admin/reflection/evals/seed", status_code=201)
+    def admin_reflection_evals_seed(body: dict[str, Any] = Body(...), admin: User = Depends(require_admin)) -> dict:
+        """body: {name, conversation_id} of a reflection run; the case gets that night's views rebuilt now."""
+        cfg = load_config()
+        conversation_id = body["conversation_id"]
+        conv = db.get_conversation(conversation_id)
+        if conv is None or conv["source"] != "reflect":
+            raise HTTPException(400, f"{conversation_id} is not a reflection run")
+        # A night that offered no topics wrote no topics.md.
+        offered_path = CONVERSATIONS_DIR / conversation_id / "work" / "topics.md"
+        offered = [] if not offered_path.is_file() else reflection_evals.topic_headers(offered_path.read_text(encoding="utf-8"))
+        transcripts, topics = cron_channel.reflection_views(cfg, conversation_id, offered)
+        try:
+            case = reflection_evals.seed_case(body["name"], conversation_id, transcripts, topics)
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"name": case.name}
+
+    @app.put("/api/admin/reflection/evals/{name}")
+    def admin_reflection_evals_save(name: str, body: dict[str, Any] = Body(...), admin: User = Depends(require_admin)) -> dict:
+        try:
+            reflection_evals.save_case(name, body)
+        except FileNotFoundError as e:
+            raise HTTPException(404, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"name": name}
+
+    @app.post("/api/admin/reflection/evals/{name}/run", status_code=202)
+    def admin_reflection_evals_run(name: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            reflection_evals.load_case(name)
+        except FileNotFoundError as e:
+            raise HTTPException(404, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"run": db.queue_reflection_eval(name, admin.id)}
 
     @app.post("/api/admin/turns/{conversation_id}/stop")
     async def admin_stop_turn(conversation_id: str, admin: User = Depends(require_admin)) -> dict:

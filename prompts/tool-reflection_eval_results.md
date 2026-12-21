@@ -1,0 +1,1 @@
+The names of the reflection eval cases and the newest runs (up to 5), of one case when `case` is given: status, the topics the run closed, the brain files it changed, the checks (topics it should have closed but kept, kept but closed, skills and files it should have changed, writes to the live brain), the graded expectations, whether it passed, and the ids of its conversations.

@@ -374,6 +374,32 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
     return scrub_secrets("\n\n---\n\n".join(sections), cfg.secret_values()), len(sections)
 
 
+def topic_section(cfg: Config, name: str, conversation_id: str, created_at: float, last_activity_at: float, score: str) -> str:
+    """One topic of topics.md: its header and newest messages. score is ", CLOSE <p>" or ""."""
+    tz = cfg.timezone
+    started = datetime.fromtimestamp(created_at, tz).strftime("%Y-%m-%d")
+    last = datetime.fromtimestamp(last_activity_at, tz).strftime("%Y-%m-%d")
+    lines = [f"## {name} ({conversation_id}) started {started}, last message {last}{score}"]
+    lines.extend(
+        f"{role}: {one_line(text, TOPIC_MESSAGE_CHARS)}"
+        for role, text in db.recent_topic_messages(conversation_id, TOPIC_MESSAGES)
+    )
+    return "\n".join(lines)
+
+
+def reflection_views(cfg: Config, reflect_conversation_id: str, offered: list[tuple[str, str]]) -> tuple[str, str]:
+    """(transcripts.md, topics.md) as a reflection run would read them now, in the current format: the transcripts
+    of the 24 hours before the run started and the topics it was offered (name, conversation_id). For seeding a
+    reflection eval from a past night."""
+    started_at = db.get_conversation(reflect_conversation_id)["created_at"]
+    transcripts, _ = format_day_transcripts(cfg, started_at - 86400.0, started_at)
+    sections = []
+    for name, cid in offered:
+        conv = db.get_conversation(cid)
+        sections.append(topic_section(cfg, name, cid, conv["created_at"], conv["last_activity_at"], ""))
+    return transcripts, scrub_secrets("\n\n".join(sections), cfg.secret_values())
+
+
 async def topics_to_review(cfg: Config, work_dir: Path) -> str:
     """The reflect-topics block that offers the live bot-DM topics for closing, their newest messages written
     to `work_dir`/topics.md; "" when there is none to offer. With the decision model's close use on, only the
@@ -392,18 +418,11 @@ async def topics_to_review(cfg: Config, work_dir: Path) -> str:
         topics = [t for t in topics if scores[t["conversation_id"]] >= threshold]
     if not topics:
         return ""
-    tz = cfg.timezone
-    sections: list[str] = []
-    for topic in topics:
-        cid = topic["conversation_id"]
-        started = datetime.fromtimestamp(topic["created_at"], tz).strftime("%Y-%m-%d")
-        last = datetime.fromtimestamp(topic["last_activity_at"], tz).strftime("%Y-%m-%d")
-        score = "" if threshold is None else f", CLOSE {scores[cid]:.2f}"
-        lines = [f"## {topic['name']} ({cid}) started {started}, last message {last}{score}"]
-        lines.extend(
-            f"{role}: {one_line(text, TOPIC_MESSAGE_CHARS)}" for role, text in db.recent_topic_messages(cid, TOPIC_MESSAGES)
-        )
-        sections.append("\n".join(lines))
+    sections = [
+        topic_section(cfg, topic["name"], topic["conversation_id"], topic["created_at"], topic["last_activity_at"],
+                      "" if threshold is None else f", CLOSE {scores[topic['conversation_id']]:.2f}")
+        for topic in topics
+    ]
     path = work_dir / "topics.md"
     path.write_text(scrub_secrets("\n\n".join(sections), cfg.secret_values()), encoding="utf-8")
     log.info("Reflection offers %d open topics for closing", len(topics))
