@@ -357,7 +357,10 @@ def format_day_transcripts(cfg: Config, start_ts: float, end_ts: float) -> tuple
                     lines.append(f"- Error: {ev['message']}")
                 elif etype == "notice":
                     lines.append(f"- Notice: {ev['text']}")
-                elif etype == "result" and ev["is_error"] and not ev["interrupted"]:
+                elif etype == "result" and ev["interrupted"]:
+                    # A stopped request is not a request still open.
+                    lines.append("- Turn stopped before it finished")
+                elif etype == "result" and ev["is_error"]:
                     if ev["errors"]:
                         msg = "; ".join(ev["errors"])
                     elif ev["result"]:
