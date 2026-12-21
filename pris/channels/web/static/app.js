@@ -1876,6 +1876,7 @@ form.onsubmit = (e) => {
   else if (isCommand) command(q);
   else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn);
   else steer(q, images, files);
+  input.focus();
 };
 stopBtn.onclick = stopTurn;
 input.oninput = () => { syncMenu(); fitInput(); saveDraft(); };
