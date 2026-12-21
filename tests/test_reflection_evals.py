@@ -4,6 +4,7 @@ import ast
 import asyncio
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -14,7 +15,7 @@ import pytest
 
 from pris.channels import reflection_eval
 from pris.channels.cron import REFLECT_REVERT_PREFIX
-from pris.core import agent, db, reflection_evals, runtime, users
+from pris.core import agent, brain, db, reflection_evals, runtime, users
 from pris.core.config import BRAIN_DIR, SKILL_EVAL_CHANNEL, SubagentProfile, TurnProfile, load_config
 from pris.core.runtime import TurnOutput
 
@@ -45,6 +46,7 @@ def case_name():
     (path / "case.json").write_text(json.dumps(raw_case(close=[A, B], keep=[C], skills=["printing"], files=["MEMORY.md"])))
     (path / "transcripts.md").write_text("## [telegram] Ana - chat\nuser: hi\n")
     (path / "topics.md").write_text(TOPICS_MD)
+    shutil.copytree(BRAIN_DIR, path / "brain", ignore=shutil.ignore_patterns(".git"))
     return name
 
 
@@ -65,11 +67,23 @@ def test_cases_are_validated_strictly():
             reflection_evals.case_dir(name)
 
 
+def night_changes(reflect: str) -> str:
+    """Makes the night's brain changes in the live brain and records them as its brain event; returns the MEMORY.md
+    the night started from."""
+    before_tree, memory = brain.snapshot(BRAIN_DIR), (BRAIN_DIR / "MEMORY.md").read_text()
+    (BRAIN_DIR / "MEMORY.md").write_text(memory + "- learned that night\n")
+    (BRAIN_DIR / "skills/knowledge/printing").mkdir(parents=True)
+    (BRAIN_DIR / "skills/knowledge/printing/SKILL.md").write_text("---\nname: printing\ndescription: x\n---\n")
+    change = brain.changes_between(BRAIN_DIR, before_tree, brain.snapshot(BRAIN_DIR))
+    db.append_event(reflect, change.to_event())
+    return memory
+
+
 def test_a_case_is_seeded_with_what_that_night_did(admin):
     reflect = str(uuid.uuid4())
     db.create_conversation(reflect, "reflect", "reflect", "reflection 2026-12-21", "m")
     db.append_event(reflect, {"type": "tool_use", "agent": None, "name": "mcp__pris__close_topic", "input": {"conversation_id": A}})
-    db.append_event(reflect, {"type": "brain", "files": ["MEMORY.md", "skills/knowledge/printing/SKILL.md"]})
+    memory = night_changes(reflect)
     name = f"seed-{uuid.uuid4().hex[:8]}"
     case = reflection_evals.seed_case(name, reflect, "transcripts", TOPICS_MD)
     assert case.day == "2026-12-21" and case.source == reflect
@@ -77,12 +91,29 @@ def test_a_case_is_seeded_with_what_that_night_did(admin):
     assert case.close == (A,) and case.keep == (B, C)
     assert case.skills == ("printing",) and case.files == ("MEMORY.md",)
     assert (case.dir / "topics.md").read_text() == TOPICS_MD
+    # The case's brain is the one the night started from.
+    assert (case.dir / "brain/MEMORY.md").read_text() == memory
+    assert not (case.dir / "brain/skills/knowledge/printing").exists()
+    assert "learned that night" in (BRAIN_DIR / "MEMORY.md").read_text()
     with pytest.raises(FileExistsError):
         reflection_evals.seed_case(name, reflect, "", TOPICS_MD)
     chat = str(uuid.uuid4())
     db.create_conversation(chat, "telegram", admin.id, "chat", "m")
     with pytest.raises(ValueError):
         reflection_evals.seed_case(f"seed-{uuid.uuid4().hex[:8]}", chat, "", "")
+
+
+def test_a_night_whose_changes_were_edited_since_is_not_seeded():
+    reflect = str(uuid.uuid4())
+    db.create_conversation(reflect, "reflect", "reflect", "reflection 2026-12-21", "m")
+    db.append_event(reflect, {"type": "tool_use", "agent": None, "name": "mcp__pris__close_topic", "input": {"conversation_id": A}})
+    memory = night_changes(reflect)
+    (BRAIN_DIR / "MEMORY.md").write_text(memory + "- rewritten later\n")
+    name = f"seed-{uuid.uuid4().hex[:8]}"
+    with pytest.raises(ValueError, match="no longer undo"):
+        reflection_evals.seed_case(name, reflect, "", TOPICS_MD)
+    assert not reflection_evals.case_dir(name).exists()
+    assert [p for p in reflection_evals.CASES_DIR.iterdir() if p.name.startswith(".")] == []
 
 
 def test_checks_name_every_miss(case_name):
@@ -112,6 +143,7 @@ def test_a_case_has_one_open_run_and_restarts_fail_running_ones(case_name):
 
 def test_a_run_works_on_a_scratch_brain_and_stores_its_checks(case_name, monkeypatch):
     memory = (BRAIN_DIR / "MEMORY.md").read_text()
+    (reflection_evals.case_dir(case_name) / "brain/MEMORY.md").write_text("- the night's brain\n")
     prompts = []
 
     async def fake_start(cfg, conversation_id, title, prompt, model, effort):
@@ -119,6 +151,7 @@ def test_a_run_works_on_a_scratch_brain_and_stores_its_checks(case_name, monkeyp
         db.create_conversation(conversation_id, SKILL_EVAL_CHANNEL, SKILL_EVAL_CHANNEL, title, model)
         scratch = re.search(r"scratch copy at `([^`]+)`", prompt).group(1)
         assert scratch != str(BRAIN_DIR) and f"{scratch}/MEMORY.md" in prompt
+        assert (Path(scratch) / "MEMORY.md").read_text() == "- the night's brain\n"
         (Path(scratch) / "MEMORY.md").write_text(memory + "\n- learned\n")
         run = db.reflection_eval_run_of_conversation(conversation_id)
         db.record_reflection_eval_close(run["id"], A)

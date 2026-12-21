@@ -1,5 +1,5 @@
 """Reflection eval runs: a queued run gives nightly reflection's real prompt a case's day and open topics, on a
-scratch copy of the brain with its own git baseline, so its edits are read back as a diff and the live brain is
+scratch copy of the case's brain (as it was before that night) with its own git baseline, so its edits are read back as a diff and the live brain is
 never touched. The turn is contained like a skill eval turn (channel skill-eval) but runs on the reflect channel's
 model and effort; its close_topic only records the call (pris.tools.server). Run by skill_eval's loop."""
 import json
@@ -29,9 +29,9 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def make_scratch(root: Path) -> None:
-    """root/brain: the live brain's files; root/data/skills: the live skill eval cases; committed as the baseline."""
-    shutil.copytree(BRAIN_DIR, root / "brain", ignore=shutil.ignore_patterns(".git"), symlinks=True)
+def make_scratch(root: Path, case: reflection_evals.ReflectionCase) -> None:
+    """root/brain: the case's brain; root/data/skills: the live skill eval cases; committed as the baseline."""
+    shutil.copytree(case.dir / "brain", root / "brain", symlinks=True)
     live_cases = DATA_DIR / "skills"
     # Skill eval cases exist only once a skill has some.
     if live_cases.is_dir():
@@ -137,7 +137,7 @@ async def run_case(cfg: Config, run: dict, case: reflection_evals.ReflectionCase
     work = ensure_conv_dirs(conversation_id) / "work"
     scratch = work / "reflection-eval"
     scratch.mkdir()
-    make_scratch(scratch)
+    make_scratch(scratch, case)
     prompt = reflection_prompt(case, scratch, work)
     reflect = cfg.channels["reflect"].main
     model = cfg.models[reflect.role].model
