@@ -237,3 +237,18 @@ def test_a_waiting_process_finds_the_refreshed_token_under_the_file_lock(monkeyp
     assert holder.wait(timeout=10) == 0
     dec = load_config().decision
     assert sent == [dec.url] and dec.access_token == "access-other"
+
+
+def test_a_stopped_turn_shows_in_the_topic_view(admin, tmp_path, monkeypatch):
+    _set_threshold(None)
+    _, cid = _topic(admin, 111, "Stopped request", 3)
+    db.append_event(cid, {"type": "user", "text": "do it by the 30th", "images": [], "files": [], "at": time.time()})
+    db.append_event(cid, {"type": "prompt", "text": "[Request interrupted by user]"})
+    db.append_event(cid, {"type": "result", "interrupted": True, "is_error": True, "subtype": "error_during_execution",
+                          "errors": [], "result": None})
+    asyncio.run(cron.topics_to_review(load_config(), tmp_path))
+    listed = (tmp_path / "topics.md").read_text(encoding="utf-8")
+    section = listed.split("Stopped request", 1)[1]
+    assert section.index("user: do it by the 30th") < section.index("harness: turn stopped before it finished")
+    # Other uses of the conversation's history are unchanged.
+    assert ("harness", "turn stopped before it finished") not in db.recent_messages(cid, 10)

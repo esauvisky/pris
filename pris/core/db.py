@@ -1458,6 +1458,34 @@ def recent_messages(conversation_id: str, limit: int) -> list[tuple[str, str]]:
     return out
 
 
+def recent_topic_messages(conversation_id: str, limit: int) -> list[tuple[str, str]]:
+    """recent_messages for nightly reflection's view of a topic, plus a ("harness", "turn stopped before it
+    finished") entry after each stopped turn, so a request the person stopped does not read as one still open."""
+    out: list[tuple[str, str]] = []
+    cur = _conn.execute(
+        "SELECT event FROM events WHERE conversation_id = ? ORDER BY seq DESC",
+        (conversation_id,),
+    )
+    try:
+        for row in cur:
+            ev = json.loads(row["event"])
+            etype = ev["type"]
+            if etype == "user" and ev["text"]:
+                out.append(("user", ev["text"]))
+            elif etype == "text" and ev["agent"] is None and ev["text"]:
+                out.append(("assistant", ev["text"]))
+            elif etype == "result" and ev["interrupted"]:
+                out.append(("harness", "turn stopped before it finished"))
+            else:
+                continue
+            if len(out) >= limit:
+                break
+    finally:
+        cur.close()
+    out.reverse()
+    return out
+
+
 def conversations_in_window(
     start_ts: float,
     end_ts: float,

@@ -397,7 +397,9 @@ async def topics_to_review(cfg: Config, work_dir: Path) -> str:
         last = datetime.fromtimestamp(topic["last_activity_at"], tz).strftime("%Y-%m-%d")
         score = "" if threshold is None else f", CLOSE {scores[cid]:.2f}"
         lines = [f"## {topic['name']} ({cid}) started {started}, last message {last}{score}"]
-        lines.extend(f"{role}: {one_line(text, TOPIC_MESSAGE_CHARS)}" for role, text in db.recent_messages(cid, TOPIC_MESSAGES))
+        lines.extend(
+            f"{role}: {one_line(text, TOPIC_MESSAGE_CHARS)}" for role, text in db.recent_topic_messages(cid, TOPIC_MESSAGES)
+        )
         sections.append("\n".join(lines))
     path = work_dir / "topics.md"
     path.write_text(scrub_secrets("\n\n".join(sections), cfg.secret_values()), encoding="utf-8")
