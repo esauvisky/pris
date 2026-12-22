@@ -604,9 +604,6 @@ async function syncAside() {
     const q = doc.counts.by_status.queued;
     needs.push(el("div", { className: "need" }, el("strong", { textContent: plural(q, "doctor fix") }), q === 1 ? "is queued to apply in " : "are queued to apply in ", el("a", { href: `#doctor/${encodeURIComponent(doc.id)}`, textContent: "Doctor" }), "."));
   }
-  if (st.pending_approvals.length > 0) {
-    needs.push(el("div", { className: "need" }, el("strong", { textContent: plural(st.pending_approvals.length, "purchase") }), st.pending_approvals.length === 1 ? "waits for your decision in " : "wait for your decision in ", el("a", { href: "#status", textContent: "Status" }), "."));
-  }
   const savedAt = sessionStorage.getItem(RESTART_NEEDED_KEY);
   if (st.restart !== null) {
     needs.push(el("div", { className: "need" }, el("strong", { textContent: "Restart scheduled" }), "Pris restarts once no turn is running. ", el("a", { href: "#system", textContent: "System" })));
@@ -1420,68 +1417,6 @@ async function renderStatus(seq) {
     questionsContent,
   );
 
-  // Pending purchase approvals
-  let approvalsContent;
-  if (data.pending_approvals.length === 0) {
-    approvalsContent = el("div", { className: "empty-state", textContent: "No pending approvals." });
-  } else {
-    const aRows = data.pending_approvals.map((a) => {
-      const waitCell = el("td", { className: "mono", textContent: fmtElapsed(Date.now() - a.created_at * 1000) });
-      elapsedCells.push({ cell: waitCell, startedAt: a.created_at });
-      const decide = (btn, approve) => runAction(btn, async () => {
-        const res = await api(`/api/admin/approvals/${encodeURIComponent(a.id)}/decide`, { method: "POST", body: { approve } });
-        showOk(`Purchase ${res.status}.`);
-        await renderStatus(seq);
-      });
-      const approveBtn = el("button", { type: "button", className: "btn btn-primary btn-sm", textContent: "Approve", onClick: () => decide(approveBtn, true) });
-      const denyBtn = el("button", { type: "button", className: "btn btn-danger btn-sm", textContent: "Deny", onClick: () => decide(denyBtn, false) });
-      return el(
-        "tr",
-        null,
-        el("td", null, el("a", { href: `#history/${encodeURIComponent(a.conversation_id)}`, className: "mono", textContent: a.conversation_id.slice(0, 12) })),
-        el("td", { textContent: a.user_name }),
-        el("td", null, el("div", { className: "q-text", textContent: a.summary })),
-        el("td", { className: "mono", style: "white-space:nowrap", textContent: `R$ ${a.amount.toFixed(2)}` }),
-        waitCell,
-        // Deciding needs manage_users; the page itself only needs admin_panel.
-        el("td", { className: "actions" }, el("div", { className: "actions-inner" }, approveBtn, denyBtn)),
-      );
-    });
-    approvalsContent = el(
-      "div",
-      { className: "table-wrap" },
-      el(
-        "table",
-        { className: "admin-table" },
-        el(
-          "thead",
-          null,
-          el(
-            "tr",
-            null,
-            el("th", { textContent: "Conversation" }),
-            el("th", { textContent: "User" }),
-            el("th", { textContent: "Purchase" }),
-            el("th", { textContent: "Amount" }),
-            el("th", { textContent: "Waiting" }),
-            el("th", { className: "actions", textContent: "Action" }),
-          ),
-        ),
-        el("tbody", null, aRows),
-      ),
-    );
-  }
-
-  const approvalsCard = el(
-    "section",
-    { className: "card" },
-    el(
-      "div",
-      { className: "card-head" },
-      el("h2", { textContent: `Pending approvals (${data.pending_approvals.length})` }),
-    ),
-    approvalsContent,
-  );
 
   if (elapsedCells.length > 0) {
     const timer = setInterval(() => {
@@ -1532,7 +1467,6 @@ async function renderStatus(seq) {
   const nothing = [];
   if (data.running_turns.length === 0) nothing.push("no turns running");
   if (data.pending_questions.length === 0) nothing.push("no pending questions");
-  if (data.pending_approvals.length === 0) nothing.push("no pending approvals");
   if (data.recent_errors.length === 0) nothing.push("no recent errors");
   if (overrideRows.length === 0) nothing.push("no per-chat model or effort overrides");
   const quietText = nothing.join(", ");
@@ -1564,7 +1498,6 @@ async function renderStatus(seq) {
       quiet,
       data.running_turns.length > 0 ? turnsCard : null,
       data.pending_questions.length > 0 ? questionsCard : null,
-      data.pending_approvals.length > 0 ? approvalsCard : null,
       data.recent_errors.length > 0 ? errorsCard : null,
       el("div", { className: "grid-2" }, channelsCard, mcpCard),
       overrideRows.length > 0 ? overridesCard : null,
@@ -1649,11 +1582,11 @@ async function renderOverview(seq) {
       ? row("ok", "Models", roles.required_roles.map((r) => `${r}: ${roles.models[r].model}`).join(" · "), "#models", "Models")
       : row("todo", "Models", `The gateway does not list the model of: ${unlisted.join(", ")}. Pick one it serves.`, "#models", "Models"),
     cfg.telegram.enabled
-      ? row("ok", "Telegram bot", "On. Browsers are linked to accounts through it, and admins get notices and approval buttons there.", "#telegram", "Telegram")
+      ? row("ok", "Telegram bot", "On. Browsers are linked to accounts through it, and admins get notices there.", "#telegram", "Telegram")
       : row("todo", "Telegram bot", "Off. Without it no new browser can be linked to an account, admins get no notices, and scheduled jobs cannot deliver.", "#telegram", "Telegram"),
     adminsWithTelegram.length > 0
       ? row("ok", "Admin account", `${adminsWithTelegram.map((u) => u.name).join(", ")} can sign in and gets the admin notices.`, "#users", "Users")
-      : row("todo", "Admin account", "No admin has a Telegram id, so nobody receives notices or purchase approvals. Add the id to an admin.", "#users", "Users"),
+      : row("todo", "Admin account", "No admin has a Telegram id, so nobody receives notices. Add the id to an admin.", "#users", "Users"),
     soul.exists
       ? row("ok", "Persona", "SOUL.md is written. IDENTITY.md and MEMORY.md complete who Pris is and what it remembers.", "#persona", "Persona")
       : row("todo", "Persona", "SOUL.md is missing. It says how Pris behaves, and every turn needs it.", "#persona", "Persona"),
@@ -2601,7 +2534,7 @@ async function renderTelegramChannel(seq) {
       panel(
         "Connection",
         { depth: 0, restart: true, intro: "The bot serves only people whose Telegram id belongs to an account in Users, and ignores everybody else." },
-        check(enabled, "Run the Telegram bot", { note: "Off: the bot does not start. No new browser can be linked to an account, admins get no notices or purchase approvals, and scheduled jobs cannot deliver." }),
+        check(enabled, "Run the Telegram bot", { note: "Off: the bot does not start. No new browser can be linked to an account, admins get no notices, and scheduled jobs cannot deliver." }),
         switched(enabled, el(
           "div",
           null,
@@ -2632,7 +2565,7 @@ async function renderTelegramChannel(seq) {
   view.replaceChildren(
     pageHead(
       "Telegram",
-      "A Telegram bot: private chats, groups and topics. It is also how a browser gets linked to an account, and where admins receive notices and approve purchases.",
+      "A Telegram bot: private chats, groups and topics. It is also how a browser gets linked to an account, and where admins receive notices.",
       channelStateBadges(st.channels.telegram),
       null,
     ),
@@ -2704,7 +2637,7 @@ async function renderVoiceChannel(seq) {
               field("API key", key, { help: "The bearer key the voice assistant sends. It identifies the device, not a person: with admin on, admin capabilities follow the wake-name rule in the voice prompt.", hint: on ? `Leave ${SECRET_MASK} to keep the current key.` : undefined }),
             ),
         )),
-        switched(enabled, check(adminVoice, "Run voice turns as admin", { help: "On: voice turns run as admin, gated in the prompt: cron changes, restart, topic closing, a search over every conversation and buying apply only when the utterance starts by addressing Pris; otherwise the turn acts as non-admin.", note: "Off: voice turns run as non-admin: no cron changes, no restart, no topic closing, searches only this conversation, purchases need approval." })),
+        switched(enabled, check(adminVoice, "Run voice turns as admin", { help: "On: voice turns run as admin, gated in the prompt: cron changes, restart, topic closing, and a search over every conversation apply only when the utterance starts by addressing Pris; otherwise the turn acts as non-admin.", note: "Off: voice turns run as non-admin: no cron changes, no restart, no topic closing, searches only this conversation." })),
       ),
       switched(enabled, el(
         "div",
@@ -3424,7 +3357,7 @@ async function renderUserDetail(seq, userId) {
       "div",
       { className: "user-row" },
       el("span", { className: "user-row-label", textContent: "Admin" }),
-      el("label", { className: "check-field", title: isSelf ? "Cannot change your own admin flag" : "" }, adminCheck, el("span", { textContent: "Admin panel, users, restart, model choice, purchase approvals" })),
+      el("label", { className: "check-field", title: isSelf ? "Cannot change your own admin flag" : "" }, adminCheck, el("span", { textContent: "Admin panel, users, restart, model choice" })),
     ),
     el(
       "div",

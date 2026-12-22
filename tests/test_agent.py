@@ -90,16 +90,14 @@ def test_brain_git_guard_is_hooked_on_bash_for_every_channel(admin):
     assert asyncio.run(guard({"tool_input": {"command": f"git -C {cfg_brain} status"}}, None, None)) == {}
 
 
-@pytest.mark.parametrize("is_admin,has,lacks", [
-    (True, "restart_when_idle", "request_purchase_approval"),
-    (False, "request_purchase_approval", "restart_when_idle"),
-])
-def test_tool_server_tools_by_role(admin, member, is_admin, has, lacks):
+@pytest.mark.parametrize("is_admin", [True, False])
+def test_tool_server_tools_by_role(admin, member, is_admin):
     options, _ = options_for(users.actor_for_user(admin if is_admin else member), "telegram")
     code = "import asyncio; from pris.tools.server import build_server; print(sorted(t.name for t in asyncio.run(build_server().list_tools())))"
     result = subprocess.run([sys.executable, "-c", code], env=pris_env(options), capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-800:]
-    assert has in result.stdout and lacks not in result.stdout
+    assert ("restart_when_idle" in result.stdout) is is_admin
+    assert "request_purchase_approval" not in result.stdout
     for everyone in ("session_search", "cron_add", "send_telegram", "ask_user"):
         assert everyone in result.stdout
     assert "resume_session" not in result.stdout

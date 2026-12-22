@@ -27,7 +27,7 @@ Python package `pris/`:
 - `pris/passwd.py`: account CLI (`python -m pris useradd ...`).
 - `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt` (base, then `.extra.md` and `.extra.sh` output), atomic `config.json`/`.env` saves, secret masking and scrubbing.
 - `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
-- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `cron_job_skills` (the skills a cron job loads), `active_turns`, `pending_questions`, `purchase_approvals`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `resume_searches` (/resume search turns and the session picked), `usage` (per-turn tokens and cost), `users` (accounts; system actors such as `voice` have no row), search and window queries.
+- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `cron_job_skills` (the skills a cron job loads), `active_turns`, `pending_questions`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `resume_searches` (/resume search turns and the session picked), `usage` (per-turn tokens and cost), `users` (accounts; system actors such as `voice` have no row), search and window queries.
 - `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
 - `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications, prompt rewind (`check_rewind`, `rewind_conversation`, `stop_and_wait`, `load_event_images`), `follow` (stored events with their `seq`).
 - `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [words]` (a throwaway search turn that lets the person pick an earlier session, with the shipped `resume-session` skill), `/stop`, `/retry [new text]`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/doctor` (admins: the `prompt-doctor` skill in interactive mode, in a new session), `/status`, `/restart`) and `CommandResult` / `Choice`.
@@ -59,7 +59,6 @@ Python package `pris/`:
 - `pris/tools/telegram.py`: `send_telegram` tool.
 - `pris/tools/speech.py`: `speak_tts` tool.
 - `pris/tools/system.py`: `restart_when_idle` tool (admins only).
-- `pris/tools/purchases.py`: `request_purchase_approval` tool (non-admins, when Telegram is configured; Telegram buttons to admins, blocks like `ask_user`).
 - `pris/tools/classify.py`: `classify` tool (everyone, when the `decision` section exists): asks the decision model directly.
 - `pris/tools/topics.py`: `close_topic` tool (admins, `telegram.topics` on): deletes a finished Telegram DM topic.
 

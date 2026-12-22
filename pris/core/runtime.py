@@ -29,9 +29,9 @@ log = logging.getLogger("pris.runtime")
 STOP_SOFT_TIMEOUT = 2.0
 _QUESTION_WATCH_INTERVAL = 0.05
 _TRACKED_FOREGROUND_TOOLS = frozenset({"Agent", "Bash", "Monitor"})
-# Tools that block on a row another process changes (an answer, an admin's decision): while one runs, the turn
+# Tools that block on a row another process changes (a user's answer): while one runs, the turn
 # polls the conversation for the events those changes store, so followers see them at once.
-_WATCHED_TOOLS = frozenset({"mcp__pris__ask_user", "mcp__pris__request_purchase_approval"})
+_WATCHED_TOOLS = frozenset({"mcp__pris__ask_user"})
 
 
 class Run:
@@ -266,9 +266,7 @@ async def stop_turn(conversation_id: str) -> bool:
     if not is_running(conversation_id):
         return False
     run = RUNS[conversation_id]
-    closed_q = db.cancel_pending_questions_for_conversation(conversation_id)
-    closed_a = db.timeout_purchase_approvals_for_conversation(conversation_id)
-    if closed_q or closed_a:
+    if db.cancel_pending_questions_for_conversation(conversation_id):
         run.notify()
     already_stopping = run.stop_requested
     run.stop_requested = True
@@ -488,7 +486,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
             new_events = db.conversation_events(conversation_id, last_seq)
             if new_events:
                 last_seq += len(new_events)
-                if any(ev["type"] in ("question", "question_answered", "approval", "approval_decided") for ev in new_events):
+                if any(ev["type"] in ("question", "question_answered") for ev in new_events):
                     run.notify()
             await asyncio.sleep(_QUESTION_WATCH_INTERVAL)
 
@@ -587,8 +585,6 @@ async def _drive(conversation_id: str, run: Run) -> None:
             for queue in run.delta_queues:
                 queue.put_nowait(None)
             db.cancel_pending_questions_for_conversation(conversation_id)
-            # An approval nobody decided before the turn ended has no tool call waiting for it.
-            db.timeout_purchase_approvals_for_conversation(conversation_id)
             # Followers run only after this task ends, so they see the entry gone either way. Notifying first
             # wakes them even when the delete raises, which it does if two runs were registered under one id.
             run.notify()
@@ -689,9 +685,7 @@ async def start_or_steer(
     stored_user = user_event if prompt == user_event["text"] else user_event | {"prompt": prompt}
 
     if run is not None:
-        closed_q = db.cancel_pending_questions_for_conversation(conversation_id)
-        closed_a = db.timeout_purchase_approvals_for_conversation(conversation_id)
-        if closed_q or closed_a:
+        if db.cancel_pending_questions_for_conversation(conversation_id):
             run.notify()
         # The user event is stored when the agent takes the message.
         await run.turn.steer(prompt, images, stored_user)

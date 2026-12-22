@@ -159,10 +159,9 @@ def conversations(source: str | None = None, q: str = "", ident: WebIdentity = D
 
 
 def _with_state(rows: list[dict]) -> list[dict]:
-    """Adds each conversation's state for the rail: needs_you (a question or purchase approval waits for an
-    answer), running (a turn is working) or idle."""
+    """Adds each conversation's state for the rail: needs_you (a question waits for an answer), running (a turn
+    is working) or idle."""
     waiting = {q["conversation_id"] for q in db.list_pending_questions()}
-    waiting |= {a["conversation_id"] for a in db.list_pending_purchase_approvals()}
     def state(conv_id: str) -> str:
         if conv_id in waiting:
             return "needs_you"

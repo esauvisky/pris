@@ -96,7 +96,7 @@ def test_removed_routes_are_gone(admin_client):
     assert admin_client.get("/api/admin/permissions").status_code == 404
     for path in ("/api/admin/memory", "/api/admin/memory/MEMORY.md", "/api/admin/brain/commits"):
         assert admin_client.get(path).status_code == 404, path
-    for path in ("/api/admin/skills/x/approve", "/api/admin/skills/x/archive", "/api/admin/skills/x/proposal/accept"):
+    for path in ("/api/admin/skills/x/approve", "/api/admin/skills/x/archive", "/api/admin/skills/x/proposal/accept", "/api/admin/approvals/x/decide"):
         assert admin_client.post(path).status_code in (404, 405), path
 
 

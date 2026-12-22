@@ -368,9 +368,7 @@ async def main() -> None:
                 runs_items = list(RUNS.items())
                 to_soft_stop: list[tuple[str, Run]] = []
                 for conv_id, run in runs_items:
-                    closed_q = db.cancel_pending_questions_for_conversation(conv_id)
-                    closed_a = db.timeout_purchase_approvals_for_conversation(conv_id)
-                    if closed_q or closed_a:
+                    if db.cancel_pending_questions_for_conversation(conv_id):
                         run.notify()
                     if run not in stop_deadlines:
                         stop_deadlines[run] = now + STOP_SOFT_TIMEOUT
