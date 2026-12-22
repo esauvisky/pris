@@ -242,12 +242,29 @@ def test_admin_doctor_api_and_auth(admin_client, member_client, monkeypatch):
     assert ctx.status_code == 200 and ctx.json()["exists"] is True
     assert admin_client.get("/api/admin/doctor/context", params={"file": "brain/../config.json"}).status_code == 400
 
-    # Bulk update.
+    # Bulk update (including suppress on bulk ignore and validation).
+    bad_bulk = admin_client.post(
+        "/api/admin/doctor/runs/api-run/findings/bulk",
+        json={"finding_ids": ["2"], "status": "queued", "suppress": True},
+    )
+    assert bad_bulk.status_code == 400
+
+    bulk_ignore = admin_client.post(
+        "/api/admin/doctor/runs/api-run/findings/bulk",
+        json={"finding_ids": ["2"], "status": "ignored", "suppress": True},
+    )
+    assert bulk_ignore.status_code == 200
+    assert bulk_ignore.json()["suppressions_count"] == 1
+    assert bulk_ignore.json()["findings"][0]["suppress"] is True
+
     bulk = admin_client.post(
         "/api/admin/doctor/runs/api-run/findings/bulk",
         json={"finding_ids": ["2"], "status": "open"},
     )
-    assert bulk.status_code == 200 and bulk.json()["counts"]["by_status"]["open"] == 1
+    assert bulk.status_code == 200
+    assert bulk.json()["counts"]["by_status"]["open"] == 1
+    assert bulk.json()["suppressions_count"] == 0
+    assert bulk.json()["findings"][0]["suppress"] is False
 
     # Apply batch endpoint with mocked runtime.start_or_steer and collect_turn_output.
     captured = {}

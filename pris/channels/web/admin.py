@@ -123,6 +123,7 @@ class DoctorFindingPatchIn(BaseModel):
 class DoctorBulkIn(BaseModel):
     finding_ids: list[str]
     status: str
+    suppress: bool | None = None
 
 
 class DoctorApplyIn(BaseModel):
@@ -916,7 +917,7 @@ def install_admin_routes(app: FastAPI) -> None:
         admin: User = Depends(require_admin),
     ) -> dict:
         try:
-            return doctor.bulk_update_findings(run_id, body.finding_ids, status=body.status)
+            return doctor.bulk_update_findings(run_id, body.finding_ids, status=body.status, suppress=body.suppress)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except KeyError as e:

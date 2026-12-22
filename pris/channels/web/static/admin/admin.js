@@ -3788,6 +3788,7 @@ function createWorkbench(pageKey, listPanel) {
   const mainPanel = el("section", { className: "card wb-main" });
   // The history sits right of the editor, so its divider grows it leftwards.
   const histDivider = divider("hist", "Resize history", -1);
+  histDivider.classList.add("wb-hist-divider");
   const root = el(
     "div",
     { className: "wb" },
@@ -4377,7 +4378,8 @@ async function renderPrompts(seq, param) {
       type: "button",
       className: "btn btn-danger",
       disabled: current === null,
-      textContent: `Delete ${what}`,
+      textContent: "Delete",
+      title: `Delete ${what}`,
       onClick: () => {
         if (!confirm(`Delete the ${what} of "${name}"?`)) return;
         runAction(deleteBtn, async () => {
@@ -4410,7 +4412,7 @@ async function renderPrompts(seq, param) {
       note: el("div", { className: "wb-note" }, partTabs(name, part, pr), el("div", { className: "muted", textContent: explain }), part === "extra" ? placeholderRow(pr) : output),
       content: current !== null ? current : "",
       readOnly: false,
-      saveLabel: `Save ${what}`,
+      saveLabel: "Save",
       actions: [runBtn, deleteBtn].filter((b) => b !== null),
       history: { kind: "prompt", name },
       pending: pendingOf(name),
@@ -5704,12 +5706,14 @@ async function renderDoctor(seq, param) {
   let suppressionsCount = 0;
   let auditRunning = null;
   let selectedId = initFindingId;
-  let statusFilter = "all";
+  let statusFilter = "active";
   let severityFilter = "all";
   let searchText = "";
   let showSuppressions = false;
   let pollTimer = null;
   let activeNoteFlush = null;
+  const checkedIds = new Set();
+  const expandedGroups = new Set();
 
   registerTeardown(() => {
     clearInterval(pollTimer);
@@ -5724,11 +5728,17 @@ async function renderDoctor(seq, param) {
   const statusChipsHost = el("div", { className: "doctor-chips" });
   const sevChipsHost = el("div", { className: "doctor-chips" });
   const searchInput = el("input", { type: "search", name: "doctor_search", className: "doctor-search", placeholder: "Filter by file, title, #number, check…", "aria-label": "Filter findings" });
-  const bulkQueueBtn = el("button", { type: "button", className: "btn btn-sm", textContent: "Queue visible" });
+  const allCheck = el("input", { type: "checkbox", "aria-label": "Select all visible findings" });
+  const toggleGroupsBtn = el("button", { type: "button", className: "btn btn-ghost btn-sm doctor-expand-btn", textContent: "Expand all" });
+  const bulkQueueBtn = el("button", { type: "button", className: "btn btn-primary btn-sm", textContent: "Queue" });
+  const bulkIgnoreBtn = el("button", { type: "button", className: "btn btn-danger btn-sm", textContent: "Ignore" });
+  const bulkReopenBtn = el("button", { type: "button", className: "btn btn-sm", textContent: "Reopen" });
+  const bulkSuppressBox = el("input", { type: "checkbox", checked: true, "aria-label": "Suppress ignored findings in future audits" });
+  const bulkSuppressLabel = el("label", { className: "check-field doctor-bulk-sup" }, bulkSuppressBox, el("span", { textContent: "Suppress" }));
   const batchesHost = el("div");
   const supHost = el("div");
   const listScroll = el("div", { className: "list-scroll" });
-  const listCountEl = el("div", { className: "muted", style: "font-size:.8125rem;padding:0 4px;" });
+  const listCountEl = el("div", { className: "muted doctor-list-count" });
   const detailHost = el("div");
   const budgetHost = el("div");
   const mainBody = el("div", { className: "stack" });
@@ -5739,6 +5749,16 @@ async function renderDoctor(seq, param) {
     const active = counts.by_status.open + counts.by_status.queued;
     badgeEl.textContent = String(active);
     badgeEl.hidden = active === 0;
+  }
+
+  function isActiveFinding(f) {
+    return f.status !== "applied" && f.status !== "ignored";
+  }
+
+  function matchesStatus(f) {
+    if (statusFilter === "all") return true;
+    if (statusFilter === "active") return isActiveFinding(f);
+    return f.status === statusFilter;
   }
 
   function findingGroupInfo(file) {
@@ -5774,7 +5794,7 @@ async function renderDoctor(seq, param) {
     const groups = [];
     const byKey = new Map();
     for (const f of run.findings) {
-      if (statusFilter !== "all" && f.status !== statusFilter) continue;
+      if (!matchesStatus(f)) continue;
       if (severityFilter !== "all" && f.severity !== severityFilter) continue;
       if (q !== "") {
         const hay = `#${f.number} check ${f.check} c${f.check} ${f.file} ${f.title} ${f.evidence} ${f.suggestion} ${f.note}`.toLowerCase();
@@ -5794,6 +5814,27 @@ async function renderDoctor(seq, param) {
 
   function filteredFindings() {
     return groupedFindings().flatMap((g) => g.items.map((x) => x.finding));
+  }
+
+  function nextVisibleId(beforeVisible, afterId, preferOpen) {
+    const after = filteredFindings();
+    if (after.length === 0) return null;
+    const afterMap = new Map(after.map((f) => [f.id, f]));
+    const idx = beforeVisible.findIndex((f) => f.id === afterId);
+    const ordered = idx >= 0
+      ? [...beforeVisible.slice(idx + 1), ...beforeVisible.slice(0, idx)]
+      : beforeVisible;
+    if (preferOpen) {
+      for (const f of ordered) {
+        const cur = afterMap.get(f.id);
+        if (cur !== undefined && cur.status === "open") return cur.id;
+      }
+    }
+    for (const f of ordered) {
+      if (afterMap.has(f.id)) return f.id;
+    }
+    const firstOpen = preferOpen ? after.find((f) => f.status === "open") : undefined;
+    return firstOpen !== undefined ? firstOpen.id : after[0].id;
   }
 
   function hasRunningBatch() {
@@ -5822,6 +5863,7 @@ async function renderDoctor(seq, param) {
   async function pollStatus() {
     const wasAuditing = auditRunning !== null;
     const wasApplying = hasRunningBatch();
+    const before = filteredFindings();
     if (run !== null) {
       const data = await api(`/api/admin/doctor/runs/${encodeURIComponent(run.id)}`);
       if (seq !== renderSeq) return;
@@ -5850,11 +5892,15 @@ async function renderDoctor(seq, param) {
         showBanner("error", `Batch ended with status: ${latest.status}${latest.error ? ` (${latest.error})` : ""}`);
       }
     }
+    const visible = filteredFindings();
+    if (selectedId !== null && !visible.some((f) => f.id === selectedId)) {
+      selectedId = nextVisibleId(before, selectedId, true);
+    }
     syncTopBar();
     drawBatches();
     drawFilters();
     drawList();
-    if (selectedId !== null) await openFinding(selectedId, { keepScroll: true });
+    await openFinding(selectedId, { keepScroll: true });
   }
 
   function drawBatches() {
@@ -5886,20 +5932,34 @@ async function renderDoctor(seq, param) {
     batchesHost.append(el("div", { className: "doctor-batches" }, items));
   }
 
+  function syncSelectionAfterFilter() {
+    const visible = filteredFindings();
+    if (selectedId !== null && visible.some((f) => f.id === selectedId)) return;
+    const firstOpen = visible.find((f) => f.status === "open");
+    selectedId = firstOpen !== undefined ? firstOpen.id : (visible.length > 0 ? visible[0].id : null);
+    if (selectedId !== null) {
+      const target = visible.find((f) => f.id === selectedId);
+      if (target !== undefined) expandedGroups.add(findingGroupInfo(target.file).key);
+    }
+    openFinding(selectedId, { keepScroll: true }).catch(showError);
+  }
+
   function drawFilters() {
     statusChipsHost.replaceChildren();
     sevChipsHost.replaceChildren();
-    if (counts === null) return;
+    if (counts === null || run === null) return;
 
+    const activeCount = counts.by_status.open + counts.by_status.queued + counts.by_status.applying + counts.by_status.failed;
     const statusDefs = [
-      ["all", `All (${counts.total})`],
+      ["active", `Active (${activeCount})`],
       ["open", `Open (${counts.by_status.open})`],
       ["queued", `Queued (${counts.by_status.queued})`],
-      ["applied", `Applied (${counts.by_status.applied})`],
-      ["ignored", `Ignored (${counts.by_status.ignored})`],
     ];
-    if (counts.by_status.applying > 0) statusDefs.push(["applying", `Applying (${counts.by_status.applying})`]);
-    if (counts.by_status.failed > 0) statusDefs.push(["failed", `Failed (${counts.by_status.failed})`]);
+    if (counts.by_status.applying > 0 || statusFilter === "applying") statusDefs.push(["applying", `Applying (${counts.by_status.applying})`]);
+    if (counts.by_status.failed > 0 || statusFilter === "failed") statusDefs.push(["failed", `Failed (${counts.by_status.failed})`]);
+    if (counts.by_status.applied > 0 || statusFilter === "applied") statusDefs.push(["applied", `Applied (${counts.by_status.applied})`]);
+    if (counts.by_status.ignored > 0 || statusFilter === "ignored") statusDefs.push(["ignored", `Ignored (${counts.by_status.ignored})`]);
+    statusDefs.push(["all", `All (${counts.total})`]);
     for (const [key, label] of statusDefs) {
       statusChipsHost.append(el("button", {
         type: "button",
@@ -5909,18 +5969,23 @@ async function renderDoctor(seq, param) {
         onClick: () => {
           statusFilter = key;
           drawFilters();
+          syncSelectionAfterFilter();
           drawList();
         },
       }));
     }
 
+    const sevCounts = { error: 0, warn: 0, info: 0, ship: 0 };
+    for (const f of run.findings) {
+      if (matchesStatus(f)) sevCounts[f.severity] += 1;
+    }
     const sevDefs = [
       ["all", "All"],
-      ["error", `Error (${counts.by_severity.error})`],
-      ["warn", `Warn (${counts.by_severity.warn})`],
-      ["info", `Info (${counts.by_severity.info})`],
+      ["error", `Error (${sevCounts.error})`],
+      ["warn", `Warn (${sevCounts.warn})`],
+      ["info", `Info (${sevCounts.info})`],
     ];
-    if (counts.by_severity.ship > 0) sevDefs.push(["ship", `Ship/Split (${counts.by_severity.ship})`]);
+    if (sevCounts.ship > 0 || severityFilter === "ship") sevDefs.push(["ship", `Ship/Split (${sevCounts.ship})`]);
     for (const [key, label] of sevDefs) {
       sevChipsHost.append(el(
         "button",
@@ -5931,6 +5996,7 @@ async function renderDoctor(seq, param) {
           onClick: () => {
             severityFilter = key;
             drawFilters();
+            syncSelectionAfterFilter();
             drawList();
           },
         },
@@ -5938,6 +6004,26 @@ async function renderDoctor(seq, param) {
         el("span", { textContent: label }),
       ));
     }
+  }
+
+  function makeCheckBox(ids, label) {
+    const editable = ids;
+    const on = editable.filter((id) => checkedIds.has(id)).length;
+    const box = el("input", {
+      type: "checkbox",
+      checked: editable.length > 0 && on === editable.length,
+      disabled: editable.length === 0,
+      "aria-label": `Select ${label}`,
+    });
+    box.indeterminate = on > 0 && on < editable.length;
+    box.addEventListener("change", () => {
+      for (const id of editable) {
+        if (box.checked) checkedIds.add(id);
+        else checkedIds.delete(id);
+      }
+      drawList();
+    });
+    return box;
   }
 
   function renderFindingRow(f, locLabel, extraClass) {
@@ -5970,17 +6056,61 @@ async function renderDoctor(seq, param) {
     );
   }
 
+  function syncListControls(groups, visible, visibleEditableIds) {
+    const editableCount = visibleEditableIds.size;
+    const selCount = checkedIds.size;
+    allCheck.checked = editableCount > 0 && selCount === editableCount;
+    allCheck.indeterminate = selCount > 0 && selCount < editableCount;
+    allCheck.disabled = editableCount === 0;
+
+    listCountEl.textContent = selCount > 0
+      ? `${selCount} selected · ${visible.length} item${visible.length === 1 ? "" : "s"}`
+      : `${visible.length} item${visible.length === 1 ? "" : "s"} · ${groups.length} group${groups.length === 1 ? "" : "s"}`;
+
+    const multiGroups = groups.filter((g) => g.items.length > 1);
+    toggleGroupsBtn.hidden = multiGroups.length === 0;
+    if (multiGroups.length > 0) {
+      const allOpen = multiGroups.every((g) => expandedGroups.has(g.key));
+      toggleGroupsBtn.textContent = allOpen ? "Collapse" : "Expand";
+      toggleGroupsBtn.title = allOpen ? "Collapse all groups" : "Expand all groups";
+    }
+
+    const busy = hasRunningBatch();
+    const suffix = selCount > 0 ? ` (${selCount})` : "";
+    const processedView = statusFilter === "applied" || statusFilter === "ignored";
+    const queuedView = statusFilter === "queued";
+
+    bulkQueueBtn.hidden = queuedView;
+    bulkQueueBtn.textContent = `Queue${suffix}`;
+    bulkQueueBtn.disabled = selCount === 0 || busy;
+
+    bulkIgnoreBtn.hidden = processedView;
+    bulkIgnoreBtn.textContent = `Ignore${suffix}`;
+    bulkIgnoreBtn.disabled = selCount === 0 || busy;
+
+    bulkSuppressLabel.hidden = processedView;
+    bulkSuppressBox.disabled = busy;
+
+    bulkReopenBtn.hidden = !processedView && !queuedView;
+    bulkReopenBtn.textContent = `Reopen${suffix}`;
+    bulkReopenBtn.disabled = selCount === 0 || busy;
+  }
+
   function drawList() {
     listScroll.replaceChildren();
     const groups = groupedFindings();
     const visible = groups.flatMap((g) => g.items.map((x) => x.finding));
-    listCountEl.textContent = `${visible.length} finding${visible.length === 1 ? "" : "s"} in ${groups.length} group${groups.length === 1 ? "" : "s"}`;
-    const openVisible = visible.filter((f) => f.status === "open");
-    bulkQueueBtn.disabled = openVisible.length === 0 || hasRunningBatch();
-    bulkQueueBtn.textContent = `Queue visible (${openVisible.length})`;
+    const visibleEditableIds = new Set(visible.filter((f) => f.status !== "applying").map((f) => f.id));
+    for (const id of [...checkedIds]) {
+      if (!visibleEditableIds.has(id)) checkedIds.delete(id);
+    }
+    syncListControls(groups, visible, visibleEditableIds);
 
     if (groups.length === 0) {
-      listScroll.append(el("div", { className: "empty-state", textContent: "No findings match this filter." }));
+      const emptyMsg = (statusFilter === "active" && severityFilter === "all" && searchText.trim() === "" && run !== null && run.findings.length > 0)
+        ? "All findings handled. Switch to Applied or Ignored to review processed items."
+        : "No findings match this filter.";
+      listScroll.append(el("div", { className: "empty-state", textContent: emptyMsg }));
       return;
     }
 
@@ -5989,41 +6119,67 @@ async function renderDoctor(seq, param) {
       if (g.items.length === 1) {
         const { finding: f } = g.items[0];
         const loc = f.line !== null ? `${g.label}:${f.line}` : g.label;
-        listScroll.append(renderFindingRow(f, loc, ""));
+        const ids = f.status === "applying" ? [] : [f.id];
+        listScroll.append(el(
+          "div",
+          { className: "doctor-row" },
+          makeCheckBox(ids, `#${f.number} ${f.title}`),
+          renderFindingRow(f, loc, ""),
+        ));
         continue;
       }
 
-      const expanded = g.items.some((x) => x.finding.id === selectedId);
+      const expanded = expandedGroups.has(g.key);
+      const hasActive = g.items.some((x) => x.finding.id === selectedId);
       let worstSev = g.items[0].finding.severity;
       let openCount = 0;
       let queuedCount = 0;
+      let failedCount = 0;
+      const editableIds = [];
       for (const { finding: f } of g.items) {
         if (SEV_RANK[f.severity] < SEV_RANK[worstSev]) worstSev = f.severity;
         if (f.status === "open") openCount += 1;
         else if (f.status === "queued") queuedCount += 1;
+        else if (f.status === "failed") failedCount += 1;
+        if (f.status !== "applying") editableIds.push(f.id);
       }
       const sevMeta = SEV_META[worstSev];
-      const firstTarget = g.items.find((x) => x.finding.status === "open") || g.items[0];
-      const metaParts = [`${g.items.length} items`];
+      const metaParts = [];
       if (openCount > 0) metaParts.push(`${openCount} open`);
       if (queuedCount > 0) metaParts.push(`${queuedCount} queued`);
+      if (failedCount > 0) metaParts.push(`${failedCount} failed`);
+      if (metaParts.length === 0) metaParts.push(`${g.items.length} items`);
 
       listScroll.append(el(
-        "button",
-        {
-          type: "button",
-          className: "list-btn doctor-group-btn",
-          title: g.title,
-          "aria-expanded": String(expanded),
-          onClick: () => selectFinding(firstTarget.finding.id),
-        },
+        "div",
+        { className: hasActive && !expanded ? "doctor-row doctor-group-row doctor-group-has-active" : "doctor-row doctor-group-row" },
+        makeCheckBox(editableIds, g.title),
         el(
-          "div",
-          { className: "list-btn-top" },
-          el("span", { className: "list-btn-title mono", textContent: g.label }),
-          badge(String(g.items.length), sevMeta.variant),
+          "button",
+          {
+            type: "button",
+            className: "list-btn doctor-group-btn",
+            title: g.title,
+            "aria-expanded": String(expanded),
+            onClick: () => {
+              if (expandedGroups.has(g.key)) expandedGroups.delete(g.key);
+              else expandedGroups.add(g.key);
+              drawList();
+            },
+          },
+          el(
+            "div",
+            { className: "list-btn-top" },
+            el(
+              "span",
+              { className: "doctor-group-head" },
+              el("span", { className: "doctor-chevron", "aria-hidden": "true" }),
+              el("span", { className: "list-btn-title mono", textContent: g.label }),
+            ),
+            badge(String(g.items.length), sevMeta.variant),
+          ),
+          el("div", { className: "list-btn-meta", textContent: metaParts.join(" · ") }),
         ),
-        el("div", { className: "list-btn-meta", textContent: metaParts.join(" · ") }),
       ));
 
       if (!expanded) continue;
@@ -6031,22 +6187,15 @@ async function renderDoctor(seq, param) {
         const loc = subpath
           ? (f.line !== null ? `${subpath}:${f.line}` : subpath)
           : (f.line !== null ? `line ${f.line}` : "");
-        listScroll.append(renderFindingRow(f, loc, "doctor-group-item"));
+        const ids = f.status === "applying" ? [] : [f.id];
+        listScroll.append(el(
+          "div",
+          { className: "doctor-row doctor-group-item-row" },
+          makeCheckBox(ids, `#${f.number} ${f.title}`),
+          renderFindingRow(f, loc, "doctor-group-item"),
+        ));
       }
     }
-  }
-
-  function findNextOpenId(afterId) {
-    const visible = filteredFindings();
-    const idx = visible.findIndex((f) => f.id === afterId);
-    for (let i = idx + 1; i < visible.length; i++) {
-      if (visible[i].status === "open") return visible[i].id;
-    }
-    for (let i = 0; i < idx; i++) {
-      if (visible[i].status === "open") return visible[i].id;
-    }
-    if (idx + 1 < visible.length) return visible[idx + 1].id;
-    return afterId;
   }
 
   async function patchFinding(findingId, payload) {
@@ -6070,7 +6219,15 @@ async function renderDoctor(seq, param) {
       activeNoteFlush = null;
     }
     selectedId = id;
-    if (run !== null) setHash(`#doctor/${encodeURIComponent(run.id)}/${encodeURIComponent(id)}`);
+    if (run !== null) {
+      if (id !== null) {
+        const target = run.findings.find((item) => item.id === id);
+        if (target !== undefined) expandedGroups.add(findingGroupInfo(target.file).key);
+        setHash(`#doctor/${encodeURIComponent(run.id)}/${encodeURIComponent(id)}`);
+      } else {
+        setHash(`#doctor/${encodeURIComponent(run.id)}`);
+      }
+    }
     drawList();
     await openFinding(id);
   }
@@ -6080,9 +6237,12 @@ async function renderDoctor(seq, param) {
       detailHost.replaceChildren();
       return;
     }
-    const f = run.findings.find((item) => item.id === id);
+    const f = id === null ? undefined : run.findings.find((item) => item.id === id);
     if (f === undefined) {
-      detailHost.replaceChildren(el("div", { className: "empty-state", textContent: "Select a finding to inspect and adjust." }));
+      const msg = (statusFilter === "active" && severityFilter === "all" && searchText.trim() === "" && run.findings.length > 0)
+        ? "All findings handled. Switch to Applied or Ignored to review processed items."
+        : "Select a finding to inspect and adjust.";
+      detailHost.replaceChildren(el("section", { className: "card" }, el("div", { className: "empty-state", textContent: msg })));
       return;
     }
     const visible = filteredFindings();
@@ -6144,10 +6304,10 @@ async function renderDoctor(seq, param) {
       disabled: locked,
       onClick: () => runAction(queueBtn, async () => {
         savedNote = noteArea.value.trim();
-        const nextId = findNextOpenId(f.id);
+        const before = filteredFindings();
         await patchFinding(f.id, { status: "queued", note: savedNote });
         activeNoteFlush = null;
-        await selectFinding(nextId);
+        await selectFinding(nextVisibleId(before, f.id, true));
       }),
     });
 
@@ -6157,10 +6317,10 @@ async function renderDoctor(seq, param) {
       disabled: locked,
       onClick: () => runAction(ignoreBtn, async () => {
         savedNote = noteArea.value.trim();
-        const nextId = findNextOpenId(f.id);
+        const before = filteredFindings();
         await patchFinding(f.id, { status: "ignored", suppress: suppressBox.checked, note: savedNote });
         activeNoteFlush = null;
-        await selectFinding(nextId);
+        await selectFinding(nextVisibleId(before, f.id, true));
       }),
     });
 
@@ -6383,7 +6543,7 @@ async function renderDoctor(seq, param) {
         { className: "doctor-bar" },
         el("div", { className: "doctor-filter-row" }, el("span", { className: "doctor-filter-label", textContent: "Status" }), statusChipsHost),
         el("div", { className: "doctor-filter-row" }, el("span", { className: "doctor-filter-label", textContent: "Severity" }), sevChipsHost),
-        el("div", { className: "doctor-search-row" }, searchInput, bulkQueueBtn),
+        el("div", { className: "doctor-search-row" }, searchInput),
       ),
       el(
         "div",
@@ -6391,7 +6551,25 @@ async function renderDoctor(seq, param) {
         el(
           "section",
           { className: "card list-panel" },
-          el("div", { className: "list-controls" }, listCountEl),
+          el(
+            "div",
+            { className: "list-controls doctor-list-controls" },
+            el(
+              "div",
+              { className: "doctor-list-top" },
+              el("label", { className: "check-field" }, allCheck, el("span", { textContent: "All" })),
+              listCountEl,
+              toggleGroupsBtn,
+            ),
+            el(
+              "div",
+              { className: "doctor-bulk-bar" },
+              bulkQueueBtn,
+              bulkReopenBtn,
+              bulkIgnoreBtn,
+              bulkSuppressLabel,
+            ),
+          ),
           listScroll,
         ),
         detailHost,
@@ -6401,6 +6579,8 @@ async function renderDoctor(seq, param) {
   }
 
   async function loadAll(targetRunId, targetFindingId) {
+    checkedIds.clear();
+    expandedGroups.clear();
     const listData = await api("/api/admin/doctor");
     if (seq !== renderSeq) return;
     runs = listData.runs;
@@ -6436,12 +6616,17 @@ async function renderDoctor(seq, param) {
     suppressionsCount = detail.suppressions_count;
     auditRunning = detail.audit_running;
 
-    if (targetFindingId !== null && run.findings.some((f) => f.id === targetFindingId)) {
-      selectedId = targetFindingId;
+    const targetFinding = targetFindingId !== null ? run.findings.find((f) => f.id === targetFindingId) : undefined;
+    if (targetFinding !== undefined) {
+      if (!matchesStatus(targetFinding)) statusFilter = targetFinding.status;
+      selectedId = targetFinding.id;
+      expandedGroups.add(findingGroupInfo(targetFinding.file).key);
     } else if (run.findings.length > 0) {
       const ordered = filteredFindings();
       const firstOpen = ordered.find((f) => f.status === "open" || f.status === "queued");
-      selectedId = firstOpen !== undefined ? firstOpen.id : ordered[0].id;
+      const chosen = firstOpen !== undefined ? firstOpen : ordered[0];
+      selectedId = chosen !== undefined ? chosen.id : null;
+      if (chosen !== undefined) expandedGroups.add(findingGroupInfo(chosen.file).key);
     } else {
       selectedId = null;
     }
@@ -6452,7 +6637,7 @@ async function renderDoctor(seq, param) {
     renderMain();
     drawList();
     drawBudget();
-    if (selectedId !== null && !showSuppressions) await openFinding(selectedId);
+    if (!showSuppressions) await openFinding(selectedId);
   }
 
   runSelect.addEventListener("change", () => {
@@ -6462,28 +6647,74 @@ async function renderDoctor(seq, param) {
 
   searchInput.addEventListener("input", () => {
     searchText = searchInput.value;
+    syncSelectionAfterFilter();
     drawList();
   });
 
-  bulkQueueBtn.addEventListener("click", () => {
-    const openVisible = filteredFindings().filter((f) => f.status === "open");
-    if (openVisible.length === 0) return;
-    if (openVisible.length > 10 && !confirm(`Queue all ${openVisible.length} visible open findings?`)) return;
-    runAction(bulkQueueBtn, async () => {
+  allCheck.addEventListener("change", () => {
+    checkedIds.clear();
+    if (allCheck.checked) {
+      for (const f of filteredFindings()) {
+        if (f.status !== "applying") checkedIds.add(f.id);
+      }
+    }
+    drawList();
+  });
+
+  toggleGroupsBtn.addEventListener("click", () => {
+    const multiGroups = groupedFindings().filter((g) => g.items.length > 1);
+    const allOpen = multiGroups.every((g) => expandedGroups.has(g.key));
+    for (const g of multiGroups) {
+      if (allOpen) expandedGroups.delete(g.key);
+      else expandedGroups.add(g.key);
+    }
+    drawList();
+  });
+
+  function runBulkStatus(btn, status, suppress) {
+    const ids = [...checkedIds];
+    if (ids.length === 0 || run === null) return;
+    runAction(btn, async () => {
+      if (activeNoteFlush !== null) {
+        await activeNoteFlush();
+        activeNoteFlush = null;
+      }
+      const before = filteredFindings();
+      const body = { finding_ids: ids, status };
+      if (suppress !== null) body.suppress = suppress;
       const res = await api(`/api/admin/doctor/runs/${encodeURIComponent(run.id)}/findings/bulk`, {
         method: "POST",
-        body: { finding_ids: openVisible.map((f) => f.id), status: "queued" },
+        body,
       });
-      for (const f of openVisible) f.status = "queued";
+      const updatedMap = new Map(res.findings.map((item) => [item.id, item]));
+      for (let i = 0; i < run.findings.length; i++) {
+        const replacement = updatedMap.get(run.findings[i].id);
+        if (replacement !== undefined) run.findings[i] = replacement;
+      }
+      for (const id of ids) checkedIds.delete(id);
       counts = res.counts;
       suppressionsCount = res.suppressions_count;
+      const visibleAfter = filteredFindings();
+      if (selectedId === null || !visibleAfter.some((f) => f.id === selectedId)) {
+        selectedId = nextVisibleId(before, selectedId, true);
+      }
+      if (selectedId !== null) {
+        const cur = run.findings.find((f) => f.id === selectedId);
+        if (cur !== undefined) expandedGroups.add(findingGroupInfo(cur.file).key);
+      }
       syncTopBar();
       drawFilters();
       drawList();
-      if (selectedId !== null) await openFinding(selectedId, { keepScroll: true });
-      showOk(`Queued ${res.updated.length} findings.`);
+      await openFinding(selectedId, { keepScroll: true });
+      const n = res.updated.length;
+      const verb = status === "queued" ? "Queued" : status === "ignored" ? (suppress ? "Ignored & suppressed" : "Ignored") : "Reopened";
+      showOk(`${verb} ${n} finding${n === 1 ? "" : "s"}.`);
     });
-  });
+  }
+
+  bulkQueueBtn.addEventListener("click", () => runBulkStatus(bulkQueueBtn, "queued", null));
+  bulkIgnoreBtn.addEventListener("click", () => runBulkStatus(bulkIgnoreBtn, "ignored", bulkSuppressBox.checked));
+  bulkReopenBtn.addEventListener("click", () => runBulkStatus(bulkReopenBtn, "open", null));
 
   supBtn.addEventListener("click", () => {
     showSuppressions = !showSuppressions;

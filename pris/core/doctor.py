@@ -365,9 +365,17 @@ def update_finding(
     }
 
 
-def bulk_update_findings(run_id: str, finding_ids: Sequence[str], *, status: str) -> dict:
+def bulk_update_findings(
+    run_id: str,
+    finding_ids: Sequence[str],
+    *,
+    status: str,
+    suppress: bool | None = None,
+) -> dict:
     if status not in EDITABLE_STATUSES:
         raise ValueError(f"invalid status: {status!r}")
+    if suppress and status != "ignored":
+        raise ValueError("only ignored findings can be suppressed")
     if not finding_ids:
         raise ValueError("finding_ids must not be empty")
     run = load_run(run_id)
@@ -384,7 +392,19 @@ def bulk_update_findings(run_id: str, finding_ids: Sequence[str], *, status: str
     for fid in finding_ids:
         item = by_id[fid]
         item["status"] = status
-        if status != "ignored" and item["suppress"]:
+        if suppress is not None:
+            item["suppress"] = suppress
+            if suppress:
+                add_suppression(
+                    item["fingerprint"],
+                    file=item["file"],
+                    check=item["check"],
+                    title=item["title"],
+                    reason=item["note"],
+                )
+            else:
+                remove_suppression(item["fingerprint"])
+        elif status != "ignored" and item["suppress"]:
             item["suppress"] = False
             remove_suppression(item["fingerprint"])
         item["updated_at"] = now
@@ -392,6 +412,7 @@ def bulk_update_findings(run_id: str, finding_ids: Sequence[str], *, status: str
     save_existing_run(run)
     return {
         "updated": updated,
+        "findings": [by_id[fid] for fid in updated],
         "counts": count_findings(run["findings"]),
         "suppressions_count": len(load_suppressions()),
     }
