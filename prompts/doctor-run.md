@@ -1,0 +1,1 @@
+Run the `prompt-doctor` skill in report mode and save the structured run for the admin Doctor page.

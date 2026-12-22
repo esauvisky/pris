@@ -58,7 +58,7 @@ def test_a_member_chats_but_has_no_admin_panel(member_client):
 
 @pytest.mark.parametrize("path", [
     "/admin", "/api/admin/me", "/api/admin/status", "/api/admin/users", "/api/admin/sessions", "/api/admin/user-names",
-    "/api/admin/skills", "/api/admin/inbox", "/api/admin/config", "/api/admin/browser",
+    "/api/admin/skills", "/api/admin/inbox", "/api/admin/doctor", "/api/admin/doctor/suppressions", "/api/admin/config", "/api/admin/browser",
     "/api/admin/cron", "/api/admin/usage", "/api/admin/prompts", "/api/admin/roles",
 ])
 def test_admin_pages_load(admin_client, path):

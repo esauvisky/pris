@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import time
 import uuid
 from dataclasses import asdict
@@ -14,7 +16,7 @@ from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin
 from pris.channels.web.pages import page
 from pris.core import (
-    brain, db, decision, reflection_evals, restart, runtime, skill_evals, skills, status, users, websessions,
+    brain, db, decision, doctor, reflection_evals, restart, runtime, skill_evals, skills, status, users, websessions,
 )
 from pris.core.config import (
     BRAIN_ARCHIVE_DIR,
@@ -31,6 +33,7 @@ from pris.core.config import (
     fetch_models,
     list_env_masked,
     load_config,
+    load_prompt,
     masked_config_view,
     set_env_var,
     update_config_sections,
@@ -112,6 +115,58 @@ class EnvValueIn(BaseModel):
 
 class ApprovalDecideIn(BaseModel):
     approve: bool
+
+
+class DoctorFindingPatchIn(BaseModel):
+    status: str | None = None
+    note: str | None = None
+    suppress: bool | None = None
+
+
+class DoctorBulkIn(BaseModel):
+    finding_ids: list[str]
+    status: str
+
+
+class DoctorApplyIn(BaseModel):
+    finding_ids: list[str] | None = None
+
+
+log = logging.getLogger("pris.web.admin")
+_doctor_audit_cid: str | None = None
+_doctor_tasks: set[asyncio.Task] = set()
+
+
+def _active_doctor_audit() -> str | None:
+    global _doctor_audit_cid
+    if _doctor_audit_cid is not None and not runtime.is_running(_doctor_audit_cid):
+        _doctor_audit_cid = None
+    return _doctor_audit_cid
+
+
+async def _watch_doctor_batch(run_id: str, batch_id: str, started: runtime.Started, result_path: Path) -> None:
+    try:
+        out = await runtime.collect_turn_output(started)
+        results = None
+        if result_path.is_file():
+            try:
+                raw = json.loads(result_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("results"), dict):
+                    results = raw["results"]
+            except json.JSONDecodeError:
+                log.warning("Doctor batch %s wrote malformed result json at %s", batch_id, result_path)
+        if out.error is not None:
+            doctor.finish_batch(run_id, batch_id, status="failed", error=out.error, results=results)
+        elif out.interrupted:
+            doctor.finish_batch(run_id, batch_id, status="interrupted", error="turn interrupted", results=results)
+        else:
+            doctor.finish_batch(run_id, batch_id, status="done", error=None, results=results)
+    except Exception as exc:
+        log.exception("Doctor batch watcher failed for %s/%s", run_id, batch_id)
+        try:
+            doctor.finish_batch(run_id, batch_id, status="failed", error=str(exc))
+        except Exception:
+            log.exception("Failed to mark doctor batch %s/%s failed", run_id, batch_id)
 
 
 def _key_detail(err: KeyError) -> str:
@@ -832,6 +887,174 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(400, str(e)) from e
         skills.sync_workspace_skills()
         return {"discarded": body.paths, "archive": str(patch_path)}
+
+    @app.get("/api/admin/doctor")
+    def admin_doctor_list(admin: User = Depends(require_admin)) -> dict:
+        runs = doctor.list_runs()
+        reconciled = False
+        for summary in runs:
+            if any(b["status"] == "running" for b in summary["batches"]):
+                doctor.reconcile_run(summary["id"], is_running_fn=runtime.is_running)
+                reconciled = True
+        if reconciled:
+            runs = doctor.list_runs()
+        return {
+            "runs": runs,
+            "suppressions_count": len(doctor.load_suppressions()),
+            "audit_running": _active_doctor_audit(),
+        }
+
+    @app.get("/api/admin/doctor/runs/{run_id}")
+    def admin_doctor_run_detail(run_id: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            run = doctor.reconcile_run(run_id, is_running_fn=runtime.is_running)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        return {
+            "run": run,
+            "counts": doctor.count_findings(run["findings"]),
+            "suppressions_count": len(doctor.load_suppressions()),
+            "audit_running": _active_doctor_audit(),
+        }
+
+    @app.patch("/api/admin/doctor/runs/{run_id}/findings/{finding_id}")
+    def admin_doctor_patch_finding(
+        run_id: str,
+        finding_id: str,
+        body: DoctorFindingPatchIn,
+        admin: User = Depends(require_admin),
+    ) -> dict:
+        try:
+            return doctor.update_finding(
+                run_id,
+                finding_id,
+                status=body.status,
+                note=body.note,
+                suppress=body.suppress,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+
+    @app.post("/api/admin/doctor/runs/{run_id}/findings/bulk")
+    def admin_doctor_bulk_findings(
+        run_id: str,
+        body: DoctorBulkIn,
+        admin: User = Depends(require_admin),
+    ) -> dict:
+        try:
+            return doctor.bulk_update_findings(run_id, body.finding_ids, status=body.status)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+
+    @app.post("/api/admin/doctor/runs/{run_id}/apply", status_code=202)
+    async def admin_doctor_apply(
+        run_id: str,
+        body: DoctorApplyIn = Body(default_factory=DoctorApplyIn),
+        admin: User = Depends(require_admin),
+    ) -> dict:
+        try:
+            doctor.reconcile_run(run_id, is_running_fn=runtime.is_running)
+            conversation_id = str(uuid.uuid4())
+            batch, selected = doctor.start_batch(run_id, body.finding_ids, conversation_id)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
+        except RuntimeError as e:
+            raise HTTPException(409, str(e)) from e
+
+        conv_dir = runtime.ensure_conv_dirs(conversation_id)
+        batch_path = conv_dir / "work" / "doctor-batch.json"
+        result_path = conv_dir / "work" / "doctor-batch-result.json"
+        try:
+            cfg = load_config()
+            run_data = doctor.load_run(run_id)
+            prompt = doctor.format_batch_prompt(run_data, batch, selected, batch_path, result_path)
+            actor = users.actor_for_user(admin)
+            effort = await decision.turn_effort(cfg, "web", conversation_id, prompt, model=None, effort=None)
+            started = await runtime.start_or_steer(
+                cfg,
+                conversation_id,
+                source="web",
+                actor=actor,
+                prompt=prompt,
+                images=[],
+                user_event={
+                    "type": "user",
+                    "text": f"Doctor apply ({len(selected)} findings)",
+                    "images": [],
+                    "files": [],
+                    "at": time.time(),
+                },
+                model=None,
+                effort=effort,
+                title=f"Doctor apply ({len(selected)} findings)",
+            )
+        except Exception as e:
+            doctor.finish_batch(run_id, batch["id"], status="failed", error=str(e))
+            raise HTTPException(500, f"failed to start doctor apply batch: {e}") from e
+
+        task = asyncio.create_task(_watch_doctor_batch(run_id, batch["id"], started, result_path))
+        _doctor_tasks.add(task)
+        task.add_done_callback(_doctor_tasks.discard)
+        refreshed = doctor.load_run(run_id)
+        return {
+            "batch": batch,
+            "conversation_id": conversation_id,
+            "counts": doctor.count_findings(refreshed["findings"]),
+        }
+
+    @app.post("/api/admin/doctor/run", status_code=202)
+    async def admin_doctor_run_audit(admin: User = Depends(require_admin)) -> dict:
+        global _doctor_audit_cid
+        if _active_doctor_audit() is not None:
+            raise HTTPException(409, "prompt doctor audit is already running")
+        cfg = load_config()
+        conversation_id = str(uuid.uuid4())
+        prompt = load_prompt("doctor-run")
+        actor = users.actor_for_user(admin)
+        effort = await decision.turn_effort(cfg, "web", conversation_id, prompt, model=None, effort=None)
+        await runtime.start_or_steer(
+            cfg,
+            conversation_id,
+            source="web",
+            actor=actor,
+            prompt=prompt,
+            images=[],
+            user_event={"type": "user", "text": "Run prompt doctor audit", "images": [], "files": [], "at": time.time()},
+            model=None,
+            effort=effort,
+            title="Prompt doctor",
+        )
+        _doctor_audit_cid = conversation_id
+        return {"status": "started", "conversation_id": conversation_id}
+
+    @app.get("/api/admin/doctor/context")
+    def admin_doctor_context(file: str, line: int | None = None, admin: User = Depends(require_admin)) -> dict:
+        try:
+            return doctor.read_file_context(file, line)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/admin/doctor/suppressions")
+    def admin_doctor_suppressions(admin: User = Depends(require_admin)) -> dict:
+        return {"suppressions": doctor.load_suppressions()}
+
+    @app.delete("/api/admin/doctor/suppressions/{fingerprint}")
+    def admin_doctor_delete_suppression(fingerprint: str, admin: User = Depends(require_admin)) -> dict:
+        try:
+            removed = doctor.remove_suppression(fingerprint)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if not removed:
+            raise HTTPException(404, f"unknown suppression: {fingerprint}")
+        return {"removed": fingerprint}
 
     @app.get("/api/admin/skills")
     def admin_skills(admin: User = Depends(require_admin)) -> dict:

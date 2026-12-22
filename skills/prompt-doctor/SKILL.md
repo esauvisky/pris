@@ -53,17 +53,21 @@ Every review finding is checked by an independent skeptic before it is reported.
    A traceback here is the result: report it as the run's failure and stop.
 2. Call the `Workflow` tool once with `scriptPath` = `$SKILL_DIR/scripts/doctor.workflow.js` (the absolute path printed by `realpath`) and `args` = the whole JSON object from `doctor-static.json`, passed as a JSON value, not as a string.
 3. The workflow runs in the background. End your reply at once with one line saying the audit is running. Do not wait, poll or sleep: you are woken in the same turn with its result.
-4. When woken, write the report (format below), then reply with it in report mode or go on with the fix loop in interactive mode. If the workflow failed, say so with its error. If `failed` lists reviewers, name them in the report as not covered.
+4. When woken, save the structured run and write the report with `save_report.py` (format below), then reply with the summary in report mode or go on with the fix loop in interactive mode. If the workflow failed, say so with its error. If `failed` lists reviewers, name them in the report as not covered.
 
 ## Report
 
-Write the full report to `$PRIS_OUT_DIR/prompt-doctor-<YYYY-MM-DD>.md` (sent as a document), in English:
-- a header line with the date and the counts per severity;
-- findings grouped by severity (error, warn, info), then by file, numbered 1, 2, 3... across the whole report; one line each: number, `file:line`, check number, title, evidence in one quote, suggestion; mark findings with `unverified: true` as unverified;
-- check 24 last, as its own section: Ship and Split candidates with the target in `src` and the exact text;
-- the token budget table (file, tokens, change since the last run).
+Write the workflow result (`{failed, findings}`, with exact duplicates merged) to `$PRIS_WORK_DIR/doctor-workflow.json`, then run:
+```bash
+python "$SKILL_DIR/scripts/save_report.py" \
+  --workflow "$PRIS_WORK_DIR/doctor-workflow.json" \
+  --static "$PRIS_WORK_DIR/doctor-static.json" \
+  --out "$PRIS_OUT_DIR/prompt-doctor-$(date +%F).md" \
+  --source cron
+```
+(Use `--source manual` when not running from cron.) `save_report.py` persists the structured run to `$PRIS_ROOT/data/prompt-doctor/runs/` (applying active suppressions), writes `$PRIS_OUT_DIR/prompt-doctor-<YYYY-MM-DD>.md` (sent as a document), and prints JSON with `run_id`, `counts`, `top5`, and `admin_url`.
 
-In report mode the final message is a short summary: the counts, the five most severe findings as one line each (with their numbers), and that the full report is attached. No findings is a valid result: say so in one line.
+In report mode the final message is a short summary: the counts, the five most severe open findings as one line each (with their numbers), that the full report is attached, and the `admin_url` link (when present) to triage and apply fixes individually in the admin `#doctor` page. No findings is a valid result: say so in one line.
 
 ## Interactive fix loop
 
