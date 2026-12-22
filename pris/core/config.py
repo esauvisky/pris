@@ -851,10 +851,12 @@ def _parse_config(raw: dict) -> Config:
                 raise ValueError(f"mcp_servers.{name} must be an object")
             if "subagent" in spec and not isinstance(spec["subagent"], bool):
                 raise ValueError(f"mcp_servers.{name}.subagent must be a bool, found {spec['subagent']!r}")
+            if "private" in spec and not isinstance(spec["private"], bool):
+                raise ValueError(f"mcp_servers.{name}.private must be a bool, found {spec['private']!r}")
             if "restricted" in spec:
-                raise ValueError(f"mcp_servers.{name}.restricted is gone: every user gets every server")
+                raise ValueError(f"mcp_servers.{name}.restricted is gone: every user gets every server but the private ones")
             if "permission" in spec:
-                raise ValueError(f"mcp_servers.{name}.permission is gone: every user gets every server")
+                raise ValueError(f"mcp_servers.{name}.permission is gone: every user gets every server but the private ones")
             mcp_servers[str(name)] = dict(spec)
 
     if "agents" in raw:

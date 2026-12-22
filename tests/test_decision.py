@@ -935,7 +935,7 @@ def test_web_resume_search_switches_to_the_picked_session(admin_client, admin, m
     db.create_conversation(picked, "telegram", admin.id, "pool pump", "m")
     searches = []
 
-    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None):
+    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, own_chat, prompt, images, user_event, model, effort, title=None):
         db.create_conversation(conversation_id, source, actor.user_id, user_event["text"], "m")
         db.append_event(conversation_id, user_event)
         db.append_event(conversation_id, {"type": "text", "agent": None, "text": "resumed pool pump", "msg_id": "m1"})

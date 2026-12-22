@@ -608,12 +608,15 @@ async def start_or_steer(
     effort: str | None,
     title: str | None = None,
     exclude_skills: tuple[str, ...] = (),
+    own_chat: bool = False,
 ) -> Started:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. The turn runs on the roles its channel (`source`)
     picks; model and effort override the main agent's, None meaning this chat or job has no override.
     Each runs its effort snapped to the efforts its model accepts. A steered message does not change the running turn's.
-    exclude_skills: skills the turn does not load (a skill eval's run without the skill)."""
+    exclude_skills: skills the turn does not load (a skill eval's run without the skill).
+    own_chat: the message was typed where only its author reads the answer (the web chat, a private Telegram chat).
+    Private MCP servers need it, so a caller that does not say it gets none of them."""
     channel = cfg.channels[source]
     role = cfg.models[channel.main.role]
     profile = TurnProfile(
@@ -670,11 +673,14 @@ async def start_or_steer(
     # rights, so a message of another actor waits for the running turn to end. RUNS is read again after
     # each wait, and nothing below awaits before the new run is registered, so of two messages of one actor
     # waiting here the second steers the turn the first one started.
+    # An admin may write in somebody else's conversation, whose owner reads the answer.
+    own_chat = own_chat and db.get_conversation(conversation_id)["user_id"] == actor.user_id
     while (run := RUNS.get(conversation_id)) is not None and (
         run.turn.finished
         or run.turn.failed is not None
         or run.stop_requested
         or run.turn.actor != actor
+        or run.turn.own_chat != own_chat
     ):
         await asyncio.wait({run.task})
 
@@ -704,6 +710,7 @@ async def start_or_steer(
         prompt=prompt,
         images=images,
         conversation=conv_dir,
+        own_chat=own_chat,
     )
     run = RUNS[conversation_id] = Run(turn)
     db.mark_turn_running(conversation_id)

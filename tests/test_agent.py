@@ -14,8 +14,8 @@ async def _no_switch(_model: str) -> None:
     return None
 
 
-def options_for(actor, channel: str):
-    cfg = load_config()
+def options_for(actor, channel: str, own_chat: bool = False, cfg=None):
+    cfg = load_config() if cfg is None else cfg
     conversation_id = str(uuid.uuid4())
     conversation = runtime.ensure_conv_dirs(conversation_id)
     ch = cfg.channels[channel]
@@ -25,7 +25,7 @@ def options_for(actor, channel: str):
         subagent=SubagentProfile(model=cfg.models[ch.subagent.role].model, effort=ch.subagent.effort),
         sampling=None,
     )
-    options = agent._options(cfg, conversation_id, conversation_id, None, actor, channel, profile, conversation, _no_switch)
+    options = agent._options(cfg, conversation_id, conversation_id, None, actor, channel, profile, conversation, _no_switch, own_chat)
     return options, (conversation / "system_prompt.md").read_text(encoding="utf-8")
 
 
@@ -40,6 +40,50 @@ def test_every_actor_gets_every_tool_and_skill(admin, member):
         assert options.tools == agent.TOOLS and options.skills == "all" and "worker" in options.agents
         assert "example-stdio" in options.mcp_servers
         assert "{{" not in prompt
+
+
+def test_a_private_server_is_only_for_an_admins_own_chat(admin, member):
+    cfg = load_config()
+    cfg.mcp_servers["books"] = {"command": "books", "args": [], "private": True}
+    boss, other = users.actor_for_user(admin), users.actor_for_user(member)
+    for channel in ("web", "telegram"):
+        options, _ = options_for(boss, channel, own_chat=True, cfg=cfg)
+        assert options.mcp_servers["books"] == {"command": "books", "args": []}
+        assert "mcp__books__*" in options.allowed_tools and "mcp__books__*" in options.agents["worker"].tools
+    for actor, channel, own_chat in (
+        (boss, "telegram", False), (other, "telegram", True), (other, "web", True),
+        (users.system_actor("voice", is_admin=True), "voice", False), (users.system_actor("cron", is_admin=True), "cron", False),
+        (users.system_actor("reflect", is_admin=True), "reflect", False),
+    ):
+        options, _ = options_for(actor, channel, own_chat=own_chat, cfg=cfg)
+        assert "books" not in options.mcp_servers and "example-stdio" in options.mcp_servers
+        assert "mcp__books__*" not in options.allowed_tools
+
+
+def test_an_admin_in_somebody_elses_conversation_is_not_in_their_own_chat(admin, member, monkeypatch):
+    from pris.core import db
+
+    seen = []
+
+    class FakeTurn:
+        def __init__(self, **kw):
+            seen.append(kw["own_chat"])
+            self.profile = kw["profile"]
+
+    monkeypatch.setattr(runtime, "Turn", FakeTurn)
+    monkeypatch.setattr(runtime, "_drive", lambda c, r: asyncio.sleep(0))
+    monkeypatch.setattr(runtime.db, "mark_turn_running", lambda c: None)
+    monkeypatch.setattr(runtime, "model_efforts", lambda c: asyncio.sleep(0, result={}))
+    for owner in (admin, member):
+        cid = str(uuid.uuid4())
+        db.create_conversation(cid, source="web", user_id=owner.id, title="t", model="m")
+        asyncio.run(runtime.start_or_steer(
+            load_config(), cid, source="web", actor=users.actor_for_user(admin), prompt="x", images=[],
+            user_event={"type": "user", "text": "x", "images": [], "files": [], "at": 0.0}, model=None, effort="high",
+            own_chat=True,
+        ))
+        runtime.RUNS.pop(cid)
+    assert seen == [True, False]
 
 
 def test_only_non_admins_get_the_non_admin_block(admin, member):

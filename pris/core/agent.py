@@ -96,6 +96,7 @@ def _options(
     profile: TurnProfile,
     conversation: Path,
     switch_model: Callable[[str], Awaitable[None]],
+    own_chat: bool = False,
 ) -> ClaudeAgentOptions:
     async def pre_tool_use(hook_input, tool_use_id, context):
         # Voice turns may be superseded by a newer request: side effects wait until it is certain none follows.
@@ -197,9 +198,12 @@ def _options(
     for name, spec in external_servers.items():
         if name == "pris":
             raise ValueError("mcp_servers cannot override the built-in 'pris' server")
+        # "private" is an optional Pris-only bool (default False): only an admin, and only in a chat nobody else reads.
+        if "private" in spec and spec["private"] and not (actor.is_admin and own_chat):
+            continue
         # "subagent" is an optional Pris-only bool (default True) controlling worker access to this server.
         include_in_subagent = spec["subagent"] if "subagent" in spec else True
-        mcp_servers[name] = {k: v for k, v in spec.items() if k != "subagent"}
+        mcp_servers[name] = {k: v for k, v in spec.items() if k not in ("subagent", "private")}
         if include_in_subagent:
             subagent_mcp_tools.append(f"mcp__{name}__*")
 
@@ -632,6 +636,7 @@ class Turn:
         prompt: str,
         images: list[dict],
         conversation: Path,
+        own_chat: bool = False,
     ) -> None:
         self.cfg = cfg
         self.conversation_id = conversation_id
@@ -643,6 +648,7 @@ class Turn:
         self.prompt = prompt
         self.images = images
         self.conversation = conversation
+        self.own_chat = own_chat
         self.started_at: float = time.time()
         self.client: ClaudeSDKClient | None = None
         self.ready = asyncio.Event()
@@ -687,6 +693,7 @@ class Turn:
                 self.profile,
                 self.conversation,
                 _dispatch_switch,
+                self.own_chat,
             )
             prompt_path = self.conversation / "system_prompt.md"
             warm_channel = self.channel in WARM_CHANNELS

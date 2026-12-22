@@ -322,6 +322,7 @@ async def edit_message(
         cfg,
         conversation_id,
         source="web",
+        own_chat=True,
         actor=actor,
         prompt=prompt,
         images=images,
@@ -408,6 +409,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                     user_event=turn.user_event,
                     model=None,
                     effort=RESUME_EFFORT,
+                    own_chat=False,  # It only searches the earlier sessions.
                 )
                 db.start_resume_search(turn.conversation_id)
 
@@ -440,6 +442,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                     cfg,
                     turn.conversation_id,
                     source="web",
+                    own_chat=True,
                     actor=actor,
                     prompt=turn.prompt,
                     images=turn.images,
@@ -548,6 +551,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
         cfg,
         conversation_id,
         source="web",
+        own_chat=True,
         actor=actor,
         prompt=prompt,
         images=[image.model_dump() for image in body.images],

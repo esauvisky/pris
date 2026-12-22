@@ -387,7 +387,7 @@ def test_web_edit_endpoint_rewinds_streams_and_enforces_auth(admin, member, admi
 
     captured: list[dict] = []
 
-    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None):
+    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, own_chat, prompt, images, user_event, model, effort, title=None):
         after = db.event_count(conversation_id)
         db.append_event(conversation_id, user_event)
         db.append_event(conversation_id, {"type": "text", "agent": None, "text": f"new reply to {prompt}", "msg_id": "msg-new"})
@@ -423,7 +423,7 @@ def test_web_edit_stops_running_turn_first(admin, admin_client, monkeypatch):
         stopped.append(conversation_id)
         runtime.RUNS.pop(conversation_id, None)
 
-    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None):
+    async def fake_start_or_steer(cfg, conversation_id, *, source, actor, own_chat, prompt, images, user_event, model, effort, title=None):
         after = db.event_count(conversation_id)
         db.append_event(conversation_id, user_event)
         db.append_event(conversation_id, {"type": "result", "subtype": "success", "is_error": False, "errors": None, "result": "", "duration_ms": 1, "num_turns": 1, "interrupted": False})
@@ -463,7 +463,7 @@ def test_telegram_edited_message_rewinds_and_reruns(admin, monkeypatch):
 
     delivered: list[dict] = []
 
-    async def fake_start_or_steer(cur_cfg, conversation_id, *, source, actor, prompt, images, user_event, model, effort, title=None):
+    async def fake_start_or_steer(cur_cfg, conversation_id, *, source, actor, own_chat, prompt, images, user_event, model, effort, title=None):
         after = db.event_count(conversation_id)
         db.append_event(conversation_id, user_event)
         return runtime.Started(conversation_id, after, False, {}, "m", "high")

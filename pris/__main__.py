@@ -249,6 +249,7 @@ async def main() -> None:
                     req.conversation_id,
                     source="web",
                     actor=actor,
+                    own_chat=True,
                     prompt=req.continue_prompt,
                     images=[],
                     user_event={

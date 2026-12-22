@@ -493,6 +493,7 @@ async def run_continuation(
         conversation_id,
         source="telegram",
         actor=actor,
+        own_chat=chat_id > 0,  # A group's id is negative.
         prompt=prompt,
         images=[],
         user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
@@ -695,6 +696,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 user_event=turn.user_event,
                 model=None,
                 effort=RESUME_EFFORT,
+                own_chat=False,  # It only searches the earlier sessions.
             )
             db.start_resume_search(turn.conversation_id)
             _collecting[turn.conversation_id] += 1
@@ -735,6 +737,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     conversation_id,
                     source="telegram",
                     actor=users.actor_for_user(user),
+                    own_chat=msg.chat.type == "private",
                     prompt=prompt,
                     images=[],
                     user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
@@ -798,6 +801,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         turn.conversation_id,
                         source="telegram",
                         actor=users.actor_for_user(user),
+                        own_chat=msg.chat.type == "private",
                         prompt=prompt,
                         images=turn.images,
                         user_event=turn.user_event,
@@ -1118,6 +1122,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 conversation_id,
                 source="telegram",
                 actor=users.actor_for_user(user),
+                own_chat=msg.chat.type == "private",
                 prompt=prompt,
                 images=images,
                 user_event={
@@ -1243,6 +1248,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 conversation_id,
                 source="telegram",
                 actor=users.actor_for_user(user),
+                own_chat=msg.chat.type == "private",
                 prompt=prompt,
                 images=images,
                 user_event={
