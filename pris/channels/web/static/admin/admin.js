@@ -5741,18 +5741,59 @@ async function renderDoctor(seq, param) {
     badgeEl.hidden = active === 0;
   }
 
-  function filteredFindings() {
+  function findingGroupInfo(file) {
+    let m = /^brain\/skills\/([^/]+)\/([^/]+)\/(.+)$/.exec(file);
+    if (m !== null && Object.hasOwn(SKILL_CATEGORIES, m[1])) {
+      return {
+        key: `brain-skill:${m[1]}/${m[2]}`,
+        label: `…${m[1]}/${m[2]}`,
+        title: `brain/skills/${m[1]}/${m[2]}/`,
+        subpath: m[3],
+      };
+    }
+    m = /^src\/skills\/([^/]+)\/(.+)$/.exec(file);
+    if (m !== null) {
+      return {
+        key: `src-skill:${m[1]}`,
+        label: `…src/skills/${m[1]}`,
+        title: `src/skills/${m[1]}/`,
+        subpath: m[2],
+      };
+    }
+    return {
+      key: `file:${file}`,
+      label: file,
+      title: file,
+      subpath: "",
+    };
+  }
+
+  function groupedFindings() {
     if (run === null) return [];
     const q = searchText.trim().toLowerCase();
-    return run.findings.filter((f) => {
-      if (statusFilter !== "all" && f.status !== statusFilter) return false;
-      if (severityFilter !== "all" && f.severity !== severityFilter) return false;
+    const groups = [];
+    const byKey = new Map();
+    for (const f of run.findings) {
+      if (statusFilter !== "all" && f.status !== statusFilter) continue;
+      if (severityFilter !== "all" && f.severity !== severityFilter) continue;
       if (q !== "") {
         const hay = `#${f.number} check ${f.check} c${f.check} ${f.file} ${f.title} ${f.evidence} ${f.suggestion} ${f.note}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q)) continue;
       }
-      return true;
-    });
+      const info = findingGroupInfo(f.file);
+      let g = byKey.get(info.key);
+      if (g === undefined) {
+        g = { key: info.key, label: info.label, title: info.title, items: [] };
+        byKey.set(info.key, g);
+        groups.push(g);
+      }
+      g.items.push({ finding: f, subpath: info.subpath });
+    }
+    return groups;
+  }
+
+  function filteredFindings() {
+    return groupedFindings().flatMap((g) => g.items.map((x) => x.finding));
   }
 
   function hasRunningBatch() {
@@ -5874,68 +5915,124 @@ async function renderDoctor(seq, param) {
     }
 
     const sevDefs = [
-      ["all", "All severities"],
+      ["all", "All"],
       ["error", `Error (${counts.by_severity.error})`],
       ["warn", `Warn (${counts.by_severity.warn})`],
       ["info", `Info (${counts.by_severity.info})`],
     ];
     if (counts.by_severity.ship > 0) sevDefs.push(["ship", `Ship/Split (${counts.by_severity.ship})`]);
     for (const [key, label] of sevDefs) {
-      sevChipsHost.append(el("button", {
-        type: "button",
-        className: "doctor-chip",
-        "aria-pressed": String(severityFilter === key),
-        textContent: label,
-        onClick: () => {
-          severityFilter = key;
-          drawFilters();
-          drawList();
+      sevChipsHost.append(el(
+        "button",
+        {
+          type: "button",
+          className: key === "all" ? "doctor-chip" : `doctor-chip doctor-sev-${key}`,
+          "aria-pressed": String(severityFilter === key),
+          onClick: () => {
+            severityFilter = key;
+            drawFilters();
+            drawList();
+          },
         },
-      }));
+        key === "all" ? null : el("span", { className: "doctor-sev-dot", "aria-hidden": "true" }),
+        el("span", { textContent: label }),
+      ));
     }
+  }
+
+  function renderFindingRow(f, locLabel, extraClass) {
+    const sev = SEV_META[f.severity];
+    const st = STATUS_META[f.status];
+    return el(
+      "button",
+      {
+        type: "button",
+        className: extraClass ? `list-btn ${extraClass}` : "list-btn",
+        "data-finding-id": f.id,
+        "aria-current": f.id === selectedId ? "true" : "false",
+        onClick: () => selectFinding(f.id),
+      },
+      el(
+        "div",
+        { className: "list-btn-top" },
+        el(
+          "span",
+          { className: "badge-row" },
+          el("span", { className: "mono", textContent: `#${f.number}` }),
+          badge(sev.label, sev.variant),
+          f.check > 0 ? badge(`c${f.check}`, "muted") : null,
+          f.note ? badge("note", "accent") : null,
+        ),
+        badge(f.suppress ? "suppressed" : st.label, st.variant),
+      ),
+      el("div", { className: "list-btn-title", textContent: f.title }),
+      locLabel ? el("div", { className: "list-btn-meta mono", textContent: locLabel }) : null,
+    );
   }
 
   function drawList() {
     listScroll.replaceChildren();
-    const visible = filteredFindings();
-    listCountEl.textContent = `${visible.length} of ${run === null ? 0 : run.findings.length} shown`;
+    const groups = groupedFindings();
+    const visible = groups.flatMap((g) => g.items.map((x) => x.finding));
+    listCountEl.textContent = `${visible.length} finding${visible.length === 1 ? "" : "s"} in ${groups.length} group${groups.length === 1 ? "" : "s"}`;
     const openVisible = visible.filter((f) => f.status === "open");
     bulkQueueBtn.disabled = openVisible.length === 0 || hasRunningBatch();
     bulkQueueBtn.textContent = `Queue visible (${openVisible.length})`;
 
-    if (visible.length === 0) {
+    if (groups.length === 0) {
       listScroll.append(el("div", { className: "empty-state", textContent: "No findings match this filter." }));
       return;
     }
-    for (const f of visible) {
-      const sev = SEV_META[f.severity];
-      const st = STATUS_META[f.status];
-      const loc = f.line !== null ? `${f.file}:${f.line}` : f.file;
+
+    const SEV_RANK = { error: 0, warn: 1, info: 2, ship: 3 };
+    for (const g of groups) {
+      if (g.items.length === 1) {
+        const { finding: f } = g.items[0];
+        const loc = f.line !== null ? `${g.label}:${f.line}` : g.label;
+        listScroll.append(renderFindingRow(f, loc, ""));
+        continue;
+      }
+
+      const expanded = g.items.some((x) => x.finding.id === selectedId);
+      let worstSev = g.items[0].finding.severity;
+      let openCount = 0;
+      let queuedCount = 0;
+      for (const { finding: f } of g.items) {
+        if (SEV_RANK[f.severity] < SEV_RANK[worstSev]) worstSev = f.severity;
+        if (f.status === "open") openCount += 1;
+        else if (f.status === "queued") queuedCount += 1;
+      }
+      const sevMeta = SEV_META[worstSev];
+      const firstTarget = g.items.find((x) => x.finding.status === "open") || g.items[0];
+      const metaParts = [`${g.items.length} items`];
+      if (openCount > 0) metaParts.push(`${openCount} open`);
+      if (queuedCount > 0) metaParts.push(`${queuedCount} queued`);
+
       listScroll.append(el(
         "button",
         {
           type: "button",
-          className: "list-btn",
-          "data-finding-id": f.id,
-          "aria-current": f.id === selectedId ? "true" : "false",
-          onClick: () => selectFinding(f.id),
+          className: "list-btn doctor-group-btn",
+          title: g.title,
+          "aria-expanded": String(expanded),
+          onClick: () => selectFinding(firstTarget.finding.id),
         },
         el(
           "div",
           { className: "list-btn-top" },
-          el(
-            "span",
-            { className: "badge-row" },
-            el("span", { className: "mono", textContent: `#${f.number}` }),
-            badge(sev.label, sev.variant),
-            f.check > 0 ? badge(`c${f.check}`, "muted") : null,
-            f.note ? badge("note", "accent") : null,
-          ),
-          badge(f.suppress ? "suppressed" : st.label, st.variant),
+          el("span", { className: "list-btn-title mono", textContent: g.label }),
+          badge(String(g.items.length), sevMeta.variant),
         ),
-        el("div", { className: "list-btn-title", textContent: f.title }),
-        el("div", { className: "list-btn-meta mono", textContent: loc }),
+        el("div", { className: "list-btn-meta", textContent: metaParts.join(" · ") }),
       ));
+
+      if (!expanded) continue;
+      for (const { finding: f, subpath } of g.items) {
+        const loc = subpath
+          ? (f.line !== null ? `${subpath}:${f.line}` : subpath)
+          : (f.line !== null ? `line ${f.line}` : "");
+        listScroll.append(renderFindingRow(f, loc, "doctor-group-item"));
+      }
     }
   }
 
@@ -6018,7 +6115,7 @@ async function renderDoctor(seq, param) {
       className: "doctor-note",
       value: f.note,
       disabled: locked,
-      placeholder: "Optional: adjust how Pris should fix this (overrides or refines the suggestion), or leave a reason when ignoring.",
+      placeholder: "Optional custom prompt — leave empty to queue the suggested fix, or type your own instructions to override it.",
     });
     let savedNote = f.note;
     const noteStatus = el("span", { className: "muted", style: "font-size:.8125rem;" });
@@ -6034,25 +6131,18 @@ async function renderDoctor(seq, param) {
     activeNoteFlush = flushNote;
     noteArea.addEventListener("blur", () => { flushNote().catch(showError); });
 
-    const queueBtn = el("button", {
-      type: "button",
-      className: "btn btn-sm",
+    const suppressBox = el("input", {
+      type: "checkbox",
+      name: "doctor_suppress",
+      checked: f.status === "ignored" ? f.suppress : true,
       disabled: locked,
-      textContent: f.status === "queued" ? "Unqueue" : "Queue fix",
-      onClick: () => runAction(queueBtn, async () => {
-        const nextStatus = f.status === "queued" ? "open" : "queued";
-        savedNote = noteArea.value.trim();
-        await patchFinding(f.id, { status: nextStatus, note: savedNote });
-        await openFinding(f.id);
-      }),
     });
 
-    const queueNextBtn = el("button", {
+    const queueBtn = el("button", {
       type: "button",
       className: "btn btn-primary btn-sm",
       disabled: locked,
-      textContent: "Queue & next",
-      onClick: () => runAction(queueNextBtn, async () => {
+      onClick: () => runAction(queueBtn, async () => {
         savedNote = noteArea.value.trim();
         const nextId = findNextOpenId(f.id);
         await patchFinding(f.id, { status: "queued", note: savedNote });
@@ -6063,49 +6153,24 @@ async function renderDoctor(seq, param) {
 
     const ignoreBtn = el("button", {
       type: "button",
-      className: "btn btn-sm",
+      className: "btn btn-danger btn-sm",
       disabled: locked,
-      textContent: "Ignore",
       onClick: () => runAction(ignoreBtn, async () => {
         savedNote = noteArea.value.trim();
         const nextId = findNextOpenId(f.id);
-        await patchFinding(f.id, { status: "ignored", suppress: false, note: savedNote });
+        await patchFinding(f.id, { status: "ignored", suppress: suppressBox.checked, note: savedNote });
         activeNoteFlush = null;
         await selectFinding(nextId);
       }),
     });
 
-    const suppressBtn = el("button", {
-      type: "button",
-      className: "btn btn-danger btn-sm",
-      disabled: locked,
-      textContent: f.suppress ? "Unsuppress" : "Ignore & suppress",
-      onClick: () => runAction(suppressBtn, async () => {
-        savedNote = noteArea.value.trim();
-        if (f.suppress) {
-          await patchFinding(f.id, { suppress: false, note: savedNote });
-          await openFinding(f.id);
-        } else {
-          const nextId = findNextOpenId(f.id);
-          await patchFinding(f.id, { status: "ignored", suppress: true, note: savedNote });
-          activeNoteFlush = null;
-          await selectFinding(nextId);
-        }
-      }),
-    });
-
-    const reopenBtn = f.status === "ignored" || f.status === "applied" || f.status === "failed"
-      ? el("button", {
-        type: "button",
-        className: "btn btn-ghost btn-sm",
-        textContent: "Reopen",
-        onClick: () => runAction(reopenBtn, async () => {
-          savedNote = noteArea.value.trim();
-          await patchFinding(f.id, { status: "open", suppress: false, note: savedNote });
-          await openFinding(f.id);
-        }),
-      })
-      : null;
+    const syncDecisionLabels = () => {
+      queueBtn.textContent = noteArea.value.trim() === "" ? "Queue suggested fix" : "Queue custom fix";
+      ignoreBtn.textContent = suppressBox.checked ? "Ignore & suppress" : "Ignore for this run";
+    };
+    syncDecisionLabels();
+    noteArea.addEventListener("input", syncDecisionLabels);
+    suppressBox.addEventListener("change", syncDecisionLabels);
 
     const batchOutcome = (f.conversation_id !== null || f.result_note)
       ? el(
@@ -6156,13 +6221,15 @@ async function renderDoctor(seq, param) {
           noteArea,
           el(
             "div",
-            { className: "doctor-actions" },
-            f.status !== "queued" ? queueNextBtn : null,
-            queueBtn,
-            ignoreBtn,
-            suppressBtn,
-            reopenBtn,
-            el("span", { className: "doctor-actions-right" }, noteStatus),
+            { className: "doctor-triage-foot" },
+            el(
+              "div",
+              { className: "doctor-actions" },
+              queueBtn,
+              ignoreBtn,
+              el("label", { className: "check-field" }, suppressBox, el("span", { textContent: "Suppress in future audits" })),
+            ),
+            noteStatus,
           ),
         ),
         el("div", { className: "doctor-section" }, el("div", { className: "doctor-section-label", textContent: "File context" }), contextHost),
@@ -6314,10 +6381,9 @@ async function renderDoctor(seq, param) {
       el(
         "div",
         { className: "doctor-bar" },
-        statusChipsHost,
-        sevChipsHost,
-        searchInput,
-        bulkQueueBtn,
+        el("div", { className: "doctor-filter-row" }, el("span", { className: "doctor-filter-label", textContent: "Status" }), statusChipsHost),
+        el("div", { className: "doctor-filter-row" }, el("span", { className: "doctor-filter-label", textContent: "Severity" }), sevChipsHost),
+        el("div", { className: "doctor-search-row" }, searchInput, bulkQueueBtn),
       ),
       el(
         "div",
@@ -6373,8 +6439,9 @@ async function renderDoctor(seq, param) {
     if (targetFindingId !== null && run.findings.some((f) => f.id === targetFindingId)) {
       selectedId = targetFindingId;
     } else if (run.findings.length > 0) {
-      const firstOpen = run.findings.find((f) => f.status === "open" || f.status === "queued");
-      selectedId = firstOpen !== undefined ? firstOpen.id : run.findings[0].id;
+      const ordered = filteredFindings();
+      const firstOpen = ordered.find((f) => f.status === "open" || f.status === "queued");
+      selectedId = firstOpen !== undefined ? firstOpen.id : ordered[0].id;
     } else {
       selectedId = null;
     }
