@@ -1577,19 +1577,21 @@ async function renderStatus(seq) {
 // ============================================================
 
 // The channel pages: route -> name in config.json["channels"] and in the status view.
+// nav: false for channels configured on another channel's page (no sidebar dot of their own).
 const CHANNEL_PAGES = [
-  { route: "web", name: "web", title: "Web" },
-  { route: "telegram", name: "telegram", title: "Telegram" },
-  { route: "voice", name: "voice", title: "Voice" },
-  { route: "webhooks", name: "webhook", title: "Webhooks" },
-  { route: "schedule", name: "cron", title: "Schedule" },
-  { route: "reflection", name: "reflect", title: "Reflection" },
+  { route: "web", name: "web", title: "Web", nav: true },
+  { route: "telegram", name: "telegram", title: "Telegram", nav: true },
+  { route: "voice", name: "voice", title: "Voice", nav: true },
+  { route: "webhooks", name: "webhook", title: "Webhooks", nav: true },
+  { route: "schedule", name: "cron", title: "Schedule", nav: true },
+  { route: "reflection", name: "reflect", title: "Reflection", nav: true },
+  { route: "reflection", name: "skill-eval", title: "Skill evals", nav: false },
 ];
 
 // The dot next to each channel in the sidebar: lit while the channel is switched on.
 async function syncChannelDots() {
   const st = await api("/api/admin/status");
-  for (const page of CHANNEL_PAGES) {
+  for (const page of CHANNEL_PAGES.filter((p) => p.nav)) {
     const dot = nav.querySelector(`a[data-route="${page.route}"] .nav-dot`);
     const state = st.channels[page.name];
     // Green is for a channel that is running; one that is switched on and is not shows amber.

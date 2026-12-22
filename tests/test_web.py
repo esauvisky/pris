@@ -81,6 +81,17 @@ def test_pages_load_their_files_under_versioned_names(admin_client, url, files):
     assert re.search(r'href="/assets/fonts/[^"?]+\.woff2"', page.text)
 
 
+def test_every_channel_has_an_admin_channel_page_entry(admin_client):
+    from pris.core.config import CHANNELS
+    from pris.core.status import CHANNEL_NAMES
+
+    js = admin_client.get("/admin/admin.js").text
+    block = re.search(r"const CHANNEL_PAGES = \[(.*?)\];", js, re.S).group(1)
+    names = set(re.findall(r'name:\s*"([^"]+)"', block))
+    assert set(CHANNELS) <= names
+    assert set(CHANNEL_NAMES) <= names
+
+
 def test_removed_routes_are_gone(admin_client):
     assert admin_client.get("/api/admin/permissions").status_code == 404
     for path in ("/api/admin/memory", "/api/admin/memory/MEMORY.md", "/api/admin/brain/commits"):
