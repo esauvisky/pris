@@ -1506,7 +1506,7 @@ async function steer(question, images, files) {
 // A slash command sent while a turn runs is answered beside it, as a turn of its own: the running turn's
 // stream and the busy state stay as they are. Command replies are not stored, so steer()'s reload would
 // lose the reply.
-async function command(question) {
+async function command(question, images = [], files = []) {
   const turn = new Turn(question, Date.now());
   if (COMMAND_RE.test(question)) turn.el.dataset.command = "1";
   turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -1515,7 +1515,7 @@ async function command(question) {
     r = await call("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ conversation_id: current, message: question, images: [], files: [] }),
+      body: JSON.stringify({ conversation_id: current, message: question, images, files }),
     });
   } catch (err) {
     turn.finish(Date.now() - turn.started);
@@ -1799,6 +1799,9 @@ async function loadCommands() {
   commands = await r.json();
   syncMenu();
 }
+
+// The server's COMMAND_RE for /fork, which takes attachments along to the copy.
+const FORK_RE = /^\/fork(?:@\S+)?(?:\s|$)/i;
 
 // ---------- side question (/btw) ----------
 
@@ -2125,7 +2128,7 @@ form.onsubmit = (e) => {
   const isCommand = images.length === 0 && files.length === 0 && COMMAND_RE.test(q);
   const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
   if (!busy || stream === null) ask(q, images, files);
-  else if (isCommand) command(q);
+  else if (isCommand || FORK_RE.test(q)) command(q, images, files); // /fork never steers the running turn
   else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn);
   else steer(q, images, files);
   input.focus();

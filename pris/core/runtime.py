@@ -1,7 +1,9 @@
 import asyncio
 import base64
 import contextlib
+import json
 import logging
+import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -9,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pris.core import brain, db, naming, restart, skills
-from pris.core.agent import Turn, cli_session_exists, close_warm_clients, side_query
+from pris.core.agent import Turn, cli_session_exists, close_warm_clients, fork_cli_session, side_query
 from pris.core.config import (
     BRAIN_DIR,
     CONVERSATIONS_DIR,
@@ -379,6 +381,85 @@ def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> Re
     turns_word = "turns" if removed_turns > 1 else "turn"
     note = f"note: what the removed {turns_word} did was not undone ({', '.join(side_effects)})" if side_effects else ""
     return RewoundTurn(from_seq=from_seq, user_event=undone_user, note=note, is_first_turn=not kept)
+
+
+async def fork_conversation(conversation_id: str, *, source: str, actor: Actor, prompt: str, rename: bool) -> str:
+    """/fork: copies the conversation as it is now into a new one of `actor`'s, with its own events, files and CLI
+    session, and returns its id. A turn running in the original goes on there; the copy gets what that turn has
+    stored so far and is idle. The caller sends `prompt` to the copy; here it only names it. rename: the naming
+    model may retitle the copy. Raises ValueError, saying why, when there is nothing to fork."""
+    conv = db.get_conversation(conversation_id)
+    if conv is None or not any(ev["type"] == "user" for ev in db.conversation_events(conversation_id)):
+        raise ValueError("nothing to fork yet: send a message first")
+    # Not written before the first turn reaches the CLI, and the CLI deletes old ones.
+    if not cli_session_exists(conv["session_id"]):
+        raise ValueError("cannot fork: this conversation has no saved session")
+    fork_id = str(uuid.uuid4())
+    # In a thread: a turn's scratch files can be large.
+    await asyncio.to_thread(
+        shutil.copytree, CONVERSATIONS_DIR / conversation_id, CONVERSATIONS_DIR / fork_id, symlinks=True
+    )
+    # No await from here on: the events copied are those of one moment, and so is whether a turn runs.
+    conv = db.get_conversation(conversation_id)
+    events = db.conversation_events(conversation_id)
+    # The copy names its own files, in stored prompts, tool calls and the CLI's history alike.
+    moved = {
+        f"{CONVERSATIONS_DIR.name}/{conversation_id}": f"{CONVERSATIONS_DIR.name}/{fork_id}",
+        f"api/files/{conversation_id}/": f"api/files/{fork_id}/",
+    }
+    session_id, uuids = fork_cli_session(conv["session_id"], conv["resume_at"], moved)
+
+    def copied(stored: str) -> str:
+        for old, new in moved.items():
+            stored = stored.replace(old, new)
+        ev = json.loads(stored)
+        if "msg_id" in ev:
+            # A message the CLI had not written yet is in no session of the copy's: it is no point to rewind to.
+            if ev["msg_id"] in uuids:
+                ev["msg_id"] = uuids[ev["msg_id"]]
+            else:
+                del ev["msg_id"]
+        # The CLI counts the copy's cost from zero, not from what the original had reached.
+        if ev["type"] == "result":
+            ev["total_cost_usd"] = None
+        return json.dumps(ev)
+
+    # Marked in front: the conversation list cuts a long title at its end.
+    origin = conv["title"].removeprefix("Fork: ")
+    if len(origin) > 64:
+        origin = f"{origin[:64]}..."
+    title = f"Fork: {origin} [{' '.join(prompt.split())}]" if prompt else f"Fork: {origin}"
+    db.copy_conversation(
+        conversation_id, fork_id, source=source, user_id=actor.user_id,
+        title=title[:120], session_id=session_id, rewrite=copied,
+    )
+    if rename:
+        db.start_titling(fork_id)
+    note = f'Forked from "{origin}".'
+    if is_running(conversation_id):
+        # The turn is cut here: its questions are answered in the original only, and it gets an end.
+        answered = {ev["id"] for ev in events if ev["type"] == "question_answered"}
+        for ev in events:
+            if ev["type"] == "question" and ev["id"] not in answered:
+                db.append_event(
+                    fork_id, {"type": "question_answered", "id": ev["id"], "answer": None, "status": "cancelled"}
+                )
+        db.append_event(fork_id, {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "errors": None,
+            "result": "",
+            "duration_ms": int((time.time() - RUNS[conversation_id].turn.started_at) * 1000),
+            "num_turns": 0,
+            "usage": None,
+            "total_cost_usd": None,
+            "interrupted": False,
+            "waiting": False,
+        })
+        note += " Its turn was still running and goes on there."
+    db.append_event(fork_id, {"type": "notice", "text": note})
+    return fork_id
 
 
 def load_event_images(conversation_id: str, image_names: list[str]) -> list[dict]:

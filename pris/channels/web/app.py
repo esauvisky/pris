@@ -25,6 +25,7 @@ from pris.core.runtime import (
     check_rewind,
     ensure_conv_dirs,
     follow,
+    fork_conversation,
     is_running,
     load_event_images,
     notify_conversation,
@@ -423,7 +424,31 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
     if body.conversation_id is not None:
         _owned(body.conversation_id, ident)
 
-    if not body.images and not body.files:
+    # /fork [prompt] copies the conversation; the prompt and what is attached then go to the copy as a message.
+    parsed = parse_command(body.message)
+    fork = parsed is not None and parsed[0] == "fork"
+    if fork:
+        if body.conversation_id is None:
+            raise HTTPException(400, "nothing to fork yet: send a message first")
+        args = parsed[1]
+        try:
+            body.conversation_id = await fork_conversation(
+                body.conversation_id, source="web", actor=actor, prompt=args, rename=cfg.titles is not None
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        db.ensure_chat_session(chat_key, body.conversation_id)
+        if not args and not body.images and not body.files:
+
+            async def fork_events():
+                yield {"type": "conversation", "id": body.conversation_id}
+
+            return _sse(fork_events())
+        # With attachments and no words, the command stands as the message's text.
+        body.message = args or body.message
+
+    # A forked prompt is for the model, even one that starts like a command.
+    if not fork and not body.images and not body.files:
         parsed = parse_command(body.message)
         if parsed is not None:
             cmd, args = parsed
@@ -579,6 +604,9 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                 load_prompt("attached-file", path=str(uploads / f["stored"]), name=f["name"]) for f in files
             ),
         )
+
+    if fork:
+        prompt = load_prompt("fork", text=prompt)
 
     # No chat_state row until the first command; model and effort are NULL until /model and /effort set them.
     # None means no override: the turn runs on the web channel's roles.

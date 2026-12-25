@@ -35,6 +35,7 @@ from claude_agent_sdk import (
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
+    fork_session,
 )
 
 from pris.core import db, skills, speculation, status
@@ -86,6 +87,31 @@ def _transcript(session_id: str) -> Path:
 def cli_session_exists(session_id: str) -> bool:
     """Whether the CLI has a transcript for this id, which is what its --resume needs."""
     return _transcript(session_id).is_file()
+
+
+# The SDK's session functions run in this process and find the transcripts through the CLI's own variable.
+os.environ["CLAUDE_CONFIG_DIR"] = str(CLAUDE_CONFIG_DIR)
+
+
+def fork_cli_session(session_id: str, resume_at: str | None, moved: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Copies a CLI session, as it is on disk now, into a new one of its own; resume_at cuts it where a pending
+    rewind would. `moved` maps path fragments to what they are in the copy: the session's own directory is added
+    to it, and the new transcript is rewritten by it. Returns the new session id and the new uuid of every copied
+    message by its old one."""
+    source = _transcript(session_id).with_suffix("")
+    fork_id = fork_session(session_id, up_to_message_id=resume_at).session_id
+    path = _transcript(fork_id)
+    # Subagent transcripts, workflow runs and saved tool outputs are in a directory beside the transcript, made
+    # only by a session that has any.
+    if source.is_dir():
+        shutil.copytree(source, path.with_suffix(""), symlinks=True)
+    moved[f"{source.parent.name}/{session_id}"] = f"{source.parent.name}/{fork_id}"
+    text = path.read_text(encoding="utf-8")
+    for old, new in moved.items():
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+    entries = map(json.loads, text.strip().split("\n"))
+    return fork_id, {e["forkedFrom"]["messageUuid"]: e["uuid"] for e in entries if "forkedFrom" in e}
 
 
 def _saved_cost(session_id: str) -> float:

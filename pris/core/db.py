@@ -4,7 +4,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from threading import local
 from zoneinfo import ZoneInfo
@@ -545,6 +545,45 @@ def delete_events_from(conversation_id: str, from_seq: int) -> None:
                     "INSERT INTO events_fts (conversation_id, role, text, ts) VALUES (?, ?, ?, ?)",
                     (conversation_id, role, indexed, ts),
                 )
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def copy_conversation(
+    source_id: str,
+    conversation_id: str,
+    *,
+    source: str,
+    user_id: str,
+    title: str,
+    session_id: str,
+    rewrite: Callable[[str], str],
+) -> None:
+    """The rows of a /fork: a new conversation with `source_id`'s events, each as `rewrite` gives it back, their
+    search index and the effort and model it froze. All of it or nothing."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        model = _conn.execute("SELECT model FROM conversations WHERE id = ?", (source_id,)).fetchone()["model"]
+        create_conversation(conversation_id, source, user_id, title, model)
+        set_conversation_session(conversation_id, session_id, resume_at=None)
+        rows = _conn.execute("SELECT seq, event FROM events WHERE conversation_id = ?", (source_id,)).fetchall()
+        for row in rows:
+            _conn.execute(
+                "INSERT INTO events (conversation_id, seq, event) VALUES (?, ?, ?)",
+                (conversation_id, row["seq"], rewrite(row["event"])),
+            )
+        _conn.execute(
+            "INSERT INTO events_fts (conversation_id, role, text, ts) "
+            "SELECT ?, role, text, ts FROM events_fts WHERE conversation_id = ?",
+            (conversation_id, source_id),
+        )
+        for table, column in (("conversation_efforts", "effort"), ("conversation_models", "model")):
+            _conn.execute(
+                f"INSERT INTO {table} (conversation_id, {column}) SELECT ?, {column} FROM {table} WHERE conversation_id = ?",
+                (conversation_id, source_id),
+            )
         _conn.execute("COMMIT")
     except BaseException:
         _conn.execute("ROLLBACK")

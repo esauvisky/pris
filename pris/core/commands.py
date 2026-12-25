@@ -27,6 +27,7 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("stop", "Stop current run"),
     ("retry", "Retry or edit last turn"),
     ("btw", "Ask a side question, not saved"),
+    ("fork", "Copy this conversation and go on in the copy"),
     ("model", "Show or switch model"),
     ("effort", "Show or switch effort"),
     ("cron", "List scheduled jobs"),

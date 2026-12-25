@@ -68,6 +68,7 @@ from pris.core.runtime import (
     check_rewind,
     collect_turn_output,
     ensure_conv_dirs,
+    fork_conversation,
     is_running,
     load_event_images,
     notify_conversation,
@@ -133,7 +134,7 @@ def _all_refusal(topics_on: bool, msg: Message, cmd: str) -> str | None:
     no session of its own to stop or retry. None for any other command or place."""
     if not _opens_topic(topics_on, msg):
         return None
-    if cmd in ("stop", "retry", "btw"):
+    if cmd in ("stop", "retry", "btw", "fork"):
         return f"turns run in topics here: send /{cmd} in the topic."
     return None
 
@@ -650,6 +651,99 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         for message_id in await send_answer(bot, msg.chat.id, tid, answer, reply_to=msg.message_id):
             db.add_telegram_message(ck, message_id, conversation_id)
 
+    async def _fork(cur_cfg: Config, msg: Message, user: User, prompt: str) -> None:
+        """/fork [prompt]: copies the session of the replied message or else the chat's, and goes on in the copy: a
+        new topic while topics are on, else this chat, which moves to it. A turn running in the original goes on."""
+        ck = _chat_key(msg)
+        tid = _topic_id(msg)
+        in_topics = msg.chat.type == "private" and topics_on
+        actor = users.actor_for_user(user)
+        async with chat_locks.setdefault(ck, asyncio.Lock()):
+            st = db.get_chat_state(ck)
+            conversation_id = None if st is None else st["active_conversation_id"]
+            if msg.reply_to_message is not None:
+                replied = db.telegram_message_conversation(ck, msg.reply_to_message.message_id)
+                if replied is not None:
+                    conversation_id = replied
+            if conversation_id is None:
+                await reply_plain(bot, msg, "nothing to fork yet: send a message first.")
+                return
+            try:
+                # A topic's name owns its conversation's title.
+                fork_id = await fork_conversation(
+                    conversation_id, source="telegram", actor=actor, prompt=prompt,
+                    rename=cur_cfg.titles is not None and not in_topics,
+                )
+            except ValueError as e:
+                await reply_plain(bot, msg, f"{e}.")
+                return
+            model, effort_override = _overrides(ck)
+            if in_topics:
+                name = db.get_conversation(fork_id)["title"]
+                created = await send_api(bot, CreateForumTopic(chat_id=msg.chat.id, name=name))
+                tid = created.message_thread_id
+                db.upsert_telegram_topic(msg.chat.id, tid, name=name)
+                # The new topic keeps the /model and /effort overrides of the one it was forked from.
+                ck = _key(msg.chat.id, tid)
+                session_number = db.ensure_chat_session(ck, fork_id)
+                db.set_chat_state(ck, active_conversation_id=fork_id, model=model, effort=effort_override)
+                me = await bot.me()
+                await send_api(
+                    bot,
+                    SendMessage(
+                        chat_id=msg.chat.id,
+                        message_thread_id=_topic_id(msg),
+                        text=f'forked into <a href="https://t.me/{me.username}/{tid}">{html.escape(name)}</a>',
+                        parse_mode="HTML",
+                        link_preview_options=LinkPreviewOptions(is_disabled=True),
+                        reply_parameters=ReplyParameters(message_id=msg.message_id, allow_sending_without_reply=True),
+                    ),
+                )
+            else:
+                session_number = db.ensure_chat_session(ck, fork_id)
+                db.set_chat_state(ck, active_conversation_id=fork_id)
+                sent = await send_api(bot, msg.answer(
+                    f"forked: this chat is now in the copy, session {session_number}. The original stays as it was."
+                ))
+                # A reply to this, or to the command, goes to the copy.
+                db.add_telegram_message(ck, sent.message_id, fork_id)
+                db.add_telegram_message(ck, msg.message_id, fork_id)
+            if not prompt:
+                return
+            effort = await decision.turn_effort(
+                cur_cfg, "telegram", fork_id, prompt, model=model, effort=effort_override
+            )
+            quoted = _quoted(msg)
+            started = await start_or_steer(
+                cur_cfg,
+                fork_id,
+                source="telegram",
+                actor=actor,
+                own_chat=msg.chat.type == "private",
+                prompt=_wrap_telegram_prompt(msg.chat.type, user, load_prompt("fork", text=prompt), [], quoted),
+                images=[],
+                user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()}
+                | ({"quoted": quoted} if quoted else {}),
+                model=model,
+                effort=effort,
+            )
+            _collecting[fork_id] += 1
+        try:
+            await deliver_turn_to_chat(
+                bot,
+                cur_cfg,
+                msg.chat.id,
+                tid,
+                started,
+                # The command is in another topic than the copy's.
+                reply_to=None if in_topics else msg.message_id,
+                session_number=session_number,
+                new_session=False,
+                switched_session=not in_topics,
+            )
+        finally:
+            _collecting[fork_id] -= 1
+
     async def _deliver_turn(
         cur_cfg: Config,
         msg: Message,
@@ -734,6 +828,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             return
         if cmd == "btw":
             await _side_question(cur_cfg, msg, user, args)
+            return
+        if cmd == "fork":
+            await _fork(cur_cfg, msg, user, args)
             return
         if cmd == "resume":
             actor = users.actor_for_user(user)
@@ -1019,10 +1116,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 await reply_plain(bot, msg, f"linked: {result.user.name}.")
                 return
 
-        # A /btw under a photo or file would reach the running turn as a message.
+        # A /btw or /fork under a photo or file would reach the running turn as a message.
         command = None if msg.caption is None else parse_command(msg.caption)
-        if command is not None and command[0] == "btw":
-            await reply_plain(bot, msg, "/btw takes text only.")
+        if command is not None and command[0] in ("btw", "fork"):
+            await reply_plain(bot, msg, f"/{command[0]} takes text only.")
             return
 
         ck = _chat_key(msg)
