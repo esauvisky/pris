@@ -6,11 +6,12 @@ import uuid
 
 import pytest
 
-from conftest import write
+from conftest import append, write
 from pris.channels import cron as cron_channel
 from pris.channels import skill_eval
 from pris.core import agent, brain, config, db, runtime, skill_evals, skills, users
 from pris.core.config import (
+    BRAIN_ARCHIVE_DIR,
     BRAIN_DIR,
     DATA_DIR,
     ENV_PATH,
@@ -247,6 +248,47 @@ def test_eval_turns_change_nothing_in_the_brain(fake_run):
     assert not (BRAIN_DIR / "skills/actions/eval-made/SKILL.md").exists()
     notice = db.conversation_events(conversation_id)[0]
     assert notice["type"] == "notice" and "MEMORY.md" in notice["text"]
+
+
+def test_an_eval_turn_keeps_what_a_persons_turn_finished_meanwhile(fake_run):
+    person_id, person = fake_run("web")
+    eval_id, run = fake_run(SKILL_EVAL_CHANNEL)
+    before, head_before = brain.snapshot(BRAIN_DIR), brain.head(BRAIN_DIR)
+    write("skills/actions/rewritten/SKILL.md", "---\nname: rewritten\ndescription: x\n---\n")
+    append("MEMORY.md", "\n- the person's turn\n")
+    (BRAIN_DIR / "IDENTITY.md").unlink()
+    memory = (BRAIN_DIR / "MEMORY.md").read_text()
+    runtime._settle_brain(person_id, person, before, head_before)
+    person.turn.finished = True
+    # The eval turn then writes over one of those files, brings another back and touches one of its own.
+    append("MEMORY.md", "- eval wrote this\n")
+    write("IDENTITY.md", "eval\n")
+    append("SOUL.md", "\neval\n")
+    soul = brain.git(BRAIN_DIR, "show", "HEAD:SOUL.md")
+    after = runtime._settle_brain(eval_id, run, before, head_before)
+    assert (BRAIN_DIR / "skills/actions/rewritten/SKILL.md").is_file()
+    assert (BRAIN_DIR / "MEMORY.md").read_text() == memory
+    assert not (BRAIN_DIR / "IDENTITY.md").exists()
+    assert (BRAIN_DIR / "SOUL.md").read_text() == soul
+    notice = db.conversation_events(eval_id)[0]["text"]
+    assert all(name in notice for name in ("MEMORY.md", "IDENTITY.md", "SOUL.md")) and "rewritten" not in notice
+    # Its next stretch starts from there: a new write is still put back.
+    append("MEMORY.md", "- again\n")
+    runtime._settle_brain(eval_id, run, after, head_before)
+    assert (BRAIN_DIR / "MEMORY.md").read_text() == memory
+
+
+def test_an_eval_turn_keeps_what_an_admin_did_meanwhile(fake_run):
+    append("SOUL.md", "\npending, discarded below\n")
+    conversation_id, run = fake_run(SKILL_EVAL_CHANNEL)
+    before, head_before = brain.snapshot(BRAIN_DIR), brain.head(BRAIN_DIR)
+    append("MEMORY.md", "\n- saved in the panel\n")
+    brain.approve(BRAIN_DIR, ["MEMORY.md"])
+    brain.discard(BRAIN_DIR, ["SOUL.md"], BRAIN_ARCHIVE_DIR)
+    runtime._settle_brain(conversation_id, run, before, head_before)
+    assert brain.pending(BRAIN_DIR) == []
+    assert "saved in the panel" in (BRAIN_DIR / "MEMORY.md").read_text()
+    assert all(e["type"] != "notice" for e in db.conversation_events(conversation_id))
 
 
 def test_eval_conversations_stay_out_of_reflection():

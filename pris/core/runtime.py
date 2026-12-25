@@ -60,6 +60,8 @@ class Run:
         self.told_in_telegram: bool = False
         self.active_tasks: dict[str, dict] = {}
         self.last_tool: str | None = None  # the newest tool call of the main agent
+        # How much of brain.accepted the snapshot its current stretch started from already has.
+        self.brain_seen: int = len(brain.accepted)
         # Live text deltas for a consumer that speaks the reply while it is generated. Never stored.
         self.delta_queues: list[asyncio.Queue] = []
         # User events of the messages steered in from the web chat, and what a stop found the turn had not taken.
@@ -791,16 +793,27 @@ def _settle_brain(conversation_id: str, run: Run, before: str, head_before: str)
     """Ends a stretch of a turn: puts back the brain changes no running turn may make, stores what the stretch
     changed as a brain event, and reports a commit made behind the harness's back. Nothing is committed: the
     changes wait in the admin inbox. Returns the snapshot the next stretch starts from. All turns share one
-    working tree, so a path is kept when any turn still running may change it; that turn's own end checks again."""
+    working tree, so a path is kept when any turn still running may change it; that turn's own end checks again.
+    What another turn or an admin finished changing during the stretch (brain.accepted) is kept as it was then."""
     def is_allowed(rel: str) -> bool:
         return any(_turn_may_change(r.turn, rel) for r in RUNS.values() if r is run or not r.turn.finished)
 
     with brain.lock:
-        changed = brain.changes_between(BRAIN_DIR, before, brain.snapshot(BRAIN_DIR))
-        reverted = () if changed is None else tuple(rel for rel in changed.files if not is_allowed(rel))
-        brain.restore(BRAIN_DIR, before, reverted)
+        now = brain.snapshot(BRAIN_DIR)
+        accepted = {rel: tree for tree, files in brain.accepted[run.brain_seen:] for rel in files}
+        reverted: list[str] = []
+        for tree in dict.fromkeys((before, *accepted.values())):
+            changed = brain.changes_between(BRAIN_DIR, tree, now)
+            files = () if changed is None else changed.files
+            wrong = [rel for rel in files if accepted.get(rel, before) == tree and not is_allowed(rel)]
+            brain.restore(BRAIN_DIR, tree, wrong)
+            reverted += wrong
         after = brain.snapshot(BRAIN_DIR)
         kept = brain.changes_between(BRAIN_DIR, before, after)
+        own = () if kept is None else tuple(rel for rel in kept.files if _turn_may_change(run.turn, rel))
+        if own:
+            brain.accepted.append((after, own))
+        run.brain_seen = len(brain.accepted)
         head_now = brain.head(BRAIN_DIR)
     skills.sync_workspace_skills()
     if not run.turn.finished:
@@ -843,7 +856,9 @@ async def _drive(conversation_id: str, run: Run) -> None:
                     push.notify(conversation_id, f"Question: {push.one_line(question['question'])}{suffix}")
             await asyncio.sleep(_QUESTION_WATCH_INTERVAL)
 
-    before = brain.snapshot(BRAIN_DIR)
+    with brain.lock:
+        before = brain.snapshot(BRAIN_DIR)
+        run.brain_seen = len(brain.accepted)
     head_before = brain.head(BRAIN_DIR)
     out_dir = run.turn.conversation / "out"
     out_seen = _out_snapshot(out_dir)

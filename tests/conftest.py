@@ -93,7 +93,7 @@ def fake_run():
     def make(channel: str):
         conversation_id = str(uuid.uuid4())
         db.create_conversation(conversation_id, channel, "x", "probe", "m")
-        run = types.SimpleNamespace(turn=types.SimpleNamespace(channel=channel, finished=False))
+        run = types.SimpleNamespace(turn=types.SimpleNamespace(channel=channel, finished=False), brain_seen=len(brain.accepted))
         runtime.RUNS[conversation_id] = run
         return conversation_id, run
     return make

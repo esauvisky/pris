@@ -13,6 +13,9 @@ import uuid
 lock = threading.RLock()
 # The newest commit the harness itself made in this process. None: it has made none yet.
 own_head: str | None = None
+# What this process accepted into the working tree, oldest first: (tree or commit, the paths accepted as they are in
+# it). A contained turn that runs meanwhile puts a path back to its newest accepted version, not to an older one.
+accepted: list[tuple[str, tuple[str, ...]]] = []
 
 PERSONA_FILES: tuple[str, ...] = ("IDENTITY.md", "SOUL.md", "MEMORY.md")
 REFLECT_ALLOWED_FILES: frozenset[str] = frozenset({"MEMORY.md"})
@@ -110,7 +113,9 @@ def _own_commit(brain_dir: Path) -> BrainCommit:
     """The commit the harness just made, remembered so a turn can tell it from a commit made behind its back."""
     global own_head
     own_head = _head_sha(brain_dir)
-    return _read_commit(brain_dir, own_head)
+    committed = _read_commit(brain_dir, own_head)
+    accepted.append((committed.commit, committed.files))
+    return committed
 
 
 def _read_commit(brain_dir: Path, sha: str) -> BrainCommit:
@@ -293,6 +298,7 @@ def discard(brain_dir: Path, paths: Sequence[str], archive_dir: Path) -> Path:
         patch_path = archive_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.patch"
         patch_path.write_text(pending_patch(brain_dir, paths), encoding="utf-8")
         restore(brain_dir, "HEAD", paths)
+        accepted.append((_head_sha(brain_dir), tuple(paths)))
         return patch_path
 
 
