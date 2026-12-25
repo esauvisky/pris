@@ -2141,7 +2141,7 @@ function queuedRow(item) {
     };
     meta.append(btn);
   }
-  if (attached.length > 0) li.dataset.attached = ""; // sent now, it would cancel a waiting question (style.css)
+  if (item.images.length > 0 || item.files.length > 0) li.dataset.attached = ""; // sent now, it would cancel a waiting question (style.css)
   li.append(text, meta);
   return li;
 }
