@@ -1131,10 +1131,11 @@ class Turn {
         optionsWrap.append(row);
       }
       // As native radios and checkboxes in a form: the arrows move between the options (picking, where Send is what
-      // answers), and Enter sends what is chosen.
+      // answers), and Enter sends what is chosen. With previews, Enter on an option not picked yet is a press: it picks.
       optionsWrap.onkeydown = (e) => {
         if (!e.target.matches(".choice-pick") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-        if (e.key === "Enter" && sendPicked !== null && !sendPicked.disabled) {
+        const picks = previewed && !e.target.closest(".choice").classList.contains("picked");
+        if (e.key === "Enter" && sendPicked !== null && !sendPicked.disabled && !picks) {
           e.preventDefault();
           if (!e.repeat) sendPicked.click();
           return;
@@ -1251,6 +1252,12 @@ class Turn {
     const typed = rec.inputEl.value.trim() !== "";
     const picks = this.picked(qid).length;
     rec.sendBtn.disabled = !typed || (rec.previewed && picks > 0);
+    // Options with previews are one Tab stop, as a radio group: the picked one, or the first. The arrows move among them.
+    if (rec.previewed) {
+      const all = [...rec.optionsWrap.querySelectorAll(".choice-pick")];
+      const stop = Math.max(all.findIndex((b) => b.closest(".choice").classList.contains("picked")), 0);
+      all.forEach((b, i) => { b.tabIndex = i === stop ? 0 : -1; });
+    }
     if (rec.sendPicked === null) return;
     const n = picks + (rec.multi && typed ? 1 : 0);
     rec.sendPicked.disabled = n === 0;
