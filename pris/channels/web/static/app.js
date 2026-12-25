@@ -4428,7 +4428,12 @@ async function answerFromRail(conversationId, qid, answer, box) {
 
 // Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page
 // is in view, and at once when it comes back into view.
-setInterval(() => { if (!document.hidden && me !== null && me.linked && historyFetching === 0) { loadHistory(); catchUp(drawnActivity); } }, 5000);
+setInterval(() => {
+  if (document.hidden || me === null || !me.linked) return;
+  // A slow list gets no second request, which would drop its answer; the open conversation is looked at all the same.
+  if (historyFetching === 0) loadHistory();
+  catchUp(drawnActivity);
+}, 5000);
 setInterval(() => { if (!document.hidden && me !== null && me.linked) loadModelLine(); }, 15000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && me !== null && me.linked) loadHistory(); });
 
