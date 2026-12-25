@@ -3074,7 +3074,13 @@ function railRow(c) {
     b.append(sn);
   }
   b.append(d);
-  b.onclick = () => openConversation(c.id);
+  // A modified or a middle click opens the conversation in a new tab, as on a link.
+  const openTab = () => window.open(`/c/${c.id}`, "_blank");
+  b.onclick = (e) => (e.ctrlKey || e.metaKey || e.shiftKey ? openTab() : openConversation(c.id));
+  b.onauxclick = (e) => { if (e.button === 1) openTab(); };
+  // Ctrl/Cmd+Enter opens a link this way; a button gets no click from it (Shift+Enter does click).
+  b.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) openTab(); };
+  b.onmousedown = (e) => { if (e.button === 1) e.preventDefault(); }; // else the list starts to autoscroll
   const star = document.createElement("button");
   star.type = "button";
   star.className = "star";
@@ -3854,6 +3860,22 @@ linkBtn.onclick = async () => {
   }
 };
 document.getElementById("link-close").onclick = () => linkDialog.close();
+
+// ---------- clicks outside a dialog ----------
+
+// A click or a tap outside a dialog closes it, as Esc does; the name prompt stays, since nothing works without a
+// session. A .sheet has padding, where the dialog is a click's target too: outside means off its box. The press has to
+// start out there as well, or a selection dragged out of the dialog would close it.
+let pressedOutside = null; // the dialog the last press started outside of; null: it started elsewhere
+
+function outsideSheet(e) {
+  if (!e.target.matches("dialog.sheet:not(#name-dialog)")) return false;
+  const box = e.target.getBoundingClientRect();
+  return e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+}
+
+document.addEventListener("pointerdown", (e) => { pressedOutside = outsideSheet(e) ? e.target : null; });
+document.addEventListener("click", (e) => { if (e.target === pressedOutside && outsideSheet(e)) e.target.close(); });
 
 // ---------- image viewer ----------
 
