@@ -56,7 +56,8 @@ function focusPrompt() {
 }
 
 let current = null;   // conversation id
-let opening = null;   // conversation asked for and still loading; null otherwise
+let opening = null;   // conversation asked for and not read yet: loading, or its load failed; null otherwise
+let unloaded = false; // the thread does not show `current` yet, so the server is told nothing about it
 let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
 let editingTurn = null; // Turn whose inline prompt or answer editor is open; null otherwise
@@ -2362,6 +2363,7 @@ async function openConversation(id) {
     setBusy(false);
     thread.replaceChildren();
     renderQueue([]);
+    unloaded = true;
     setConversation(id);
     restoreDraft();
     focusPrompt();
@@ -2376,7 +2378,20 @@ async function openConversation(id) {
     if (!r.ok && r.status !== 404) throw new Error(`conversation ${id}: HTTP ${r.status}`);
     if (r.ok) data = await r.json();
   } catch (err) {
-    if (opening === id) opening = null;
+    if (opening === id && !unloaded) opening = null; // a reload: what was read before stays on screen
+    else if (opening === id) {
+      // opening stays set: nothing is sent into a conversation whose history is not on screen.
+      const note = document.createElement("div");
+      note.className = "failure";
+      note.setAttribute("role", "alert");
+      note.innerHTML = "<strong>Could not load this conversation</strong><pre></pre>";
+      note.lastElementChild.textContent = `${err}\nOpen it again from History.`;
+      thread.replaceChildren(note);
+      modelRequest++;
+      modelLine.hidden = true;
+      closeNav();
+      transition(() => setEmpty(false));
+    }
     syncSend();
     throw err;
   }
@@ -2386,7 +2401,8 @@ async function openConversation(id) {
   const { events, running, queued, starting } = data;
   editingTurn = null;
   detach();
-  if (!switched) setConversation(id);
+  unloaded = false;
+  setConversation(id);
   syncSend();
   renderQueue(queued);
   thread.replaceChildren();
@@ -2422,6 +2438,7 @@ async function openConversation(id) {
 
 function reset() {
   opening = null;
+  unloaded = false;
   editingTurn = null;
   detach();
   setConversation(null);
@@ -2744,7 +2761,7 @@ async function postView(id, visible) {
 }
 
 async function reportView() {
-  const id = document.visibilityState === "visible" ? current : null;
+  const id = document.visibilityState === "visible" && !unloaded ? current : null;
   const before = onScreen;
   onScreen = id;
   if (id !== null) await postView(id, true);
@@ -4108,7 +4125,7 @@ function drawModel(el, prefix, m) {
 
 async function loadModelLine() {
   // A browser that is not linked to an account has no chat to describe.
-  if (me === null || !me.linked) return;
+  if (me === null || !me.linked || unloaded) return;
   const request = ++modelRequest;
   const id = current;
   const r = await call(`/api/active-model${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
