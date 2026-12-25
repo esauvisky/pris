@@ -79,6 +79,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `GET /api/conversations` adds each row's `state` (`app._with_state`): `needs_you` while a pending question waits in it, `running` while a turn runs, else `idle`. The rail lists `needs_you` rows first under "Needs you · N" (magenta), marks running rows with a pulsing dot, shows the last activity time of the rest, and reloads every 15 s while the page is visible. Admin `#status` already lists what waits.
 - `?q=` searches (`db.search_conversations`, shared with admin `#history`): message text through `events_fts`, plus titles containing every word, newest activity first; a message hit shows its snippet with the words in bold.
 - Unsent composer text is kept per conversation in `localStorage` (`pris.draft.<id>`, `pris.draft.new` for the empty chat) and cleared on send. Attachments are not kept.
+- Keyboard shortcuts: `SHORTCUTS` in `app.js` is both the key matching and the help dialog (`?` outside a field, `Alt+/`, or the rail's Shortcuts link, hidden on coarse pointers); a new shortcut is one entry there. Keys match Claudio's; none fires while a dialog is open.
 - Code blocks in answers (web and admin `#history`) get a Copy button, and a finished turn a Copy answer link with the answer's markdown; both exist only in a secure context, where the clipboard API does.
 
 ## Conversation Titles

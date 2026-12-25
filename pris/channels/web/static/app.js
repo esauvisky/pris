@@ -27,6 +27,7 @@ const browserBtn = document.getElementById("browser-btn");
 const adminBtn = document.getElementById("admin-btn");
 
 let current = null;   // conversation id
+let opening = null;   // conversation asked for and still loading; null otherwise
 let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
 let editingTurn = null; // Turn whose inline prompt or answer editor is open; null otherwise
@@ -1740,11 +1741,14 @@ async function saveAnswer(turn, answer, form, message) {
 }
 
 async function openConversation(id) {
+  opening = id;
   const r = await call(`/api/conversations/${id}`);
   // 404: not this person's conversation (a link from somebody else, or one from before a sign-out).
   if (r.status === 404) { reset(); return; }
   if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
   const { events, running } = await r.json();
+  if (opening !== id) return; // another conversation, or a new chat, was asked for meanwhile
+  opening = null;
   editingTurn = null;
   detach();
   setConversation(id);
@@ -1775,10 +1779,12 @@ async function openConversation(id) {
   const lastSeq = events.length > 0 ? events[events.length - 1].seq : 0;
   const tail = await call(`/api/conversations/${id}/events?after=${lastSeq}`, { signal: controller.signal });
   if (!tail.ok) throw new Error(`conversation ${id} events: HTTP ${tail.status}`);
+  if (current !== id) { controller.abort(); return; } // left while the tail was on its way
   await watch(tail, turn, controller);
 }
 
 function reset() {
+  opening = null;
   editingTurn = null;
   detach();
   setConversation(null);
@@ -2154,6 +2160,7 @@ function railRow(c) {
   const li = document.createElement("li");
   const b = document.createElement("button");
   b.type = "button";
+  b.dataset.id = c.id;
   b.dataset.state = c.state;
   b.setAttribute("aria-current", String(c.id === current));
   const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
@@ -2299,6 +2306,19 @@ historySearch.oninput = () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { historyQuery = historySearch.value.trim(); loadHistory(); }, 250);
 };
+// Esc clears the search; on an empty one it goes back to the message.
+historySearch.onkeydown = (e) => {
+  if (e.key !== "Escape" || e.isComposing) return;
+  e.preventDefault();
+  if (historySearch.value !== "") {
+    e.stopPropagation(); // the rail stays open
+    historySearch.value = "";
+    historySearch.oninput();
+    return;
+  }
+  historySearch.blur();
+  input.focus();
+};
 document.getElementById("nav-scrim").onclick = closeNav;
 document.getElementById("new-btn").onclick = reset;
 shareBtn.onclick = async () => {
@@ -2310,6 +2330,101 @@ const mark = document.getElementById("mark");
 mark.onanimationend = () => mark.classList.remove("spin");
 mark.onclick = () => mark.classList.add("spin");
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNav(); });
+
+// ---------- keyboard shortcuts ----------
+
+const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+const MOD = MAC ? "Cmd" : "Ctrl";
+const narrow = matchMedia("(max-width: 860px)"); // the width below which the rail is a drawer
+const keysDialog = document.getElementById("keys-dialog");
+
+function modMatch(e, key) {
+  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === key;
+}
+
+// On macOS, Option with a key can type a symbol into e.key, so the physical key is matched there too.
+function altMatch(e, key, code) {
+  return e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === key || (MAC && e.code === code));
+}
+
+function isEditable(el) {
+  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
+}
+
+function searchConversations() {
+  if (narrow.matches && !body.classList.contains("nav-open")) menuBtn.click();
+  historySearch.focus();
+  historySearch.select();
+}
+
+// Through the rows the rail shows, top to bottom. With none of them open, down starts at the first and up at the last.
+function stepConversation(step) {
+  const rows = [...historyList.querySelectorAll("button")];
+  const open = opening !== null ? opening : current;
+  const at = rows.findIndex((row) => row.dataset.id === open);
+  const next = at === -1 && step < 0 ? rows.length - 1 : at + step;
+  if (next < 0 || next >= rows.length) return;
+  rows[next].scrollIntoView({ block: "nearest" });
+  rows[next].click();
+}
+
+function toggleShortcuts() {
+  if (keysDialog.open) keysDialog.close();
+  else keysDialog.showModal();
+}
+
+// One entry per line of the help dialog; an entry with `match` is also what those keys run.
+const SHORTCUTS = [
+  { keys: ["Enter"], label: "Send message" },
+  { keys: ["Shift", "Enter"], label: "New line" },
+  {
+    keys: [MOD, "K"], label: "Search conversations (Esc clears, then back to message)",
+    match: (e) => modMatch(e, "k"), run: searchConversations,
+  },
+  { keys: ["Alt", "N"], label: "New chat", match: (e) => altMatch(e, "n", "KeyN"), run: reset },
+  {
+    keys: ["Alt", "↑ / ↓"], label: "Previous / next conversation",
+    match: (e) => altMatch(e, "arrowup", "ArrowUp") || altMatch(e, "arrowdown", "ArrowDown"),
+    run: (e) => stepConversation(e.key === "ArrowUp" ? -1 : 1),
+  },
+  {
+    keys: [MOD, "B"], label: "Show or hide conversations (narrow window)",
+    match: (e) => narrow.matches && modMatch(e, "b"), run: () => menuBtn.click(),
+  },
+  {
+    keys: ["Alt", "/"], label: "Keyboard shortcuts (or ? outside a field)",
+    match: (e) => altMatch(e, "/", "Slash") || (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditable(e.target)),
+    run: toggleShortcuts,
+  },
+];
+
+for (const { keys, label } of SHORTCUTS) {
+  const row = document.createElement("div");
+  const term = document.createElement("dt");
+  term.textContent = label;
+  const combo = document.createElement("dd");
+  combo.append(...keys.map((key) => {
+    const cap = document.createElement("kbd");
+    cap.textContent = key;
+    return cap;
+  }));
+  row.append(term, combo);
+  document.getElementById("keys-list").append(row);
+}
+historySearch.title = `Search conversations (${MOD}+K)`;
+document.getElementById("keys-btn").onclick = toggleShortcuts;
+document.getElementById("keys-close").onclick = toggleShortcuts;
+
+document.addEventListener("keydown", (e) => {
+  // A field that used the key itself (the arrows of the command list) keeps it.
+  if (e.defaultPrevented || e.isComposing) return;
+  const shortcut = SHORTCUTS.find((entry) => "match" in entry && entry.match(e));
+  if (shortcut === undefined) return;
+  // A dialog owns the keyboard; only the help's own keys still close the help.
+  if (document.querySelector("dialog[open]") !== null && !(keysDialog.open && shortcut.run === toggleShortcuts)) return;
+  e.preventDefault();
+  shortcut.run(e);
+});
 window.addEventListener("resize", measureDock);
 // A phone that comes back to the page may hold a stream that silently stopped: reload the running turn.
 document.addEventListener("visibilitychange", () => {

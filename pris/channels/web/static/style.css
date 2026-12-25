@@ -467,6 +467,12 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   padding: .7rem 0; border-radius: var(--r-ctl); background: var(--d1); border: 1px solid var(--d1-line);
   font: 700 1.7rem/1 var(--mono); letter-spacing: .28em; text-indent: .28em; text-align: center; user-select: all;
 }
+#keys-dialog { width: min(30rem, calc(100vw - 2rem)); }
+#keys-list { margin: 0; }
+#keys-list div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--row-rule); }
+#keys-list div:first-child { border-top: 0; }
+#keys-list dd { flex: none; display: flex; gap: 4px; margin: 0; }
+#keys-list kbd { padding: 1px 7px; border: 1px solid var(--ctl-line); border-radius: var(--r-ctl); background: var(--code-bg); font: .8125rem/1.5 var(--mono); white-space: nowrap; }
 
 /* /btw: a side chat over the conversation, gone when it closes */
 #btw-dialog { width: min(44rem, calc(100vw - 1.5rem)); max-height: min(86dvh, 48rem); padding: 0; overflow: hidden; }
@@ -521,6 +527,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   .turn-body { padding: 8px 14px 14px; }
 }
 @media (pointer: coarse) {
+  #keys-btn { display: none; } /* no keyboard to advertise shortcuts for */
   #attach, #send, #stop { width: 44px; height: 44px; }
   #new-btn, #history button { min-height: 44px; }
   .edit-btn { width: 38px; height: 38px; opacity: .75; }
