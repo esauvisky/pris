@@ -15,7 +15,7 @@ from pris.core.config import (
     model_efforts,
     snap_effort,
 )
-from pris.core.runtime import RUNS, is_running, load_event_images, rewind_conversation, stop_turn
+from pris.core.runtime import RUNS, is_running, label_images, load_event_images, rewind_conversation, stop_turn
 from pris.core.users import Actor
 
 # Matches "/cmd", "/cmd@bot", "/cmd args" without matching filesystem paths like "/root/pris/config.json".
@@ -323,6 +323,10 @@ async def execute_command(
         }
         if new_text is None and "tg_message_id" in ev:
             user_event["tg_message_id"] = ev["tg_message_id"]
+        if "image_numbers" in ev:
+            user_event["image_numbers"] = ev["image_numbers"]
+            if new_text is not None:
+                prompt = label_images(prompt, user_event)
         # A Telegram prompt that replied to something keeps that quote.
         if "quoted" in ev:
             user_event["quoted"] = ev["quoted"]

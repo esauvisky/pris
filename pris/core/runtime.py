@@ -320,12 +320,29 @@ async def stop_turn(conversation_id: str) -> bool:
     return True
 
 
+def message_view(user_event: dict) -> dict:
+    """A waiting message as the web chat lists it and takes it back."""
+    view = {k: user_event[k] for k in ("text", "images", "files")}
+    # Only a message of the web composer numbers its images.
+    if "image_numbers" in user_event:
+        view["image_numbers"] = user_event["image_numbers"]
+    return view
+
+
 def queue_view(conversation_id: str) -> list[dict]:
     """What waits in the conversation, as the web chat lists it."""
     return [
-        {"id": q["id"], "held": q["held"]} | {k: q["user_event"][k] for k in ("text", "images", "files")}
+        {"id": q["id"], "held": q["held"]} | message_view(q["user_event"])
         for q in db.queued_messages(conversation_id)
     ]
+
+
+def label_images(prompt: str, user_event: dict) -> str:
+    """The prompt of a web message, naming its images by the tokens the composer wrote into the text for them."""
+    if "image_numbers" not in user_event:
+        return prompt
+    labels = ", ".join(f"[Image #{n}]" for n in user_event["image_numbers"])
+    return load_prompt("attached-images", text=prompt, labels=labels)
 
 
 def is_starting(conversation_id: str) -> bool:
@@ -367,8 +384,10 @@ async def send_queued(queued: dict, *, send_now: bool) -> Started | None:
     model = None if st is None else st["model"]
     effort = None if st is None else st["effort"]
     if not is_running(conversation_id):
+        # Attachments sent with no words have only the prompt to go by.
+        message = user_event["text"] if user_event["text"] else queued["prompt"]
         effort = await decision.turn_effort(
-            cfg, queued["source"], conversation_id, user_event["text"], model=model, effort=effort
+            cfg, queued["source"], conversation_id, message, model=model, effort=effort
         )
     started = await start_or_steer(
         cfg,
@@ -957,11 +976,15 @@ async def start_or_steer(
         profile = replace(profile, effort=main_effort, subagent=replace(profile.subagent, effort=sub_effort))
 
     if db.get_conversation(conversation_id) is None:
+        name = user_event["text"] if title is None else title
+        # A message of attachments alone has no words to be named by.
+        if title is None and not name:
+            name = ", ".join(f["name"] for f in user_event["files"]) if user_event["files"] else "Image"
         db.create_conversation(
             conversation_id,
             source=source,
             user_id=actor.user_id,
-            title=(user_event["text"] if title is None else title)[:120],
+            title=name[:120],
             model=profile.model,
         )
         # A conversation given no title of its own (not a topic, job or hook) is named by the model while titles is on.

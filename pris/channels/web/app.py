@@ -32,7 +32,9 @@ from pris.core.runtime import (
     fork_conversation,
     is_running,
     is_starting,
+    label_images,
     load_event_images,
+    message_view,
     notify_conversation,
     queue_view,
     rewind_conversation,
@@ -50,11 +52,13 @@ EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg"}
 class ImageIn(BaseModel):
     media_type: Literal["image/png", "image/jpeg"]
     data: str
+    number: int | None = None  # of its [Image #n] token in the message
 
 
 class FileIn(BaseModel):
     name: str = Field(max_length=200)
     data: str
+    number: int | None = None  # of its [File #n: name] token in the message
 
 
 class ChatIn(BaseModel):
@@ -585,6 +589,10 @@ async def edit_message(
         )
     if rewound.is_first_turn:
         db.set_conversation_title(conversation_id, new_text[:120])
+    user_event = {"type": "user", "text": new_text, "images": list(ev["images"]), "files": files, "at": time.time()}
+    if "image_numbers" in ev:
+        user_event["image_numbers"] = ev["image_numbers"]
+    prompt = label_images(prompt, user_event)
 
     started = await start_or_steer(
         cfg,
@@ -594,13 +602,7 @@ async def edit_message(
         actor=actor,
         prompt=prompt,
         images=images,
-        user_event={
-            "type": "user",
-            "text": new_text,
-            "images": list(ev["images"]),
-            "files": files,
-            "at": time.time(),
-        },
+        user_event=user_event,
         model=None if st is None else st["model"],
         effort=effort,
     )
@@ -652,7 +654,7 @@ async def remove_queued(conversation_id: str, queued_id: int, ident: WebIdentity
     db.delete_queued(queued_id)
     notify_conversation(conversation_id)
     # What was removed goes back to the page, which puts it in the composer to edit.
-    removed = {k: queued["user_event"][k] for k in ("text", "images", "files")}
+    removed = message_view(queued["user_event"])
     return {"removed": removed, "items": queue_view(conversation_id)}
 
 
@@ -883,9 +885,13 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> R
         suffix = Path(file.name).suffix
         name = uuid.uuid4().hex + (suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix) else "")
         (uploads / name).write_bytes(base64.b64decode(file.data, validate=True))
-        files.append({"name": file.name, "stored": name})
+        files.append({"name": file.name, "stored": name} | ({} if file.number is None else {"number": file.number}))
+    numbers = [image.number for image in body.images if image.number is not None]
 
     prompt = body.message
+    # An image sent with no words still needs some for the model. Files name themselves.
+    if body.images and not body.files and not prompt:
+        prompt = load_prompt("photo-no-caption")
     if files:
         prompt = load_prompt(
             "attached-files",
@@ -895,6 +901,10 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> R
             ),
         )
 
+    user_event = {"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()}
+    if numbers:
+        user_event["image_numbers"] = numbers
+    prompt = label_images(prompt, user_event)
     if fork:
         prompt = load_prompt("fork", text=prompt)
     if body.queue:
@@ -908,7 +918,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> R
             chat_key=chat_key,
             own_chat=True,
             prompt=prompt,
-            user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},
+            user_event=user_event,
         )
         return JSONResponse({"items": queue_view(conversation_id), "idle": idle})
 
@@ -920,7 +930,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> R
     # A message steered into a running turn keeps that turn's model and effort.
     if not is_running(conversation_id):
         effort = await decision.turn_effort(
-            cfg, "web", body.conversation_id, body.message, model=model, effort=effort
+            cfg, "web", body.conversation_id, body.message if body.message else prompt, model=model, effort=effort
         )
 
     started = await start_or_steer(
@@ -930,8 +940,8 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> R
         own_chat=True,
         actor=actor,
         prompt=prompt,
-        images=[image.model_dump() for image in body.images],
-        user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},
+        images=[image.model_dump(exclude={"number"}) for image in body.images],
+        user_event=user_event,
         model=model,
         effort=effort,
     )

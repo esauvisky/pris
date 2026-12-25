@@ -221,6 +221,7 @@ body:not(.empty) #dock {
 #stop svg { width: 15px; height: 15px; }
 
 /* Queue stands with Stop: only while a turn runs */
+#queue-btn:disabled { opacity: .35; cursor: default; }
 #queue-btn {
   flex: none; height: 2.375rem; padding: 0 13px; border: 1px solid var(--ctl-line); border-radius: var(--r-ctl);
   background: var(--white); color: var(--ink); font-size: .875rem; font-weight: 600;
@@ -700,7 +701,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .turn > summary:hover .edit-btn, .turn > summary:focus-within .edit-btn, .edit-btn:focus-visible { opacity: 1; }
   .shots a:hover img { box-shadow: 0 0 0 1px var(--ink); }
   .steps-toggle:hover, .queued-meta button:hover:not(:disabled) { text-decoration-color: var(--ink); }
-  #queue-btn:hover { background: var(--d1); border-color: var(--ink); }
+  #queue-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
 }
 
 /* No hover to reveal them: a message's time and actions wait off the card's right edge, and take no room until the

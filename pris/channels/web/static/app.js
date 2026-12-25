@@ -9,6 +9,7 @@ const attachBtn = document.getElementById("attach");
 const pasteBtn = document.getElementById("paste");
 const stopBtn = document.getElementById("stop");
 const queueBtn = document.getElementById("queue-btn");
+const sendBtn = document.getElementById("send");
 const queueList = document.getElementById("queued");
 const filesInput = document.getElementById("files");
 const historyList = document.getElementById("history");
@@ -59,7 +60,11 @@ let opening = null;   // conversation asked for and still loading; null otherwis
 let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
 let editingTurn = null; // Turn whose inline prompt or answer editor is open; null otherwise
-let attachments = []; // waiting in the composer: {kind: "image", media_type, data (base64), url} or {kind: "file", name, data}
+// The composer's tray, that of the draft trayKey: {id, number, kind: "image", media_type, data (base64)} or
+// {id, number, kind: "file", name, data}.
+let attachments = [];
+let trayKey = null;        // null while the tray of the draft on screen is being read
+const attaching = new Set(); // batches whose files are still being read: {key, entries}
 let commands = [];    // slash commands, {name, description, hint}; empty until /api/commands has answered
 let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
 let menuAt = 0;       // highlighted row of the menu
@@ -94,6 +99,7 @@ const SHARE_TARGETS = 20; // recent conversations a share can go to
 const FOLLOW_PX = 120; // this near the bottom the view follows the end, and keeps to it when the composer grows
 // What the browser can redraw and the model can see; any other file goes to the agent as a file.
 const RASTER = /^image\/(png|jpeg|webp|gif)$/;
+const LIMITS = `A message takes at most ${MAX_IMAGES} images and ${MAX_FILES} files.`;
 // The server's own test for a slash command: pris.core.commands.COMMAND_RE (with no attachments).
 const COMMAND_RE = /^\/[A-Za-z0-9_]+(?:@\S+)?(?:\s|$)/;
 
@@ -186,6 +192,13 @@ function showPickedPreview(optionsWrap) {
 
 // kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
 function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
+
+// A message in words: its text and what is attached to it.
+function said(text, images, files) {
+  const attached = files.map((f) => f.name);
+  if (images > 0) attached.unshift(`${images} ${images === 1 ? "image" : "images"}`);
+  return [text, attached.join(", ")].filter((part) => part !== "").join(" · ");
+}
 
 // Writes text to the clipboard and says so on the button for a moment.
 async function copyText(btn, text) {
@@ -593,7 +606,7 @@ class Turn {
     this.asked = true;
     this.text = ev.text;
     this.seq = ev.seq;
-    this.$(".q").textContent = ev.text;
+    this.$(".q").textContent = ev.text === "" ? said("", ev.images.length, ev.files) : ev.text;
     this.setWhen(ev.at);
     this.$(".edit-btn").hidden = false;
     delete this.el.dataset.command;
@@ -1669,7 +1682,8 @@ function collapseAll() {
   for (const t of thread.querySelectorAll(".turn")) t.open = false;
 }
 
-// Unsent text is kept per conversation on this device ("new" for the empty chat) until it is sent.
+// Unsent text and attachments are kept per conversation on this device ("new" for the empty chat) until sent: the text
+// in localStorage, the attachments, which do not fit there, in IndexedDB.
 function draftKey(id = current) { return `pris.draft.${id === null ? "new" : id}`; }
 
 function saveDraft() {
@@ -1681,8 +1695,86 @@ function restoreDraft() {
   const draft = localStorage.getItem(draftKey());
   // null: nothing was left unsent in this conversation.
   input.value = draft === null ? "" : draft;
+  attachments = [];
+  trayKey = null;
+  changeTray(draftKey());
+  renderTray();
   syncMenu();
   fitInput();
+}
+
+// Changes the text of a draft, on screen or not.
+function editDraft(key, edit) {
+  if (key === draftKey()) {
+    input.value = edit(input.value);
+    saveDraft();
+    syncMenu();
+    fitInput();
+    return;
+  }
+  const draft = localStorage.getItem(key);
+  const text = edit(draft === null ? "" : draft);
+  if (text === "") localStorage.removeItem(key);
+  else localStorage.setItem(key, text);
+}
+
+const trayDb = new Promise((resolve, reject) => {
+  const request = indexedDB.open("pris", 1);
+  request.onupgradeneeded = () => request.result.createObjectStore("trays");
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+// Reads the tray of a draft, stores what change makes of it and shows it when that draft is on screen. Each call is
+// one transaction, and they run one after another in the order asked: two changes never cross.
+async function changeTray(key, change) {
+  const transaction = (await trayDb).transaction("trays", "readwrite");
+  const store = transaction.objectStore("trays");
+  let items;
+  await new Promise((resolve, reject) => {
+    const read = store.get(key);
+    read.onsuccess = () => {
+      items = read.result === undefined ? [] : read.result;
+      if (change === undefined) return;
+      items = change(items);
+      if (items.length === 0) store.delete(key);
+      else store.put(items, key);
+    };
+    transaction.oncomplete = resolve;
+    transaction.onabort = () => reject(transaction.error);
+  });
+  if (key === draftKey()) {
+    attachments = items;
+    trayKey = key;
+    renderTray();
+  }
+  return items;
+}
+
+// The new chat got its id: what was typed and attached while it had none goes with it.
+function adoptDraft(id) {
+  const from = draftKey(null);
+  const to = draftKey(id);
+  const text = localStorage.getItem(from);
+  if (text !== null) {
+    localStorage.setItem(to, text);
+    localStorage.removeItem(from);
+  }
+  for (const batch of attaching) if (batch.key === from) batch.key = to;
+  if (trayKey === from) trayKey = to;
+  let moved;
+  changeTray(from, (items) => { moved = items; return []; });
+  changeTray(to, () => moved);
+}
+
+// There is something to send and all of it is here: the conversation loaded, its tray read, no file still on its way.
+function canSend() {
+  return opening === null && trayKey === draftKey() && ![...attaching].some((batch) => batch.key === trayKey)
+    && (input.value.trim() !== "" || attachments.length > 0);
+}
+
+function syncSend() {
+  sendBtn.disabled = queueBtn.disabled = !canSend();
 }
 
 // The end of the thread stands above the composer, in a visible page, without the rail over it.
@@ -1750,9 +1842,7 @@ function queuedRow(item) {
   const li = document.createElement("li");
   const text = document.createElement("p");
   text.className = "queued-text";
-  const attached = item.files.map((f) => f.name);
-  if (item.images.length > 0) attached.unshift(`${item.images.length} ${item.images.length === 1 ? "image" : "images"}`);
-  text.textContent = [item.text, attached.join(", ")].filter((part) => part !== "").join(" · ");
+  text.textContent = said(item.text, item.images.length, item.files);
   const meta = document.createElement("div");
   meta.className = "queued-meta";
   const when = document.createElement("span");
@@ -1773,64 +1863,66 @@ function queuedRow(item) {
   return li;
 }
 
-// The request on a waiting message. Null when the page has nothing more to do with the answer: the message was
-// sent or removed meanwhile (404: the conversation is loaded again), or another conversation is on screen.
-async function queueCall(item, method, action) {
-  const conversationId = current;
+// The request on a waiting message. Null when the message was sent or removed meanwhile (404: the conversation is
+// loaded again).
+async function queueCall(conversationId, item, method, action) {
   const r = await callAfterEffort(`/api/conversations/${conversationId}/queue/${item.id}${action}`, { method });
-  if (current !== conversationId) return null;
-  if (r.status === 404) { await openConversation(current); return null; }
+  if (r.status === 404) {
+    if (current === conversationId) await openConversation(current);
+    return null;
+  }
   if (!r.ok) throw new Error(`queue: HTTP ${r.status} ${await errorDetail(r)}`);
   return r.json();
 }
 
 async function sendQueued(item) {
-  const data = await queueCall(item, "POST", "/send");
-  if (data === null) return;
+  const conversationId = current;
+  const data = await queueCall(conversationId, item, "POST", "/send");
+  if (data === null || current !== conversationId) return;
   renderQueue(data.items);
   // A steered message shows in the stream this page follows; a turn of its own is loaded to be followed.
   if (!data.steered || stream === null) await openConversation(current);
 }
 
 async function removeQueued(item) {
-  const data = await queueCall(item, "DELETE", "");
-  if (data !== null) renderQueue(data.items);
-  return data;
+  const conversationId = current;
+  const data = await queueCall(conversationId, item, "DELETE", "");
+  if (data !== null && current === conversationId) renderQueue(data.items);
 }
 
-// Takes a waiting message back into the composer, ahead of what is typed there, with its attachments.
+// Takes a waiting message back into the composer with its attachments, in place of what is there.
 async function editQueued(item) {
-  const held = (kind) => attachments.filter((a) => a.kind === kind).length;
-  if (held("image") + item.images.length > MAX_IMAGES || held("file") + item.files.length > MAX_FILES) {
-    renderTray(true);
-    return;
-  }
-  const data = await removeQueued(item);
-  if (data === null) return;
-  const { text, images, files } = data.removed;
-  input.value = [text, input.value].filter((part) => part !== "").join("\n");
-  saveDraft();
-  syncMenu();
-  fitInput();
-  input.focus();
-  const upload = async (stored, name) => {
-    const r = await call(fileUrl("uploads", stored));
+  const conversationId = current;
+  // A message queued from Telegram has no numbers of its own.
+  let last = lastNumber([], item.text);
+  const download = async (stored) => {
+    const r = await call(`/api/files/${conversationId}/uploads/${encodeURIComponent(stored)}`);
     if (!r.ok) throw new Error(`upload ${stored}: HTTP ${r.status}`);
     const blob = await r.blob();
-    return { ...(await readFile(new File([blob], name))), type: blob.type };
+    const { data } = await readFile(new File([blob], stored));
+    return { id: String(Math.random()).slice(2), media_type: blob.type, data };
   };
+  // Its files first: the message leaves the queue only once all of it is here.
   const taken = await Promise.all([
-    ...images.map(async (stored) => {
-      const { type, data: base64 } = await upload(stored, stored);
-      return { kind: "image", media_type: type, data: base64, url: `data:${type};base64,${base64}` };
+    ...item.images.map(async (stored, i) => {
+      const number = "image_numbers" in item ? item.image_numbers[i] : ++last;
+      return { kind: "image", number, ...(await download(stored)) };
     }),
-    ...files.map(async (file) => {
-      const { kind, name, data: base64 } = await upload(file.stored, file.name);
-      return { kind, name, data: base64 };
+    ...item.files.map(async (file) => {
+      const number = "number" in file ? file.number : ++last;
+      const { id, data } = await download(file.stored);
+      return { id, kind: "file", number, name: file.name, data };
     }),
   ]);
-  attachments.push(...taken);
-  renderTray(false);
+  if (current !== conversationId) return;
+  const data = await queueCall(conversationId, item, "DELETE", "");
+  if (data === null) return;
+  const key = draftKey(conversationId);
+  editDraft(key, () => data.removed.text);
+  await changeTray(key, () => taken);
+  if (current !== conversationId) return;
+  renderQueue(data.items);
+  input.focus();
 }
 
 // Holds a message on the server for when the running turn ends.
@@ -1886,6 +1978,7 @@ async function follow(r, mine) {
           else await openConversation(ev.id);
           return;
         }
+        if (current === null && ev.id !== null) adoptDraft(ev.id);
         setConversation(ev.id);
         stopBtn.hidden = ev.id === null;
         continue;
@@ -1954,7 +2047,7 @@ async function ask(question, images, files) {
   setBusy(true);
   if (body.classList.contains("empty")) transition(() => setEmpty(false));
   collapseAll();
-  const turn = new Turn(question, Date.now());
+  const turn = new Turn(question === "" ? said("", images.length, files) : question, Date.now());
   if (images.length === 0 && files.length === 0 && COMMAND_RE.test(question)) turn.el.dataset.command = "1";
   turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
   const controller = new AbortController();
@@ -2179,20 +2272,41 @@ async function saveAnswer(turn, answer, form, message) {
 
 async function openConversation(id) {
   opening = id;
-  const r = await call(`/api/conversations/${id}`);
-  // 404: not this person's conversation (a link from somebody else, or one from before a sign-out).
-  if (r.status === 404) { reset(); return; }
-  if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
-  const { events, running, queued, starting } = await r.json();
+  const switched = id !== current; // false: the conversation on screen is read again, and the cursor stays
+  // The composer changes hands at once: what is typed or attached while this loads belongs to the one asked for.
+  // The old turns go with it, since their buttons act on the conversation on screen.
+  if (switched) {
+    editingTurn = null;
+    detach();
+    setBusy(false);
+    thread.replaceChildren();
+    renderQueue([]);
+    setConversation(id);
+    restoreDraft();
+    focusPrompt();
+  } else {
+    syncSend();
+  }
+  let r;
+  let data;
+  try {
+    r = await call(`/api/conversations/${id}`);
+    // 404: not this person's conversation (a link from somebody else, or one from before a sign-out).
+    if (!r.ok && r.status !== 404) throw new Error(`conversation ${id}: HTTP ${r.status}`);
+    if (r.ok) data = await r.json();
+  } catch (err) {
+    if (opening === id) opening = null;
+    syncSend();
+    throw err;
+  }
   if (opening !== id) return; // another conversation, or a new chat, was asked for meanwhile
   opening = null;
+  if (r.status === 404) { reset(); return; }
+  const { events, running, queued, starting } = data;
   editingTurn = null;
   detach();
-  const switched = id !== current; // false: the conversation on screen is read again, and the cursor stays
-  setConversation(id);
-  restoreDraft();
-  // Only now: what is typed before this goes to the draft of the conversation that was on screen.
-  if (switched) focusPrompt();
+  if (!switched) setConversation(id);
+  syncSend();
   renderQueue(queued);
   thread.replaceChildren();
   const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
@@ -2236,8 +2350,6 @@ function reset() {
   closeNav();
   transition(() => setEmpty(true));
   restoreDraft();
-  attachments = [];
-  renderTray(false);
   focusPrompt();
 }
 
@@ -2251,7 +2363,7 @@ async function prepare(file) {
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
   const ctx = canvas.getContext("2d");
-  const result = (url, type) => ({ media_type: type, data: url.slice(url.indexOf(",") + 1), url });
+  const result = (url, type) => ({ media_type: type, data: url.slice(url.indexOf(",") + 1) });
   if (file.type === "image/png") {
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const png = canvas.toDataURL("image/png");
@@ -2273,13 +2385,70 @@ async function readFile(file) {
   return { kind: "file", name: file.name, data: url.slice(url.indexOf(",") + 1) };
 }
 
+// What the text calls an attachment, so that its words can point at one. The model reads the same names.
+function token(a) {
+  return a.kind === "image" ? `[Image #${a.number}]` : `[File #${a.number}: ${a.name}]`;
+}
+
+// The highest number a message has given: among what it holds and what its text still names.
+function lastNumber(held, text) {
+  const named = [...text.matchAll(/\[(?:Image|File) #(\d+)/g)].map((match) => Number(match[1]));
+  return Math.max(0, ...held.map((a) => a.number), ...named);
+}
+
+function overCount(held, added) {
+  const count = (kind) => [...held, ...added].filter((a) => a.kind === kind).length;
+  return count("image") > MAX_IMAGES || count("file") > MAX_FILES;
+}
+
+// A file as base64 takes this much of a message.
+const encodedSize = (file) => Math.ceil(file.size / 3) * 4;
+const sizeOf = (items) => items.reduce((sum, a) => sum + a.data.length, 0);
+
+// A file about to be attached: {number, kind, file, name}.
+function numbered(files, last) {
+  return files.map((file, i) => ({ number: last + i + 1, kind: RASTER.test(file.type) ? "image" : "file", file, name: file.name }));
+}
+
+// One entry of numbered() as the tray keeps it.
+async function readEntry({ number, kind, file }) {
+  const read = kind === "image" ? await prepare(file) : await readFile(file);
+  return { id: String(Math.random()).slice(2), number, kind, ...read };
+}
+
+// Puts the files in the tray of the conversation on screen and, at the cursor, a token for each in its text. A batch
+// over the limits is refused whole.
 async function attach(files) {
-  const images = await Promise.all(files.filter((f) => RASTER.test(f.type)).map(prepare));
-  const others = await Promise.all(files.filter((f) => !RASTER.test(f.type)).map(readFile));
-  const imageRoom = MAX_IMAGES - attachments.filter((a) => a.kind === "image").length;
-  const fileRoom = MAX_FILES - attachments.filter((a) => a.kind === "file").length;
-  attachments.push(...images.slice(0, imageRoom).map((a) => ({ kind: "image", ...a })), ...others.slice(0, fileRoom));
-  renderTray(images.length > imageRoom || others.length > fileRoom);
+  const key = draftKey();
+  const held = trayKey === key ? attachments : await changeTray(key);
+  const earlier = [...attaching].filter((batch) => batch.key === key).flatMap((batch) => batch.entries);
+  const entries = numbered(files, lastNumber([...held, ...earlier], input.value));
+  if (overCount([...held, ...earlier], entries)) return pasteNote(LIMITS);
+  // Sized before the files are read: one far over the limit would not even fit in the page's memory. Images shrink.
+  const waiting = [...earlier, ...entries].filter((e) => e.kind === "file").reduce((sum, e) => sum + encodedSize(e.file), 0);
+  if (sizeOf(held) + waiting > MAX_UPLOAD) return pasteNote("The files are over the 64 MB a message takes.");
+
+  const batch = { key, entries };
+  attaching.add(batch);
+  input.setRangeText(`${entries.map(token).join(" ")} `, input.selectionStart, input.selectionEnd, "end");
+  saveDraft();
+  syncMenu();
+  fitInput();
+  renderTray();
+  let results;
+  try {
+    results = await Promise.allSettled(entries.map(readEntry));
+    const read = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
+    await changeTray(batch.key, (items) => [...items, ...read]);
+  } finally {
+    attaching.delete(batch);
+    renderTray();
+  }
+  const failed = entries.filter((_, i) => results[i].status === "rejected");
+  if (failed.length === 0) return;
+  editDraft(batch.key, (text) => failed.reduce((left, e) => left.replace(`${token(e)} `, ""), text));
+  pasteNote(`Cannot attach ${failed.map((e) => e.name).join(", ")}.`);
+  throw results.find((r) => r.status === "rejected").reason;
 }
 
 async function readClipboard() {
@@ -2295,17 +2464,19 @@ async function readClipboard() {
 
 // A phone keyboard may refuse to insert an image in a web page, so a touch screen has a button that reads the clipboard.
 async function pasteImages() {
+  const key = draftKey();
   const images = [];
   for (const item of await readClipboard()) {
     const type = item.types.find((t) => RASTER.test(t));
     if (type !== undefined) images.push(await item.getType(type));
   }
+  if (key !== draftKey()) return; // the conversation was left while the clipboard was read
   if (images.length === 0) pasteNote("No image on the clipboard.");
   else await attach(images);
 }
 
 function pasteNote(text) {
-  renderTray(false);
+  renderTray();
   const note = document.createElement("span");
   note.className = "tray-note";
   note.setAttribute("role", "alert");
@@ -2315,36 +2486,45 @@ function pasteNote(text) {
   measureDock();
 }
 
-function renderTray(overflow) {
+function renderTray() {
   tray.replaceChildren();
-  attachments.forEach((a, i) => {
+  attachments.forEach((a) => {
     const box = document.createElement("div");
     box.className = "attached";
     let shown;
     if (a.kind === "image") {
       shown = document.createElement("img");
-      shown.src = a.url; shown.alt = `Image ${i + 1}`;
+      shown.src = `data:${a.media_type};base64,${a.data}`; shown.alt = shown.title = token(a);
     } else {
       shown = document.createElement("span");
       shown.className = "file-chip";
-      shown.textContent = a.name;
+      shown.textContent = token(a);
     }
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.setAttribute("aria-label", `Remove ${a.kind === "image" ? `image ${i + 1}` : a.name}`);
+    rm.setAttribute("aria-label", `Remove ${token(a)}`);
     rm.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
-    rm.onclick = () => { attachments.splice(i, 1); renderTray(false); focusPrompt(); };
+    rm.onclick = () => {
+      const others = (items) => items.filter((other) => other.id !== a.id);
+      attachments = others(attachments);
+      changeTray(trayKey, others);
+      renderTray();
+      focusPrompt();
+    };
     box.append(shown, rm);
     tray.append(box);
   });
-  if (overflow) {
+  const reading = [...attaching].filter((batch) => batch.key === draftKey()).reduce((sum, batch) => sum + batch.entries.length, 0);
+  if (reading > 0) {
     const note = document.createElement("span");
     note.className = "tray-note";
-    note.textContent = `Up to ${MAX_IMAGES} images and ${MAX_FILES} files per message`;
+    note.setAttribute("role", "status");
+    note.textContent = `Attaching ${reading}…`;
     tray.append(note);
   }
   tray.hidden = tray.children.length === 0;
   attachBtn.disabled = attachments.length === MAX_IMAGES + MAX_FILES;
+  syncSend();
   measureDock();
 }
 
@@ -2364,28 +2544,30 @@ function failShare(message) {
   shareError.hidden = false;
 }
 
-// Puts the share in a conversation's draft and attachments (id null: a new chat). Nothing is sent. A share that
-// does not fit in one message is refused whole and stays kept.
+// Puts the share in a conversation's draft and attachments (id null: a new chat), after what is there. Nothing is
+// sent. A share that does not fit in that message is refused whole and stays kept.
 async function addShared(id, { text, files }) {
-  const images = files.filter((f) => RASTER.test(f.type));
-  const others = files.filter((f) => !RASTER.test(f.type));
-  if (images.length > MAX_IMAGES || others.length > MAX_FILES) {
-    failShare(`Nothing was added. A message takes at most ${MAX_IMAGES} images and ${MAX_FILES} files.`);
+  const key = draftKey(id);
+  const held = await changeTray(key);
+  const draft = localStorage.getItem(key);
+  const entries = numbered(files, lastNumber(held, draft === null ? "" : draft));
+  if (overCount(held, entries)) {
+    failShare(`Nothing was added. ${LIMITS}`);
     return;
   }
-  const prepared = await Promise.all(images.map(prepare));
+  const images = await Promise.all(entries.filter((e) => e.kind === "image").map(readEntry));
+  const others = entries.filter((e) => e.kind === "file");
   // Sized before the files are read: one far over the limit would not even fit in the page's memory.
-  const size = prepared.reduce((sum, a) => sum + a.data.length, 0) + others.reduce((sum, f) => sum + Math.ceil(f.size / 3) * 4, 0);
-  if (size > MAX_UPLOAD) {
+  if (sizeOf([...held, ...images]) + others.reduce((sum, e) => sum + encodedSize(e.file), 0) > MAX_UPLOAD) {
     failShare("Nothing was added. The files are over the 64 MB a message takes.");
     return;
   }
-  const added = [...prepared.map((a) => ({ kind: "image", ...a })), ...await Promise.all(others.map(readFile))];
+  const added = [...images, ...await Promise.all(others.map(readEntry))].sort((a, b) => a.number - b.number);
   if (!shareDialog.open) return; // cancelled while the files were read: the share stays kept
-  // Opening the conversation restores its draft, so the text goes there first.
-  if (text !== "") {
-    const draft = localStorage.getItem(draftKey(id));
-    localStorage.setItem(draftKey(id), draft === null ? `${text} ` : `${draft.trimEnd()}\n${text} `);
+  // Stored before the kept share goes.
+  await changeTray(key, (items) => [...items, ...added]);
+  if (files.length > 0 || text !== "") {
+    editDraft(key, (now) => `${[now.trimEnd(), added.map(token).join(" "), text].filter((part) => part !== "").join("\n")} `);
   }
   await caches.delete("pris-share");
   // No way back to /share: it has done its job.
@@ -2393,8 +2575,6 @@ async function addShared(id, { text, files }) {
   shareDialog.close();
   if (id === null) reset();
   else openConversation(id); // not awaited: it returns only when a turn running there ends
-  attachments = added; // after reset(), which empties them
-  renderTray(false);
 }
 
 // Every button of the picker waits while the files of one choice are read.
@@ -2615,6 +2795,7 @@ function syncMenu() {
   if (rows.length !== menu.length || rows.some((c, i) => c !== menu[i])) menuAt = 0;
   menu = rows;
   drawMenu();
+  syncSend();
 }
 
 function complete(command) {
@@ -3422,22 +3603,25 @@ async function loadMeta() {
 
 form.onsubmit = (e) => {
   e.preventDefault();
+  if (!canSend()) return; // Enter and requestSubmit() get here past a disabled button
   const q = input.value.trim();
-  if (!q) return;
   const aside = q.match(BTW_RE);
   if (aside !== null) { // never steers, so it does not wait for anything of the running turn
     sideQuestion(aside[1] === undefined ? "" : aside[1].trim());
     return;
   }
   if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
-  localStorage.removeItem(draftKey());
+  const key = draftKey();
+  const sent = attachments;
+  localStorage.removeItem(key);
   input.value = "";
   syncMenu();
   fitInput();
-  const images = attachments.filter((a) => a.kind === "image").map(({ media_type, data }) => ({ media_type, data }));
-  const files = attachments.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data }));
+  const images = sent.filter((a) => a.kind === "image").map(({ media_type, data, number }) => ({ media_type, data, number }));
+  const files = sent.filter((a) => a.kind === "file").map(({ name, data, number }) => ({ name, data, number }));
   attachments = [];
-  renderTray(false);
+  changeTray(key, (items) => items.filter((a) => !sent.some((s) => s.id === a.id)));
+  renderTray();
   const isCommand = images.length === 0 && files.length === 0 && COMMAND_RE.test(q);
   const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
   if (!busy || stream === null) ask(q, images, files);

@@ -301,8 +301,10 @@ def _queue_list(queued: list[dict]) -> tuple[str, InlineKeyboardMarkup | None]:
         return "nothing queued.", None
     lines = []
     for n, q in enumerate(queued, start=1):
+        # The web composer can send attachments with no words.
+        text = q['user_event']['text'] if q['user_event']['text'] else "(attachments)"
         # Cut so that the list stays one message however much waits.
-        line = f"{n}. {clip(q['user_event']['text'], max(40, (MAX_TG_LEN - 200) // len(queued) - 40))}"
+        line = f"{n}. {clip(text, max(40, (MAX_TG_LEN - 200) // len(queued) - 40))}"
         lines.append(line + (" (held until your next message)" if q["held"] else ""))
     buttons = [InlineKeyboardButton(text=f"Remove {n}", callback_data=f"unq:{q['id']}") for n, q in enumerate(queued, start=1)]
     rows = [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
