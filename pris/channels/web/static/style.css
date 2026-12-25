@@ -409,7 +409,12 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .workflow-agents li[data-state="failed"] .agent-label { color: var(--err-ink); text-decoration: line-through; }
 
 /* a question Pris asks: while it waits for an answer it is the one magenta thing on the page */
-.questions { display: grid; gap: 10px; margin: 10px 0 12px; }
+/* with what the running turn says on the way and the steps before each question, in the order they came */
+.questions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 10px 0 12px; }
+.interim.past { color: var(--ink-soft); }
+.trail > summary { width: fit-content; cursor: pointer; list-style: none; }
+.trail > summary::-webkit-details-marker { display: none; }
+.trail > .steps { margin-top: 4px; }
 .question-card { padding: 12px 14px; border-radius: var(--r-panel); background: var(--d1); border: 1px solid var(--d1-line); display: grid; gap: 10px; }
 .question-card[data-state="pending"] { background: var(--white); border: 1.5px solid var(--magenta); }
 .question-options .choice { position: relative; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }

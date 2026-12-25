@@ -464,7 +464,9 @@ class Turn {
     this.stopping = false;
     this.modelSeen = false;        // the model line was reloaded for this turn's output
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
-    this.lastSaid = null;          // {text, li}: the newest text a tool call sent to the steps, until a question shows it
+    this.pendingEl = null;         // that text in the thread while the turn runs; null for a turn drawn finished
+    this.lastSaid = null;          // {text, li, el}: the newest text a tool call sent to the steps, until a question shows it
+    this.saidEls = [];             // what the running turn said so far, in the thread until its answer
     this.pendingSeq = null;        // its event seq; null when it cannot be edited
     this.pendingAt = null;         // when it arrived; null for one stored before answers were stamped
     this.answerParts = [];         // markdown of every answer shown, for Copy answer
@@ -477,9 +479,13 @@ class Turn {
     this.done = false;
     this.events = [];              // the stored events drawn into it, to tell what a reload brings that is new
     this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
+    this.stepList = this.$(".steps"); // the steps since the last question; those before it are folded above its card
+    this.flow = this.$(".questions"); // where a question or something said goes now, and the answer box under it
+    this.answerEl = this.$(".answer");
+    this.passed = [];                 // the {flow, answerEl} pairs before that one
     this.el.turn = this;
     landedAt = null;
-    this.$(".steps-toggle").onclick = () => this.toggleSteps();
+    this.$(".turn-foot .steps-toggle").onclick = () => this.toggleSteps();
     for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) {
       btn.onclick = () => this.startAnswerEdit(this.lastAnswer);
     }
@@ -988,8 +994,80 @@ class Turn {
     }
   }
 
+  // What a turn asks or says goes under everything it already showed: once an answer or an image stands in the answer
+  // box, a new pair of boxes opens below it.
+  openFlow() {
+    if (!this.answerEl.hidden) {
+      this.passed.push({ flow: this.flow, answerEl: this.answerEl });
+      this.flow = document.createElement("div");
+      this.flow.className = "questions";
+      this.answerEl = document.createElement("div");
+      this.answerEl.className = "answer";
+      this.answerEl.hidden = true;
+      this.$(".reply > .msg-meta").before(this.flow, this.answerEl);
+    }
+    this.flow.hidden = false;
+    return this.flow;
+  }
+
+  // A message of the running turn, whole and where it was said, until the answer comes. The steps keep it.
+  say(text) {
+    const follow = editingTurn === null && scrollingTo === null && endOnScreen(FOLLOW_PX);
+    const el = document.createElement("div");
+    el.className = "answer interim";
+    el.innerHTML = markdown(text);
+    this.openFlow().append(el);
+    for (const block of el.querySelectorAll("pre, .table-scroll")) fits.observe(block);
+    this.saidEls.push(el);
+    this.pendingEl = el;
+    // To the end of the thread, but never past the first line of the message.
+    if (follow) el.scrollIntoView({ block: "start" });
+  }
+
+  unsay(el) {
+    el.remove();
+    this.saidEls = this.saidEls.filter((other) => other !== el);
+  }
+
+  // The answer takes the place of what was said on the way to it.
+  foldSaid() {
+    for (const el of this.saidEls.splice(0)) el.remove();
+    this.pendingEl = null;
+    for (const { flow } of this.passed) flow.hidden = !flow.hasChildNodes();
+    if (this.flow.hasChildNodes()) return;
+    if (this.passed.length > 0 && this.answerEl.hidden) {
+      this.flow.remove();
+      this.answerEl.remove();
+      ({ flow: this.flow, answerEl: this.answerEl } = this.passed.pop());
+    } else {
+      this.flow.hidden = true;
+    }
+  }
+
+  // Folds the steps that led to a question above its card, so that the list at the turn's foot holds what came after.
+  // The call that asks stays with those: it ends with the answer.
+  foldSteps() {
+    const before = [...this.stepList.children].filter((li) => {
+      const d = li.querySelector(":scope > .step");
+      return d === null || d.dataset.tool !== "mcp__pris__ask_user" || d.querySelector(".out") !== null;
+    });
+    if (before.length === 0) return;
+    const trail = document.createElement("details");
+    trail.className = "trail";
+    const count = document.createElement("summary");
+    count.className = "steps-toggle";
+    const name = () => { count.textContent = `${trail.open ? "Hide" : "Show"} steps (${before.length})`; };
+    name();
+    trail.ontoggle = name;
+    const list = document.createElement("ol");
+    list.className = "steps";
+    list.append(...before);
+    trail.append(count, list);
+    this.flow.append(trail);
+  }
+
   renderQuestion(ev) {
-    const box = this.$(".questions");
+    const box = this.openFlow();
     const card = document.createElement("div");
     card.className = "question-card";
     card.dataset.qid = ev.id;
@@ -1016,16 +1094,21 @@ class Turn {
     // What the model said before asking stays in sight above the card, not among the folded steps, also when it
     // called a tool in between.
     let said = this.pendingText;
+    let saidEl = this.pendingEl;
     if (said === null && this.lastSaid !== null) {
       said = this.lastSaid.text;
+      saidEl = this.lastSaid.el;
       this.lastSaid.li.remove();
     }
+    this.foldSteps();
     if (said !== null) {
+      if (saidEl !== null) this.unsay(saidEl);
       const lead = document.createElement("div");
       lead.className = "question-lead question-md";
       lead.innerHTML = markdown(said);
       box.append(lead);
       this.pendingText = null;
+      this.pendingEl = null;
       this.lastSaid = null;
     }
     let optionsWrap = null;
@@ -1370,20 +1453,22 @@ class Turn {
     s.append(t);
     d.append(s);
     li.append(d);
-    this.$(".steps").append(li);
+    this.stepList.append(li);
     return d;
   }
 
   addNote(who, text) {
     const li = noteRow(who, text);
-    this.$(".steps").append(li);
+    this.stepList.append(li);
     return li;
   }
 
   flushText() {
     if (this.pendingText === null) return;
     const li = this.addNote(null, this.pendingText);
-    this.lastSaid = { text: this.pendingText, li };
+    this.lastSaid = { text: this.pendingText, li, el: this.pendingEl };
+    if (this.pendingEl !== null) this.pendingEl.classList.add("past");
+    this.pendingEl = null;
     if (this.pendingSeq !== null) {
       // A reply between tool calls. part null: it is not among the answers Copy answer takes.
       const button = document.createElement("button");
@@ -1399,15 +1484,19 @@ class Turn {
   // Shows the newest main-thread text as an answer. A turn that answered while a background task ran has
   // one part per answer, with a rule between them.
   showAnswer() {
+    // The answer was on screen as the newest message: it keeps its place there while what was above it folds away.
+    const place = this.pendingEl === null ? null : this.pendingEl.getBoundingClientRect().top;
+    this.foldSaid();
     if (this.pendingText === null) return;
-    const a = this.$(".answer");
+    this.lastSaid = null;
+    const a = this.answerEl;
     // The foot edits the newest answer: one that another follows gets a button of its own.
     if (this.lastAnswer !== null) {
       const earlier = this.lastAnswer;
       const btn = document.createElement("button");
       btn.type = "button"; btn.className = "edit-answer"; btn.textContent = "Edit answer";
       btn.onclick = () => this.startAnswerEdit(earlier);
-      a.append(btn);
+      earlier.box.append(btn);
     }
     if (!a.hidden) a.append(document.createElement("hr"));
     // The comment keeps the answer's place even when its markdown draws nothing.
@@ -1417,7 +1506,7 @@ class Turn {
     for (const block of a.querySelectorAll("pre, .table-scroll")) fits.observe(block);
     a.hidden = false;
     this.lastAnswer = this.pendingSeq === null ? null
-      : { seq: this.pendingSeq, part: this.answerParts.length, nodes: [...a.childNodes].slice(from) };
+      : { seq: this.pendingSeq, part: this.answerParts.length, nodes: [...a.childNodes].slice(from), box: a };
     this.answerParts.push(this.pendingText);
     // The newest answer's time: in the foot under a pointer, with the answer's actions on a touch screen.
     for (const el of this.el.querySelectorAll(".reply .when, .turn-foot .when")) {
@@ -1426,6 +1515,7 @@ class Turn {
     }
     for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) btn.hidden = this.lastAnswer === null;
     for (const btn of this.el.querySelectorAll(".copy-answer, .copy-reply")) btn.hidden = !window.isSecureContext;
+    if (place !== null && place < window.innerHeight) window.scrollBy({ top: a.getBoundingClientRect().top - place, behavior: "instant" });
     this.pendingText = null;
   }
 
@@ -1441,7 +1531,7 @@ class Turn {
       cap.textContent = caption;
       fig.append(cap);
     }
-    const a = this.$(".answer");
+    const a = this.answerEl;
     a.append(fig);
     a.hidden = false;
   }
@@ -1491,7 +1581,7 @@ class Turn {
     } catch (err) {
       console.error(err, ev);
       this.addNote("Render error", `${ev.type}: ${err.message}`);
-      this.$(".steps").lastElementChild.classList.add("failed");
+      this.stepList.lastElementChild.classList.add("failed");
     }
     if ("seq" in ev) this.lastSeq = ev.seq;
     // Only a stored event has a seq (a command's reply has none). A turn out of the thread shows nothing.
@@ -1515,7 +1605,7 @@ class Turn {
         const first = text.split(/(?<=[.!?])\s/)[0];
         if (first === text) {
           this.addNote(title, text);
-          this.$(".steps").lastElementChild.classList.add("reasoning");
+          this.stepList.lastElementChild.classList.add("reasoning");
           return;
         }
         const d = this.addStep(title, `${first} …`, false);
@@ -1533,7 +1623,8 @@ class Turn {
         // Only a stored message of the model can be rewritten. A command's reply has no seq, and /resume's
         // search shows the events of another conversation.
         this.pendingSeq = "seq" in ev && "msg_id" in ev && !("command" in this.el.dataset) ? ev.seq : null;
-        this.status(ev.text.split("\n")[0]);
+        if (this.live && !this.done && ev.text.trim() !== "") this.say(ev.text);
+        this.status("Thinking");
         return;
       case "choices":
         this.renderChoices(ev.items);
@@ -1652,7 +1743,6 @@ class Turn {
           this.resultMs += ev.duration_ms;
           this.showAnswer();
           this.renderOutFiles();
-          this.$(".outputs").after(this.$(".live"), this.$(".activities"), this.$(".thought"));
           this.$(".thought").hidden = true;
           this.status("Working in the background");
           return;
@@ -1686,7 +1776,9 @@ class Turn {
   // Takes the place of `old`, as unfolded as it was.
   replace(old) {
     this.el.open = old.el.open;
-    if (!old.$(".steps").hidden) this.$(".steps").hidden = false;
+    if (!old.stepList.hidden) this.stepList.hidden = false;
+    const trails = this.el.querySelectorAll(".trail");
+    old.el.querySelectorAll(".trail").forEach((trail, n) => { if (n < trails.length) trails[n].open = trail.open; });
     clearInterval(old.timer);
     old.el.replaceWith(this.el);
   }
@@ -1722,8 +1814,8 @@ class Turn {
     this.$(".thought").hidden = true;
     this.showAnswer();
     this.renderOutFiles();
-    const n = this.$(".steps").children.length;
-    this.$(".steps-toggle").textContent = `Show steps (${n})`;
+    const n = this.stepList.children.length;
+    this.$(".turn-foot .steps-toggle").textContent = `Show steps (${n})`;
     this.$(".stats").textContent = clock(ms);
     this.$(".turn-foot").hidden = n === 0 && this.answerParts.length === 0;
     // A turn that ran on this page may have queued brain changes: admins get the inbox's current count.
@@ -1754,8 +1846,8 @@ class Turn {
   }
 
   toggleSteps() {
-    const list = this.$(".steps");
-    const b = this.$(".steps-toggle");
+    const list = this.stepList;
+    const b = this.$(".turn-foot .steps-toggle");
     list.hidden = !list.hidden;
     b.setAttribute("aria-expanded", String(!list.hidden));
     b.textContent = `${list.hidden ? "Show" : "Hide"} steps (${list.children.length})`;
@@ -2346,8 +2438,9 @@ async function follow(r, mine) {
         syncComposer();
         if (show) scrollToTurn(mine.turn);
       }
-      if (ev.type === "result") restedAt = endOnScreen() ? window.scrollY : null;
+      const rested = ev.type === "result" && endOnScreen();
       mine.turn.render(ev);
+      if (ev.type === "result") restedAt = rested ? window.scrollY : null; // the answer may have moved the page
     }
   }
 }
