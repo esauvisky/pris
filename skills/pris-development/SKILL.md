@@ -21,46 +21,40 @@ Top-level under `$PRIS_ROOT/src`:
 - `templates/`: starter persona files (`SOUL.md`, `IDENTITY.md`, `MEMORY.md`) for `pris init`.
 - `skills/`: shipped skills, each overridable by a brain skill of the same name (such as `pris-development/SKILL.md` and `resume-session/SKILL.md`), symlinked flat with the brain's `skills/actions/<name>/` and `skills/knowledge/<name>/` into `$PRIS_ROOT/workspace/.claude/skills/` by `skills.sync_workspace_skills()` at startup.
 
-Python package `pris/`:
-- `pris/__main__.py`: CLI entrypoint (`python -m pris`, `init <root>`, `useradd <name> <admin|user> [telegram_id]`) and asyncio supervisor (channels, reflection loop, restart watcher, post-restart continuation).
-- `pris/init.py`: fresh-root bootstrapper (`python -m pris init <root>`).
-- `pris/passwd.py`: account CLI (`python -m pris useradd ...`).
-- `pris/core/config.py`: path constants, config dataclasses, `load_config`, `load_prompt` (base, then `.extra.md` and `.extra.sh` output), atomic `config.json`/`.env` saves, secret masking and scrubbing.
-- `pris/core/users.py`: `User`, `Actor`, account CRUD on the `users` table with its guards, profile files, Telegram targets, admin Telegram ids.
-- `pris/core/db.py`: SQLite (WAL + FTS5) schema, conversations, events, `chat_state`, `cron_jobs`, `cron_job_skills` (the skills a cron job loads), `active_turns`, `pending_questions`, `web_sessions`, `link_codes`, `telegram_messages` (the session of each Telegram message), `chat_sessions` (per-chat session numbers), `telegram_topics` (topics: name, last activity, deletion time), `resume_searches` (/resume search turns and the session picked), `usage` (per-turn tokens and cost), `users` (accounts; system actors such as `voice` have no row), search and window queries.
-- `pris/core/agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
-- `pris/core/runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hook (no commits)s, `active_turns`, restart notifications, prompt rewind (`check_rewind`, `rewind_conversation`, `stop_and_wait`, `load_event_images`), `follow` (stored events with their `seq`).
-- `pris/core/commands.py`: shared slash commands (`/new [prompt]`, `/resume [words]` (a throwaway search turn that lets the person pick an earlier session, with the shipped `resume-session` skill), `/stop`, `/retry [new text]`, `/model` and `/effort` (with a `default` pill that clears the override), `/cron`, `/doctor` (admins: the `prompt-doctor` skill in interactive mode, in a new session), `/status`, `/restart`) and `CommandResult` / `Choice`.
-- `pris/core/brain.py`: brain git versioning, disallowed-edit revert, skill categories (`SKILL_CATEGORY_DIRS`, `skill_dirs`), skill CRUD/enable-disable, shipped-skill overrides (`save_skill`, `reset_skill_override`), prompt override helpers.
-- `pris/core/skills.py`: `sync_workspace_skills()` (flat symlinks of shipped and brain skills into `workspace/.claude/skills/`), skill origins, and the skills a cron job loads (`read_job_skill`, `require_job_skills`).
-- `pris/core/restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
-- `pris/core/speech.py`: STT and TTS HTTP clients.
-- `pris/core/decision.py`: decision model HTTP client (`choose`, `ask`), its uses (`turn_effort`, `starts_new_session`, `pick_effort`, `topic_close_probability`) and its access token refresh (file-locked across processes).
-- `pris/core/speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`); imported by `agent.py`, `runtime.py` and `channels/voice.py`, imports nothing from them.
-- `pris/core/status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
-- `pris/core/websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, redeeming a code (attach the session to the sender's account), wrong-code throttle per Telegram id.
-- `pris/channels/web/app.py`: FastAPI chat server, SSE stream, `/api/commands`, uploads/outputs, `/healthz`; `POST /api/conversations/{id}/edit` (rewind to an earlier user prompt and resend); every chat route takes the caller's session (`require_session`) and serves only that person's conversations.
-- `pris/channels/web/auth.py`: `/admin` and `/api/admin/*` session auth middleware (linked `pris_session` of an admin), `/admin/logout`, `/api/admin/me`, `require_admin`.
-- `pris/channels/web/identity.py`: `pris_session` cookie, `require_session` (session plus actor of every chat route), `/api/me`, `/api/session`, `/api/link-code`, `/api/browser`.
-- `pris/channels/web/admin.py`: `/api/admin/*` routes (including `usage`, `browser`, `memory`).
-- `pris/channels/web/static/`: web chat frontend (`index.html`, `style.css`, `app.js`, `assets/`).
-- `pris/channels/web/static/admin/`: admin panel hash-routed SPA, one page per thing (`#inbox`, `#prompts`, a page per channel such as `#voice`, `#models`; `index.html`, `admin.css`, `admin.js`).
-- `pris/channels/telegram/bot.py`: aiogram bot, user auth, commands, inline keyboards, turn delivery (`deliver_turn_to_chat`, `run_continuation`), DM threaded-mode topics (`_open_topic`: a message in "All" opens a named topic).
-- `pris/channels/telegram/topics.py`: topic titles from the `chat` subagent model (`generate_topic_title`, `prompts/topic-title.md`).
-- `pris/channels/telegram/format.py`: answers as Telegram Rich Markdown, chunking, admin notices.
-- `pris/channels/telegram/progress.py`: the live step view of a turn (a draft in a private chat, an edited message elsewhere) and the folded trail under its answer.
-- `pris/channels/voice.py`: OpenAI-compatible voice HTTP endpoint (`/v1/chat/completions`, `/healthz`), late-reply webhook announcer, `voice.follow_up` webhook for replies that end with a question, and request merging (`voice.merge_seconds`, `voice.confirm_seconds`); every voice turn runs as the system user `voice`.
-- `pris/channels/webhook.py`: inbound `POST /hook/<name>` channel on its own optional port (`webhook` config section, Bearer token per hook, source `webhook`, the `webhook` channel's roles; the turn runs as the hook's `user`).
-- `pris/channels/cron.py`: cron job scheduler loop, transcript formatter, `run_reflection` (with `topics_to_review`: the open Telegram topics offered for closing), `start_reflection_now`, `reflection_loop`.
-- `pris/tools/server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_IS_ADMIN` and `PRIS_CHANNEL`.
-- `pris/tools/interaction.py`: `ask_user` tool (`mcp__pris__ask_user`, interactive channels `web` and `telegram` only).
-- `pris/tools/sessions.py`: `session_search` tool (every conversation for an admin, the caller's own otherwise; never the searching conversation or /resume searches) and `resume_session` (registered only in a /resume search turn).
-- `pris/tools/cron.py`: `cron_list`, `cron_add`, `cron_update`, `cron_delete` tools (the caller owns what it creates; an admin sees every job, anybody else only their own).
-- `pris/tools/telegram.py`: `send_telegram` tool.
-- `pris/tools/speech.py`: `speak_tts` tool.
-- `pris/tools/system.py`: `restart_when_idle` tool (admins only).
-- `pris/tools/classify.py`: `classify` tool (everyone, when the `decision` section exists): asks the decision model directly.
-- `pris/tools/topics.py`: `close_topic` tool (admins, `telegram.topics` on): deletes a finished Telegram DM topic.
+Python package `pris/` (run `find pris -name '*.py' | sort` or read `AGENTS.md` as the source of truth):
+- `pris/__main__.py`, `init.py`, `passwd.py`: CLI entrypoint (`python -m pris`, `init`, `useradd`) and asyncio supervisor.
+- `pris/core/`:
+  - `config.py`: path constants, config dataclasses, `load_config`, `load_prompt`, atomic `config.json`/`.env` saves, secret masking and scrubbing.
+  - `users.py`: `User`, `Actor`, account CRUD, profile files, Telegram targets, admin Telegram ids.
+  - `db.py`: SQLite (WAL + FTS5) schema, search, and window queries (see `CREATE TABLE` statements in `pris/core/db.py` for the full table list).
+  - `agent.py`: `ClaudeSDKClient` options, system prompt assembly, skill frontmatter `model:` hook, turn execution, SDK task message translation (imported only by `pris.core.runtime`).
+  - `runtime.py`: `RUNS` registry, turn lifecycle (`start_or_steer`, stop/escalation, steer, `collect_turn_output`), live active task tracking, question watcher, brain snapshot and settle hooks (no commits), `active_turns`, restart notifications, prompt rewind, `follow`.
+  - `commands.py`: shared slash commands (`/new`, `/resume`, `/stop`, `/retry`, `/model`, `/effort`, `/cron`, `/doctor`, `/status`, `/restart`) and `CommandResult` / `Choice`.
+  - `brain.py`: brain git versioning, disallowed-edit revert, skill categories/CRUD, shipped-skill overrides, prompt override helpers.
+  - `skills.py`: `sync_workspace_skills()`, skill origins, and cron job skill loading.
+  - `doctor.py`: prompt-doctor runs, triage state, suppressions, and apply-batch helpers.
+  - `naming.py`: conversation title generation.
+  - `skill_evals.py`, `reflection_evals.py`: eval case loading, run state, and grading helpers.
+  - `workflows.py`: workflow run tracking and helpers.
+  - `restart.py`: `data/restart.json` request state, startup commit capture, `systemd-run` launcher for `deploy/pris-restart`, change notifier.
+  - `speech.py`: STT and TTS HTTP clients.
+  - `decision.py`: decision model HTTP client (`choose`, `ask`), effort/session/topic helpers, and token refresh.
+  - `speculation.py`: voice side-effect gate (`READ_ONLY_TOOLS`, `note_request`, `wait_confirmed`).
+  - `status.py`: channel states, MCP server states, scrubbed in-memory `LOG_BUFFER`.
+  - `websessions.py`: web chat sessions (`pris_session` token hashes), Telegram link codes, wrong-code throttle.
+- `pris/channels/`:
+  - `web/`: FastAPI chat server (`app.py`), admin auth (`auth.py`), session/identity (`identity.py`), admin API (`admin.py`), HTML/page helpers (`pages.py`), and static frontends (`static/`, `static/admin/`).
+  - `telegram/`: aiogram bot (`bot.py`), DM topic titles (`topics.py`), Rich Markdown formatting (`format.py`), live progress drafts/trails (`progress.py`).
+  - `voice.py`: OpenAI-compatible voice HTTP endpoint, late-reply and follow-up webhooks, request merging (`voice` system user).
+  - `webhook.py`: inbound `POST /hook/<name>` channel.
+  - `cron.py`: cron job scheduler loop and nightly reflection (`run_reflection`, `reflection_loop`).
+  - `skill_eval.py`, `reflection_eval.py`: background runners for skill and reflection evals.
+- `pris/tools/`:
+  - `server.py`: built-in stdio MCP server entrypoint, tool registration by `PRIS_IS_ADMIN` and `PRIS_CHANNEL`.
+  - `interaction.py`: `ask_user` (`mcp__pris__ask_user`) and `show_image` (`mcp__pris__show_image`), registered on interactive channels `web` and `telegram` only (`INTERACTIVE_CHANNELS`).
+  - `sessions.py`: `session_search` and `resume_session` (registered only in a `/resume` search turn).
+  - `cron.py`, `telegram.py`, `speech.py`, `system.py`, `classify.py`, `topics.py`: cron CRUD, Telegram delivery, TTS, `restart_when_idle` (admins), `classify`, and `close_topic` (admins, `telegram.topics` on).
+  - `skill_evals.py`, `reflection_evals.py`: eval run/results tools (admins) and recording `close_topic` for reflection evals.
 
 ## Rules and Verification Checks
 
@@ -169,7 +163,7 @@ git clone "$PRIS_ROOT/src" "$PRIS_WORK_DIR/src"
 ```
 
 ### 3. Implement and check inside `$PRIS_WORK_DIR/src`
-Edit files only under `$PRIS_WORK_DIR/src`, then run all six verification checks above on `$PRIS_WORK_DIR/src`.
+Edit files only under `$PRIS_WORK_DIR/src`, then run all seven verification checks (1-7) above on `$PRIS_WORK_DIR/src`.
 
 ### 4. Test against a scratch root
 ```bash
@@ -196,9 +190,13 @@ Call `mcp__pris__restart_when_idle` with a concrete `continue_prompt` that instr
 ### 7. Verify in the continuation turn
 Confirm the service is running the new commit (`git -C "$PRIS_ROOT/src" rev-parse --short HEAD`), check logs/endpoints for errors, verify the change behaves as intended, and report the result with the commit id.
 
-## Manual Rollback
+## Rollback
 
-If a bad change must be rolled back by hand:
+### Inside a Pris turn (agent recipe)
+Commit a `git revert "$BAD_SHA"` through the clone-and-apply procedure above (never run `systemctl restart` or wait for zero Claude processes while a turn is running), then call `mcp__pris__restart_when_idle` to restart cleanly.
+
+### Outside Pris (human operator only)
+If a bad change must be rolled back by hand from a shell outside Pris (when no agent turn is running):
 ```bash
 git -C "$PRIS_ROOT/src" log -n 5 --oneline
 git -C "$PRIS_ROOT/src" checkout "$GOOD_SHA"  # or: git -C "$PRIS_ROOT/src" revert "$BAD_SHA"
@@ -213,4 +211,4 @@ systemctl restart pris.service
 - Never edit `$PRIS_ROOT/.env` or secret fields in `$PRIS_ROOT/config.json`, and never print secret values.
 - Never end a turn with your own changes to `$PRIS_ROOT/src` uncommitted.
 - Never commit scratch artifacts or `__pycache__` directories. Tests under `tests/` are part of the source and are committed with the change they cover.
-- Never skip the syntax, import-boundary, prompt, or scratch-root checks before applying to `$PRIS_ROOT/src`.
+- Never skip any of the seven verification checks (1-7) above or the scratch-root check before applying to `$PRIS_ROOT/src`.

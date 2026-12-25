@@ -41,7 +41,7 @@ Surfaces: shipped prompts (`src/prompts/`), brain overrides and slots (`brain/pr
 | 24 | brain content worth shipping to every installation (Ship or Split) | review |
 | 25 | household details leaked into shipped source | script + review |
 
-Every review finding is checked by an independent skeptic before it is reported.
+Every review finding goes to an independent skeptic; one the skeptic refutes is dropped, and one whose skeptic fails is reported marked unverified.
 
 ## Run
 
