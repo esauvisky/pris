@@ -2953,6 +2953,8 @@ function syncFavorite() {
   markStar(topbarStar, current, "Favorite");
   markStar(favoriteBtn, current, "Favorite");
   favoriteBtn.append(" Favorite");
+  // Alt+S acts on the open conversation alone: the stars of the rail's rows do not name it.
+  for (const star of [topbarStar, favoriteBtn]) star.title += " · Alt+S: on or off";
 }
 
 // Each click chooses its marker only after the previous write and rail refresh finish.
@@ -3485,11 +3487,31 @@ async function openPicker(mode) {
   drawPicker(atCurrent);
 }
 
-// The key of the shown picker closes it; the other one switches to its list.
-function togglePicker(mode) {
-  if (!pickerDialog.open) openPicker(mode);
-  else if (mode === pickerMode) pickerDialog.close();
-  else setPickerMode(mode);
+// Alt+M opens the picker on the models and closes it there; from the effort list it switches to them.
+function togglePicker() {
+  if (!pickerDialog.open) openPicker("model");
+  else if (pickerMode === "model") pickerDialog.close();
+  else setPickerMode("model");
+}
+
+// Alt+T: the level after the chat's own, set at once as /effort would be, for all the person's web chats like a pick.
+// The command's reply is not drawn and not stored: the top bar says the effort.
+async function cycleEffort() {
+  const id = opening !== null ? opening : current;
+  const r = await call(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
+  if (!r.ok) throw new Error(`model choices: HTTP ${r.status} ${await errorDetail(r)}`);
+  const { efforts, effort } = await r.json();
+  // A null default is one the decision model picks from the message: the steps then start at the first level.
+  const now = effort.override === null ? effort.default : effort.override;
+  const next = efforts[(efforts.findIndex((e) => e.value === now) + 1) % efforts.length].value;
+  const sent = await call("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_id: id, message: `/effort ${next}` }),
+  });
+  if (!sent.ok) throw new Error(`effort: HTTP ${sent.status} ${await errorDetail(sent)}`);
+  await sent.text();
+  await loadModelLine();
 }
 
 function pick(row) {
@@ -3569,7 +3591,7 @@ async function loadModelLine() {
   const lines = [];
   if (used !== null) lines.push(`${running ? "Running" : "Last"} turn: ${full(used)}`);
   if (next !== null) lines.push(`Next turn: ${full(next)}`);
-  if (me.admin) lines.push("Change model and effort");
+  if (me.admin) lines.push("Change model and effort (Alt+M)");
   modelLine.title = lines.join("\n");
   modelLine.hidden = false;
 }
@@ -3613,6 +3635,21 @@ function stepConversation(step) {
   rows[next].click();
 }
 
+// The next conversation that waits for the person, the longest waiting first, going round. Read from the whole list,
+// whatever the rail's search and filters show.
+async function nextWaiting() {
+  const r = await call("/api/conversations");
+  if (!r.ok) throw new Error(`waiting: HTTP ${r.status}`);
+  const waiting = (await r.json()).filter((c) => c.state === "needs_you").sort((a, b) => a.last_activity_at - b.last_activity_at);
+  if (waiting.length === 0) return;
+  const open = opening !== null ? opening : current;
+  const next = waiting[(waiting.findIndex((c) => c.id === open) + 1) % waiting.length].id;
+  if (next !== open) openConversation(next); // not awaited: it returns only when the running turn ends
+  const row = historyList.querySelector(`button[data-id="${next}"]`);
+  // null: the rail's search or filters leave it out.
+  if (row !== null) row.scrollIntoView({ block: "nearest" });
+}
+
 function toggleShortcuts() {
   if (keysDialog.open) keysDialog.close();
   else keysDialog.showModal();
@@ -3621,13 +3658,23 @@ function toggleShortcuts() {
 // One entry per line of the help dialog; an entry with `match` is also what those keys run, and `dialog` names
 // the dialog they still work in. An `admin` entry exists for admins only.
 const SHORTCUTS = [
-  { keys: ["Enter"], label: "Send message" },
-  { keys: ["Shift", "Enter"], label: "New line" },
+  { keys: [MOD, "Enter"], label: "Send message (Enter also sends a single line)" },
+  { keys: ["Shift", "Enter"], label: "New line (Enter also adds lines once multi-line)" },
   { keys: [MOD, "Shift", "Enter"], label: "Queue message (while a turn runs)" },
+  {
+    keys: ["Alt", "I"], label: "Focus the message",
+    match: (e) => altMatch(e, "i", "KeyI"), run: () => { closeNav(); input.focus(); },
+  },
+  {
+    // An open dialog takes Esc itself, and so do a field with a menu or an editor to close.
+    keys: ["Esc"], label: "Close menus and dialogs, then focus the message",
+    match: (e) => e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey, run: () => input.focus(),
+  },
   {
     keys: [MOD, "K"], label: "Search conversations (Esc clears, then back to message)",
     match: (e) => modMatch(e, "k"), run: searchConversations,
   },
+  { keys: ["Alt", "W"], label: "Next conversation that needs you", match: (e) => altMatch(e, "w", "KeyW"), run: nextWaiting },
   { keys: ["Alt", "N"], label: "New chat", match: (e) => altMatch(e, "n", "KeyN"), run: reset },
   {
     keys: ["Alt", "↑ / ↓"], label: "Previous / next conversation",
@@ -3645,11 +3692,15 @@ const SHORTCUTS = [
   },
   {
     keys: ["Alt", "M"], label: "Model picker", admin: true, dialog: "picker-dialog",
-    match: (e) => me !== null && me.admin && altMatch(e, "m", "KeyM"), run: () => togglePicker("model"),
+    match: (e) => me !== null && me.admin && altMatch(e, "m", "KeyM"), run: togglePicker,
   },
   {
-    keys: ["Alt", "T"], label: "Effort picker", admin: true, dialog: "picker-dialog",
-    match: (e) => me !== null && me.admin && altMatch(e, "t", "KeyT"), run: () => togglePicker("effort"),
+    keys: ["Alt", "T"], label: "Cycle effort", admin: true,
+    match: (e) => me !== null && me.admin && altMatch(e, "t", "KeyT"), run: cycleEffort,
+  },
+  {
+    keys: [MOD, ","], label: "Settings (admin panel)", admin: true,
+    match: (e) => me !== null && me.admin && modMatch(e, ","), run: () => adminBtn.click(),
   },
   {
     keys: ["Alt", "/"], label: "Keyboard shortcuts (or ? outside a field)", dialog: "keys-dialog",
@@ -3673,6 +3724,9 @@ for (const { keys, label, admin } of SHORTCUTS) {
   document.getElementById("keys-list").append(row);
 }
 historySearch.title = `Search conversations (${MOD}+K)`;
+queueBtn.title = `Queue for when this turn ends (${MOD}+Shift+Enter)`;
+document.getElementById("send").title = `Send (Enter on one line, or ${MOD}+Enter)`;
+menuBtn.title = `Conversations (${MOD}+B)`;
 document.getElementById("keys-btn").onclick = toggleShortcuts;
 document.getElementById("keys-close").onclick = toggleShortcuts;
 
