@@ -9,7 +9,7 @@ html { overscroll-behavior-y: contain; }
 
 /* ---------- the rail: new chat, the conversations, who you are ---------- */
 /* its edge, dragged or stepped with the arrow keys to set its width; drawn like the admin workbench's dividers */
-#rail-resize { position: absolute; top: 0; bottom: 0; right: -6px; width: 9px; cursor: col-resize; touch-action: none; -webkit-user-select: none; user-select: none; outline: none; }
+#rail-resize { position: absolute; top: 0; bottom: 0; right: -6px; width: 9px; cursor: col-resize; touch-action: none; outline: none; }
 #rail-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background-color .14s var(--ease-out); }
 @media (hover: hover) { #rail-resize:hover::after { background: var(--ctl-line); } }
 #rail-resize:focus-visible::after, #rail-resize.dragging::after { background: var(--ink); }

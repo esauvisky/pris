@@ -3891,6 +3891,8 @@ function createWorkbench(pageKey, listPanel) {
   function divider(key, label, sign) {
     const node = el("div", { className: "wb-divider", role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": label });
     node.addEventListener("pointerdown", (e) => {
+      e.preventDefault();  // or a drag over a selection of the page drags that text instead
+      node.focus({ focusVisible: false });  // as a click would, for the arrows
       node.setPointerCapture(e.pointerId);
       node.classList.add("dragging");
       const startX = e.clientX;
