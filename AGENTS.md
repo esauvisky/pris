@@ -88,6 +88,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - On a touch screen in a secure context a composer button attaches the image on the clipboard (`pasteImages`), for keyboards that refuse to paste images into web pages; no image or a denied permission says so in the tray. Web only: Telegram pastes images itself.
 - Send steers a running turn; Queue (Ctrl+Shift+Enter, Telegram `/queue <message>`, bare `/queue` lists with Remove buttons) holds the message in `queued_messages`, each to run as its own turn, oldest first, when the turn ends and after a restart (`runtime.deliver_queue`, `queue_followers`). A stop or an edit of an earlier message holds what waits until the next message; the web list offers Send now, Edit and Remove (`/api/conversations/{id}/queue/{qid}`), and `follow(queue=True)` streams the list and goes on into the queued turns.
 - Code blocks in answers (web and admin `#history`) get a Copy button, and a finished turn a Copy answer link with the answer's markdown; both exist only in a secure context, where the clipboard API does.
+- On a touch screen (`hover: none`) the prompt's time and Edit, and the answer's Copy with the turn's time, are off the card until that message is dragged left (`app.js`, "touch: a message's time and actions"); a tap elsewhere or a drag back hides them. Web only: Telegram has its own message gestures.
 
 ## Conversation Titles
 

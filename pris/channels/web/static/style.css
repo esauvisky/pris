@@ -258,6 +258,9 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 }
 .edit-btn svg { width: 15px; height: 15px; }
 .turn.editing > summary, body.readonly .edit-btn { display: none; }
+/* a message's time and actions: in the prompt's own row, and under no answer until a touch screen drags it */
+.turn > summary > .msg-meta { display: contents; }
+.reply > .msg-meta { display: none; }
 .edit-form { padding: 14px 18px; display: grid; gap: 8px; background: var(--d1); border-bottom: 1px solid var(--d1-line); }
 .edit-input {
   width: 100%; min-height: 54px; max-height: 40vh; resize: vertical;
@@ -571,8 +574,8 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 
 /* the process, on demand */
 .turn-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--row-rule); font-size: .8125rem; font-style: italic; color: var(--muted); }
-.copy-answer, .edit-answer { border: 0; background: none; padding: 0; color: var(--ink); font-size: .8125rem; font-weight: 600; font-style: normal; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; cursor: pointer; }
-body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: none; }
+.copy-answer, .edit-answer, .copy-reply, .edit-reply { border: 0; background: none; padding: 0; color: var(--ink); font-size: .8125rem; font-weight: 600; font-style: normal; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; cursor: pointer; }
+body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .edit-answer, .edit-reply) { display: none; }
 .answer-edit { display: grid; gap: 8px; margin: 4px 0; scroll-margin-bottom: calc(var(--dock-h) + 8px); }
 .answer-edit .edit-input { max-height: 60vh; }
 .code-wrap { position: relative; }
@@ -667,6 +670,29 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   .shots a:hover img { box-shadow: 0 0 0 1px var(--ink); }
   .steps-toggle:hover, .queued-meta button:hover:not(:disabled) { text-decoration-color: var(--ink); }
   #queue-btn:hover { background: var(--d1); border-color: var(--ink); }
+}
+
+/* No hover to reveal them: a message's time and actions wait off the card's right edge, and take no room until the
+   message is dragged to the left (app.js). theme.css stops the slide under reduced motion. */
+@media (hover: none) {
+  #thread .turn > summary, #thread .reply { position: relative; overflow-x: clip; touch-action: pan-y pinch-zoom; }
+  #thread .reply [data-fits] { touch-action: pan-y pinch-zoom; }
+  /* as wide as the card, so what slides leaves and enters at its edge */
+  #thread .reply { margin-inline: -18px; padding-inline: 18px; }
+  #thread .turn > summary > :is(.q, .chev), #thread .reply > .answer, #thread .msg-meta {
+    translate: var(--slide, 0px) 0; transition: translate .22s var(--ease-out), transform .25s var(--ease-out);
+  }
+  #thread .dragging > :is(.q, .chev, .answer, .msg-meta) { transition: none; }
+  #thread .turn > summary > .msg-meta, #thread .reply > .msg-meta {
+    position: absolute; left: 100%; top: calc(var(--slide-at, 20px) - 20px); height: 40px;
+    display: flex; align-items: center; gap: 10px; padding: 0 10px 0 6px;
+  }
+  .msg-meta > .when { order: -1; }
+  .copy-reply, .edit-reply { min-width: 44px; height: 40px; }
+  .turn-foot > :is(.copy-answer, .edit-answer) { display: none; }
+  @media (max-width: 600px) {
+    #thread .reply { margin-inline: -14px; padding-inline: 14px; }
+  }
 }
 
 ::view-transition-group(composer) { animation-duration: .55s; animation-timing-function: var(--ease-out); }

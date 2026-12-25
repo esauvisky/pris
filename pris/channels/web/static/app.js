@@ -376,8 +376,12 @@ class Turn {
     this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
     this.done = false;
     this.$(".steps-toggle").onclick = () => this.toggleSteps();
-    this.$(".copy-answer").onclick = (e) => copyText(e.currentTarget, this.answerParts.join("\n\n"));
-    this.$(".turn-foot .edit-answer").onclick = () => this.startAnswerEdit(this.lastAnswer);
+    for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) {
+      btn.onclick = () => this.startAnswerEdit(this.lastAnswer);
+    }
+    for (const btn of this.el.querySelectorAll(".copy-answer, .copy-reply")) {
+      btn.onclick = () => copyText(btn, this.answerParts.join("\n\n"));
+    }
     const editBtn = this.$(".edit-btn");
     const editForm = this.$(".edit-form");
     const editInput = this.$(".edit-input");
@@ -456,6 +460,7 @@ class Turn {
     if (this.seq === null || current === null) return;
     if (editingTurn !== null) editingTurn.cancelEdit();
     editingTurn = this;
+    closeSwipe();
     this.el.open = true;
     this.el.classList.add("editing");
     const formEl = this.$(".edit-form");
@@ -487,6 +492,7 @@ class Turn {
 
   // The editor takes the place of the answer's own nodes until it closes.
   startAnswerEdit(answer) {
+    closeSwipe();
     if (editingTurn !== null) editingTurn.cancelEdit();
     editingTurn = this;
     const form = answerEditTpl.content.firstElementChild.cloneNode(true);
@@ -531,12 +537,14 @@ class Turn {
     this.el.classList.remove("editing-answer");
   }
 
+  // The prompt and the answer both carry the turn's time.
   setWhen(ts) {
-    const el = this.$(".when");
-    el.textContent = fmtStamp(ts);
-    el.dateTime = new Date(ts * 1000).toISOString();
-    el.title = fmtFullTime(ts);
-    el.hidden = false;
+    for (const el of this.el.querySelectorAll(".when")) {
+      el.textContent = fmtStamp(ts);
+      el.dateTime = new Date(ts * 1000).toISOString();
+      el.title = fmtFullTime(ts);
+      el.hidden = false;
+    }
   }
 
   // ev is a user event: the turn's own, shown with what was attached to it.
@@ -1136,12 +1144,13 @@ class Turn {
     const from = a.childNodes.length;
     a.append(document.createComment("answer"));
     a.insertAdjacentHTML("beforeend", markdown(this.pendingText));
+    for (const block of a.querySelectorAll("pre, .table-scroll")) fits.observe(block);
     a.hidden = false;
     this.lastAnswer = this.pendingSeq === null ? null
       : { seq: this.pendingSeq, part: this.answerParts.length, nodes: [...a.childNodes].slice(from) };
     this.answerParts.push(this.pendingText);
-    this.$(".copy-answer").hidden = !window.isSecureContext;
-    this.$(".turn-foot .edit-answer").hidden = this.lastAnswer === null;
+    for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) btn.hidden = this.lastAnswer === null;
+    for (const btn of this.el.querySelectorAll(".copy-answer, .copy-reply")) btn.hidden = !window.isSecureContext;
     this.pendingText = null;
   }
 
@@ -1459,6 +1468,118 @@ class Turn {
     b.textContent = `${list.hidden ? "Show" : "Hide"} steps (${list.children.length})`;
   }
 }
+
+// ---------- touch: a message's time and actions ----------
+
+// Where nothing hovers, a message's time and actions wait off its right edge (style.css). Dragging the message to the
+// left brings them in at the height of the finger, until a tap elsewhere or a drag back.
+const noHover = window.matchMedia("(hover: none)");
+const SLIDE_SLOP = 10; // px a finger moves before it drags the message
+const META_HALF = 20;  // half the height of .msg-meta, which stays inside its message
+let drag = null;       // the finger on a message: {row, pointer, x, y, from, by, moved}
+let openRow = null;    // the message dragged open
+let dragged = false;   // the last finger dragged a message, so a click it leaves behind is not a tap
+
+const metaWidth = (row) => row.querySelector(".msg-meta").offsetWidth;
+
+// Leaves the message open (its meta on screen) or closed.
+function settleSwipe(row, open) {
+  row.classList.remove("dragging");
+  row.style.setProperty("--slide", `${open ? -metaWidth(row) : 0}px`);
+  if (open) openRow = row;
+  else if (openRow === row) openRow = null;
+}
+
+function closeSwipe() {
+  if (openRow !== null) settleSwipe(openRow, false);
+}
+
+function placeMeta(row, clientY) {
+  const box = row.getBoundingClientRect();
+  const at = box.height < 2 * META_HALF ? box.height / 2 : Math.min(Math.max(clientY - box.top, META_HALF), box.height - META_HALF);
+  row.style.setProperty("--slide-at", `${at}px`);
+}
+
+// A code block or a table that has more to the side keeps the drags that start on it.
+function scrollsSideways(target, row) {
+  for (let el = target; el !== row; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth && ["auto", "scroll"].includes(getComputedStyle(el).overflowX)) return true;
+  }
+  return false;
+}
+
+// A block of an answer with nothing more to the side drags the message like the text around it (style.css). The browser
+// reads touch-action as the finger lands, so such a block is marked beforehand.
+const fits = new ResizeObserver((entries) => {
+  for (const { target } of entries) target.toggleAttribute("data-fits", target.scrollWidth <= target.clientWidth);
+});
+
+document.addEventListener("pointerdown", (e) => {
+  dragged = false;
+  if (openRow !== null && !openRow.contains(e.target)) closeSwipe();
+  if (e.pointerType === "mouse" || !noHover.matches || !e.isPrimary) return;
+  const row = e.target.closest("#thread .turn > summary, #thread .reply");
+  if (row === null || e.target.closest(".answer-edit") !== null || scrollsSideways(e.target, row)) return;
+  drag = { row, pointer: e.pointerId, x: e.clientX, y: e.clientY, from: row === openRow ? metaWidth(row) : 0, by: 0, moved: false };
+});
+
+thread.addEventListener("pointermove", (e) => {
+  if (drag === null || e.pointerId !== drag.pointer) return;
+  const left = drag.x - e.clientX;
+  if (!drag.moved) {
+    const down = Math.abs(e.clientY - drag.y);
+    if (Math.abs(left) < SLIDE_SLOP && down < SLIDE_SLOP) return;
+    // A vertical move scrolls, and a finger that moves over a selection (after a long press) stretches it.
+    if (Math.abs(left) < down || !window.getSelection().isCollapsed) { drag = null; return; }
+    drag.row.setPointerCapture(e.pointerId);
+    if (drag.from === 0) placeMeta(drag.row, drag.y);
+    drag.row.classList.add("dragging");
+    drag.moved = true;
+  }
+  drag.by = Math.min(Math.max(drag.from + left, 0), metaWidth(drag.row));
+  drag.row.style.setProperty("--slide", `${-drag.by}px`);
+});
+
+thread.addEventListener("pointerup", (e) => {
+  if (drag === null || e.pointerId !== drag.pointer) return;
+  const { row, from, by, moved } = drag;
+  drag = null;
+  if (!moved) return;
+  dragged = true;
+  // A third of the way in the direction of the drag is enough.
+  settleSwipe(row, by > metaWidth(row) * (from === 0 ? 1 / 3 : 2 / 3));
+});
+
+// The browser took the gesture over, to scroll or to zoom.
+thread.addEventListener("pointercancel", (e) => {
+  if (drag === null || e.pointerId !== drag.pointer) return;
+  if (drag.moved) settleSwipe(drag.row, drag.from > 0);
+  drag = null;
+});
+
+// A tap on an open message closes it. On the prompt it does only that, leaving the turn as folded as it was. In the
+// capture phase: ahead of what the tap would otherwise do.
+thread.addEventListener("click", (e) => {
+  if (dragged && e.detail > 0) {
+    dragged = false;
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (openRow === null || !openRow.contains(e.target) || e.target.closest(".msg-meta") !== null) return;
+  if (openRow.tagName === "SUMMARY") e.preventDefault();
+  closeSwipe();
+}, true);
+
+// A keyboard reaches a control that is off the screen: bring it in.
+thread.addEventListener("focusin", (e) => {
+  if (!noHover.matches || !e.target.matches(".msg-meta :focus-visible")) return;
+  const row = e.target.closest("summary, .reply");
+  if (row === openRow) return;
+  closeSwipe();
+  placeMeta(row, row.getBoundingClientRect().top);
+  settleSwipe(row, true);
+});
 
 // ---------- state changes ----------
 
