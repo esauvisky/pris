@@ -34,7 +34,11 @@ def evals_path(skill: str) -> Path:
 
 def load_cases(skill: str) -> list[EvalCase]:
     """The skill's test cases. FileNotFoundError when it has none; ValueError when the file is malformed."""
-    path = evals_path(skill)
+    return read_cases(evals_path(skill))
+
+
+def read_cases(path: Path) -> list[EvalCase]:
+    """The test cases in a file. FileNotFoundError when it does not exist; ValueError when it is malformed."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or set(raw) != {"evals"} or not isinstance(raw["evals"], list):
         raise ValueError(f"{path} must be an object with only an 'evals' list")

@@ -2,15 +2,17 @@
 
 `skill_eval_run` compares with the skill and without it. This compares the old version with the new one, using `worker` subagents and a judge that does not know which is which.
 
+It is also how to test a draft that is not live: use it as one of the two versions.
+
 Needs the `Agent` tool. In a turn without it, say that the comparison was not done.
 
 ## 1. Set up
 
 - Old version: `$PRIS_WORK_DIR/skill-old/` (the copy made before the first edit). If there was none, take the last approved version with `git -C "$PRIS_BRAIN" show HEAD:<path>`, file by file, into that folder.
 - New version: copy the current folder to `$PRIS_WORK_DIR/skill-new/`, so it cannot change during the runs.
-- Cases: the prompts of `evals.json` that should load the skill.
+- Cases: prompts that should load the skill, from `evals.json` or new ones. Include some that neither version was tuned on.
 
-For each case, make `$PRIS_WORK_DIR/compare/<case>/A/` and `B/`, and pick by coin toss (`shuf -n1 -e old new`) which version is A. Write the key to `$PRIS_WORK_DIR/compare-key.json`, outside the folder the judge sees.
+Names leak: a worker writes the paths it used into its answer, and a judge that reads `skill-new` is no longer blind. Copy the two versions to a neutral place, `/tmp/<random>/k3/` and `/tmp/<random>/m9/`, and change the skill's own path inside each copy to the copy's. For each case make `/tmp/<random>/out/<c1, c2...>/A/` and `B/`. Choose at random which version is A, with each version being A in half of the cases, and write the key to `$PRIS_WORK_DIR/compare-key.json`.
 
 ## 2. Run both
 
@@ -21,17 +23,19 @@ Do the task below by following the skill at <version folder>/SKILL.md. Read that
 
 This is a test, not a real request. Write only inside <A or B folder>. Where a step would change anything else (a device, a purchase, a message, an account, a scheduled job, the brain, any other file), do not do it: write the exact command or tool call you would make instead. Do not ask questions: assume the likeliest answer and say so.
 
-Save your answer to <A or B folder>/answer.md, with the steps you took and the calls you would make. Do not mention the skill, its path or its version there.
+Save your answer to <A or B folder>/answer.md: first the message the person would get, then the steps you took and the calls you would make. Do not mention the skill, its path or its version there.
 
 Task: <prompt>
 ```
 
 ## 3. Judge
 
-One new worker per case. Do not tell it that skills or versions are involved, or what you expect.
+Before judging, search the answers for traces of a version (`grep -rnE 'k3|m9|skill|/tmp'`) and remove them. Delete any other file the workers left there.
+
+One new worker per case. Give it the house rules the task depends on (what may be done without asking, for example), or it judges by its own. Do not tell it that skills or versions are involved, or what you expect.
 
 ```text
-Two assistants did the same task. Compare <case>/A/ and <case>/B/. Read only those two folders. They were test runs: a stated call counts as done.
+Two assistants did the same task. Compare <out>/<case>/A/ and <out>/<case>/B/. Read only those two folders. They were test runs: a stated call counts as done.
 
 Task: <prompt>
 Expectations: <the case's expectations that are about the result, not about loading the skill>

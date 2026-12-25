@@ -1,8 +1,12 @@
 import ast
 import asyncio
 import json
+import os
 import shutil
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -385,3 +389,32 @@ def test_eval_turns_get_only_side_effect_free_tools(admin):
     result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-800:]
     assert {"skill_eval_run", "skill_eval_results"} <= set(ast.literal_eval(result.stdout))
+
+
+# --- skill-creator's checker ---
+
+def run_check(*args: str) -> subprocess.CompletedProcess[str]:
+    src = Path(__file__).parents[1]
+    script = src / "skills" / "skill-creator" / "scripts" / "check.py"
+    # The source under test, not the installed one.
+    env = os.environ | {"PYTHONPATH": str(src)}
+    return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, env=env)
+
+
+def test_check_finds_what_breaks_a_skill(tmp_path):
+    skill_dir = tmp_path / "demo"
+    (skill_dir / "references").mkdir(parents=True)
+    main = skill_dir / "SKILL.md"
+    (skill_dir / "references" / "used.md").write_text("x\n", encoding="utf-8")
+    main.write_text('---\nname: demo\ndescription: "Reports: weekly."\n---\n\nRead `references/used.md`.\n', encoding="utf-8")
+    cases = tmp_path / "evals.json"
+    cases.write_text(json.dumps(CASES), encoding="utf-8")
+    good = run_check(str(skill_dir), str(cases))
+    assert good.returncode == 0 and good.stdout == "ok\n", good.stderr
+
+    main.write_text("---\nname: demo\ndescription: Reports: weekly.\n---\n\nRead `references/gone.md`.\n", encoding="utf-8")
+    cases.write_text('{"skill_name": "demo", "evals": []}', encoding="utf-8")
+    bad = run_check(str(skill_dir), str(cases))
+    assert bad.returncode == 1
+    for problem in ("not valid YAML", "references/gone.md, which does not exist", "when to read references/used.md", "test cases:"):
+        assert problem in bad.stderr

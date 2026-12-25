@@ -19,7 +19,9 @@ Take what the conversation already shows: the steps that worked, the tools used,
 - When it should load: the requests, words and situations, and the similar ones where it should not.
 - What a good result looks like, the edge cases, and what it depends on.
 
-Look up what can be looked up (files, docs, past sessions). Ask the person only what is left, in one batch.
+Look up what can be looked up (files, docs, past sessions). Ask the person only what is left, in one batch. When nobody can answer, take the likeliest reading and say what you assumed.
+
+**What the brain says now beats an old conversation.** Rules get changed after the conversation that made them. Before using one found in a transcript, look for it in `MEMORY.md`, the person's profile and the current skill, and in `git -C "$PRIS_BRAIN" log -S'<words of the rule>'`. When they disagree, follow the current files and mention the conflict.
 
 Write no skill for a one-off, or for something the model already does well alone.
 
@@ -39,6 +41,8 @@ Changing an existing skill: copy its folder to `$PRIS_WORK_DIR/skill-old/` befor
 ├── references/    detail read only when SKILL.md says so
 └── assets/        templates and files used in the output
 ```
+
+**Rewriting a skill?** Read every file of the old one before cutting any: a file's name does not show what it holds, and the odd facts (a trap, a model to avoid, a selector that works) are what the model cannot find alone. Keep a list in `$PRIS_WORK_DIR/facts.md` with each fact that would change what a turn does, and where it went: kept, merged, or cut with the reason. Good reasons are that it is wrong now, that the model knows it, or that another skill has it (check that it does). "Too specific" is not one: put it in `references/`. Try the scripts and selectors before keeping them, and check that every file it cites exists: a missing one may still be in the brain's git history.
 
 Results, state, caches and test cases are data, not brain: `$PRIS_ROOT/data/skills/<name>/`.
 
@@ -67,7 +71,11 @@ Optional: `effort:` (`low` to `max`), and `model:` (a model id) for a task a fil
 - **Decisions**: a step that only chooses (worth doing? which option? finished?) asks `mcp__pris__classify` first and spends work on what passes. The skill still works when that tool is missing.
 - **No surprises**: it does what its description says. No secrets in it.
 
-Then reread the draft as a model that has only this text and a request, and fix what it would trip on.
+Then reread the draft as a model that has only this text and a request, and fix what it would trip on. Check the mechanical part with a script, which finds a broken header, cited files that do not exist and malformed test cases:
+
+```bash
+$PRIS_ROOT/.venv/bin/python <this skill's folder>/scripts/check.py <the skill's folder> [<evals.json>]
+```
 
 Edits take effect on the next turn and wait in the admin inbox for approval. Never commit the brain.
 
@@ -80,6 +88,8 @@ Taste (writing style, looks) is judged by the person, on real outputs. Do not fo
 Queue the run with `mcp__pris__skill_eval_run(skill)` (admins). Each case runs once with the skill and once without, as contained turns, and a grader judges both. It takes minutes: do not wait or poll. Say it is queued, and read it later with `mcp__pris__skill_eval_results(skill)`.
 
 Without that tool, say the cases are written but have not run.
+
+`skill_eval_run` runs only a skill that is live. A draft kept elsewhere is tested with `worker` subagents, as in `references/compare.md`.
 
 ## 5. Improve it
 
