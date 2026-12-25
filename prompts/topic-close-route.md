@@ -7,3 +7,5 @@ Last message: {{last_activity}} ({{idle_days}} days ago)
 
 Newest messages:
 {{history}}
+
+Is this topic finished, or still open?

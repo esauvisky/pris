@@ -3,3 +3,5 @@ Conversation so far:
 
 Message to answer:
 {{message}}
+
+How much work does answering this message take?
