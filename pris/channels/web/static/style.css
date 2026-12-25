@@ -430,6 +430,14 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
   .question-options.previewed { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr; }
   .question-previews { grid-column: 2; grid-row: 1 / span 2; }
 }
+/* a turn scrolled to a question stops below the sticky top bar, as at a turn's start */
+.question-card { scroll-margin-top: 52px; }
+/* a row of the dock, above the composer, while a waiting question is out of view */
+#question-jump {
+  display: block; width: fit-content; max-width: calc(100% - 1.5rem); margin: 0 auto 10px;
+  min-height: 2.25rem; padding: 6px 14px; border-radius: var(--r-ctl); border: 1px solid var(--ink);
+  background: var(--ink); color: var(--white); font: inherit; font-size: .875rem; font-weight: 600; cursor: pointer;
+}
 .question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .question-badge { font-size: .8125rem; font-weight: 700; color: var(--ink-soft); }
 .question-card[data-state="pending"] .question-badge { color: var(--magenta); }
@@ -454,6 +462,8 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .question-md img { max-width: 100%; height: auto; border-radius: var(--r-ctl); }
 .question-md > :first-child { margin-top: 0; }
 .question-md > :last-child { margin-bottom: 0; }
+/* the model's words before it asked, read as text rather than as part of the card */
+.question-lead p { white-space: normal; }
 /* a preview is a monospace box; its lines are a sketch's or code's, so they scroll and never wrap */
 .question-preview { max-height: 24rem; overflow: auto; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--code-bg); font: .78rem/1.45 var(--mono); }
 .question-preview p { white-space: pre; }
@@ -745,7 +755,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 #share-list .d { font-size: .78rem; font-style: italic; color: var(--muted); }
 
 @media (hover: hover) {
-  #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
+  #new-btn:hover, #send:hover:not(:disabled), #question-jump:hover, .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
   #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover, #lineage > :is(a, button):hover { background: var(--hover); }
   #history .rail-answer button:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)), #deep-search-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
@@ -834,7 +844,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #forks-list .choice { min-height: 44px; }
   #history .star { width: 44px; height: 44px; }
   #history .history-row > button:first-child { padding-right: 46px; }
-  .edit-cancel, .edit-save, .sheet input, .sheet-go, .pill, .choice, .question-input, .question-send, #btw-input { min-height: 44px; }
+  .edit-cancel, .edit-save, .sheet input, .sheet-go, .pill, .choice, .question-input, .question-send, #question-jump, #btw-input { min-height: 44px; }
   .filter-chip { min-width: 44px; min-height: 40px; }
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
   .steps-toggle, .edit-answer, .btw-turn .copy-answer { padding: 11px 0; }

@@ -1,6 +1,8 @@
 const body = document.body;
 const thread = document.getElementById("thread");
 const dock = document.getElementById("dock");
+const topbar = document.getElementById("topbar");
+const jumpBtn = document.getElementById("question-jump");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const tray = document.getElementById("tray");
@@ -103,6 +105,8 @@ let dockHeight = 0;    // what the thread was last padded by, to stand clear of 
 
 // An answer counts as read once the end of the open conversation has been on screen, in a visible page, this long.
 const READ_MS = 3000;
+// How much of a waiting question has to show before it counts as on screen.
+const QUESTION_PEEK_PX = 40;
 // How far a finger moves before it drags a rail row, and how far before letting go marks the row as read.
 const SWIPE_SLOP_PX = 10;
 const SWIPE_READ_PX = 88;
@@ -1005,6 +1009,16 @@ class Turn {
     card.append(head, textEl);
 
     const interactive = this.live && !this.done;
+    // Measured before anything is added: only a view on the end follows the question down.
+    const atEnd = interactive && endOnScreen();
+    // What the model said before asking stays in sight above the card, not among the folded steps.
+    if (this.pendingText !== null) {
+      const lead = document.createElement("div");
+      lead.className = "question-lead question-md";
+      lead.innerHTML = markdown(this.pendingText);
+      box.append(lead);
+      this.pendingText = null;
+    }
     let optionsWrap = null;
     let sendPicked = null; // the button that sends what is picked, where a press on an option only picks
     let hint = null;       // why that button does nothing yet
@@ -1172,9 +1186,9 @@ class Turn {
     errEl.hidden = true;
 
     card.append(customForm, answerEl, errEl);
-    // Following a link must not leave the question behind.
-    for (const a of card.querySelectorAll("a[href]")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
     box.append(card);
+    // Following a link must not leave the question behind.
+    for (const a of box.querySelectorAll("a[href]")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
     box.hidden = false;
 
     this.questions.set(ev.id, {
@@ -1200,7 +1214,18 @@ class Turn {
       if (this.pendingQuestionId === null) this.pendingQuestionId = ev.id;
       this.status("Waiting for your answer");
       syncComposer();
+      if (atEnd) this.showQuestion();
     }
+  }
+
+  pendingCards() {
+    return [...this.questions.values()].filter((rec) => rec.status === "pending").map((rec) => rec.card);
+  }
+
+  // Brings the end of the thread into view, but never past the first line of the question that waits.
+  showQuestion() {
+    this.el.open = true;
+    this.pendingCards()[0].scrollIntoView({ block: "start" });
   }
 
   pick(qid, choice, on) {
@@ -1407,7 +1432,7 @@ class Turn {
   // Files the turn wrote to out/ that neither show_image nor the answer's own links already put on screen.
   renderOutFiles() {
     const box = this.$(".outputs");
-    const onScreen = new Set([...this.$(".answer").querySelectorAll("img[src], a[href]")].map((e) => (e.tagName === "IMG" ? e.src : e.href)));
+    const onScreen = new Set([...this.el.querySelectorAll(":is(.answer, .question-lead) :is(img[src], a[href])")].map((e) => (e.tagName === "IMG" ? e.src : e.href)));
     for (const name of this.outFiles.splice(0)) {
       const url = fileUrl("out", name);
       if (this.shown.has(name) || onScreen.has(new URL(url, location.href).href)) continue;
@@ -1451,6 +1476,7 @@ class Turn {
       this.addNote("Render error", `${ev.type}: ${err.message}`);
       this.$(".steps").lastElementChild.classList.add("failed");
     }
+    if ("seq" in ev) this.lastSeq = ev.seq;
     // Only a stored event has a seq (a command's reply has none). A turn out of the thread shows nothing.
     if ((ev.type === "result" || ev.type === "error") && "seq" in ev && this.el.isConnected) answerDrawn(ev.seq);
   }
@@ -1496,7 +1522,6 @@ class Turn {
         this.renderChoices(ev.items);
         return;
       case "question":
-        this.flushText();
         this.renderQuestion(ev);
         return;
       case "question_answered":
@@ -1541,7 +1566,8 @@ class Turn {
         if (ev.agent) this.addNote("Task", ev.text);
         return;
       case "tool_use": {
-        if (!ev.agent) this.flushText();
+        // The text before a question shows with its card (renderQuestion).
+        if (!ev.agent && ev.name !== "mcp__pris__ask_user") this.flushText();
         // Listed under the tool's name first: a label that cannot be built still leaves the call, its input, and later its result in the list.
         const d = this.addStep(who, ev.name, false);
         d.dataset.tool = ev.name;
@@ -1847,9 +1873,11 @@ thread.addEventListener("focusin", (e) => {
 
 // The composer travels between the centre and the dock. View transitions are an optional browser
 // feature; without them the layout simply switches.
+// Returns a promise of the change being made.
 function transition(change) {
-  if (document.startViewTransition) document.startViewTransition(change);
-  else change();
+  if (document.startViewTransition) return document.startViewTransition(change).updateCallbackDone;
+  change();
+  return Promise.resolve();
 }
 
 function setEmpty(empty) {
@@ -1885,10 +1913,20 @@ function syncComposer() {
   const waiting = stream !== null && stream.turn.pendingQuestionId !== null;
   body.classList.toggle("asking", waiting);
   input.placeholder = waiting ? "Reply to the question..." : "Message...";
+  syncJump();
+}
+
+// A waiting question the view is not on has a button above the composer that leads to it.
+function syncJump() {
+  const cards = stream === null ? [] : stream.turn.pendingCards();
+  jumpBtn.hidden = cards.length === 0 || (
+    cards[0].getBoundingClientRect().top < dock.getBoundingClientRect().top - QUESTION_PEEK_PX
+    && cards.at(-1).getBoundingClientRect().bottom > topbar.getBoundingClientRect().bottom + QUESTION_PEEK_PX);
 }
 
 function setBusy(b) {
   busy = b;
+  if (b) elsewhere = null;
   body.classList.toggle("busy", b); // no answer is rewritten while a turn runs
   if (b && opening === current) opening = null; // a look at this conversation on its way would miss the turn that starts
   if (editingTurn !== null && editingTurn.answerEdit === null) editingTurn.editHint();
@@ -2015,6 +2053,7 @@ function endOnScreen() {
 // Called after whatever can move the end of the thread on or off the screen, and after an answer is drawn. Once the
 // end stood on screen READ_MS, an answer that arrives under it is read at once, however soon the person leaves.
 function watchRead() {
+  syncJump();
   if (!endOnScreen()) {
     clearTimeout(readTimer);
     readTimer = null;
@@ -4390,8 +4429,8 @@ async function answerFromRail(conversationId, qid, answer, box) {
 
 // Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page
 // is in view, and at once when it comes back into view.
-setInterval(() => { if (!document.hidden && me !== null && me.linked && historyFetching === 0) loadHistory(); }, 5000);
-setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadModelLine(); catchUp(drawnActivity); } }, 15000);
+setInterval(() => { if (!document.hidden && me !== null && me.linked && historyFetching === 0) { loadHistory(); catchUp(drawnActivity); } }, 5000);
+setInterval(() => { if (!document.hidden && me !== null && me.linked) loadModelLine(); }, 15000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && me !== null && me.linked) loadHistory(); });
 
 // On a narrow screen the rail slides in over the page; on a wide one it is always there.
@@ -4481,6 +4520,7 @@ form.onsubmit = (e) => {
   focusPrompt();
 };
 stopBtn.onclick = stopTurn;
+jumpBtn.onclick = () => stream.turn.showQuestion();
 input.oninput = () => { syncMenu(); fitInput(); saveDraft(); };
 input.onpaste = (e) => {
   const files = [...e.clipboardData.files];
@@ -5049,10 +5089,12 @@ window.addEventListener("resize", () => {
 window.addEventListener("resize", watchRead);
 window.addEventListener("scroll", watchRead, { passive: true });
 document.addEventListener("visibilitychange", watchRead);
+// The dock grows with a running turn's buttons too, which on a phone take a row of their own.
+// (A frame later: the thread it pads is watched too.)
+new ResizeObserver(() => requestAnimationFrame(measureDock)).observe(dock, { box: "border-box" });
 // Answers, images and opened steps change the thread's height; the composer changes its padding.
 new ResizeObserver(watchRead).observe(thread, { box: "border-box" });
 // A turn scrolled to stops below the top bar, which a model id wrapped on a touch screen makes taller.
-const topbar = document.getElementById("topbar");
 new ResizeObserver(() => {
   document.documentElement.style.setProperty("--bar-h", `${topbar.offsetHeight}px`);
   // The model line arrives after an opened conversation has scrolled to its last turn: it goes below the bar again.

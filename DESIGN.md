@@ -257,7 +257,7 @@ The chat is the same chart. Its rail holds New chat, the channel filters, the fa
 - **Option previews:** a question whose options carry a preview lists them in a column beside one mono box on the code ground (below them on a phone), captioned with the option it shows. A tap picks and Send answers; the box is as tall as the tallest preview, and its lines scroll instead of wrapping.
 - **Composer:** a 6px surface with a control-line border and no shadow. An admin's has a sliders button that opens the model and effort picker: a sheet with a segmented toggle, a filter and one list, the current choice ticked. Docked, it stands on the page's ground under a 1px rule.
 - **Deep search:** when it is on and the search box has words, a full-width default button stands under the results; what it finds replaces the list, most likely first, and the button then leads back.
-- **What waits for the person:** a question Pris asks carries a 1.5px magenta border while pending, and is the only magenta on the page.
+- **What waits for the person:** a question Pris asks carries a 1.5px magenta border while pending, and is the only magenta on the page. What Pris wrote before asking stands above it as text. While it is off screen, an ink button in the dock, above the composer, reads "Waiting for you. Show the question"; it is a row of the dock and floats over nothing.
 - **Question hints:** a multi-select card says "Pick any number." under the question, and a `Send` that is off says beside itself "Pick an option or write an answer.", both in muted 0.8125rem.
 - **Motion:** the mark spins on load and while a turn is working (`elastic-spin`, off under reduced motion). That is the chat's one authored motion.
 
