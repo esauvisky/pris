@@ -445,7 +445,8 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .question-md pre { padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--code-bg); overflow-x: auto; }
 .question-md .code-wrap > pre { margin: 0; }
 .question-md pre code { background: none; border: 0; padding: 0; }
-.question-md table { border-collapse: collapse; min-width: 100%; }
+/* a wide table scrolls sideways; its words are not broken to make it fit */
+.question-md table { border-collapse: collapse; min-width: 100%; overflow-wrap: normal; }
 .question-md :is(th, td) { padding: 4px 8px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
 .question-md img { max-width: 100%; height: auto; border-radius: var(--r-ctl); }
 .question-md > :first-child { margin-top: 0; }
