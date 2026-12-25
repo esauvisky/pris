@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -502,19 +502,25 @@ async def side_query(
     conversation: Path,
     own_chat: bool,
     stop: asyncio.Event,
+    images: Sequence[dict],
+    files: Sequence[tuple[str, bytes]],
 ) -> AsyncIterator[dict]:
-    """One read-only query on a fork of the conversation's CLI session that is never saved. Yields the main
-    agent's "delta" events, its "tool_use" events of read-only tools and the "result", whose total_cost_usd is
-    this query's alone. Setting stop interrupts it. The tools, system prompt and history are a turn's, so that
-    the request reads the turn's prompt cache."""
-    refusal = load_prompt("btw-denied", tools=", ".join(sorted(SIDE_TOOLS)))
+    """One read-only query on a fork of the conversation's CLI session that is never saved. images go with the
+    prompt as a turn's do; files (name, content) are written for the query to read, and named in it. Yields the
+    main agent's "delta", "thinking", "tool_use" (refused calls too) and "tool_result" events, the images of a
+    result as data: URLs, and the "result", whose total_cost_usd is this query's alone. A show_image result has
+    "shown": {filename, caption, url}. Setting stop interrupts it. The tools, system prompt and history are a
+    turn's, so that the request reads the turn's prompt cache."""
+    # Telegram's /btw replies in text alone: a picture shown there would reach nobody.
+    tools = SIDE_TOOLS | {"mcp__pris__show_image"} if channel == "web" else SIDE_TOOLS
+    refusal = load_prompt("btw-denied", tools=", ".join(sorted(tools)))
 
     async def permit(tool_name, tool_input, context):
-        return PermissionResultAllow() if tool_name in SIDE_TOOLS else PermissionResultDeny(message=refusal)
+        return PermissionResultAllow() if tool_name in tools else PermissionResultDeny(message=refusal)
 
     # The hook sees every call, the permission callback only one that no permission rule already allows.
     async def refuse_writes(hook_input, tool_use_id, context):
-        if hook_input["tool_name"] in SIDE_TOOLS:
+        if hook_input["tool_name"] in tools:
             return {}
         return {"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -528,6 +534,18 @@ async def side_query(
     with tempfile.TemporaryDirectory(prefix="pris-btw-") as scratch_dir:
         scratch = Path(scratch_dir)
         (scratch / "tool-images").mkdir()
+        (scratch / "out").mkdir()  # where show_image puts its copy
+        if files:
+            (scratch / "uploads").mkdir()
+            named = []
+            for name, data in files:
+                suffix = Path(name).suffix
+                path = scratch / "uploads" / (
+                    uuid.uuid4().hex + (suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix) else "")
+                )
+                path.write_bytes(data)
+                named.append(load_prompt("attached-file", path=str(path), name=name))
+            prompt = load_prompt("attached-files", text=prompt, files="\n".join(named))
         # The frozen system prompt of the conversation's turns. One that has to be rebuilt (another person or
         # channel asks) is written to the scratch copy, never over the conversation's. A conversation whose turns
         # have not built one yet has none.
@@ -554,25 +572,43 @@ async def side_query(
         async with ClaudeSDKClient(options) as client:
             if stop.is_set():
                 return
-            await client.query(_user_message(prompt, []))
+            await client.query(_user_message(prompt, list(images)))
 
             async def interrupt() -> None:
                 await stop.wait()
                 await client.interrupt()
 
             interrupter = asyncio.create_task(interrupt())
+            calls: dict[str, str] = {}  # the main agent's tool calls: id -> name
             try:
                 async for message in client.receive_response():
                     for event in _browser_events(message, scratch):
                         if event["type"] == "delta":
                             yield event
-                        elif event["type"] == "tool_use" and event["agent"] is None and event["name"] in SIDE_TOOLS:
+                        elif event["type"] == "thinking" and event["agent"] is None:
+                            yield event
+                        elif event["type"] == "tool_use" and event["agent"] is None:
+                            calls[event["id"]] = event["name"]
+                            yield event
+                        # Only of a call made here: the history the query resumes has calls of its own.
+                        elif event["type"] == "tool_result" and event["tool_use_id"] in calls:
+                            # The image files go with the scratch directory: the images travel inline.
+                            event["images"] = [_data_url(scratch / "tool-images" / n) for n in event["images"]]
+                            if calls[event["tool_use_id"]] == "mcp__pris__show_image" and not event["is_error"]:
+                                shown = json.loads(event["content"])
+                                event["shown"] = shown | {"url": _data_url(scratch / "out" / shown["filename"])}
                             yield event
                         elif event["type"] == "result":
                             cost = event["total_cost_usd"]
                             yield event | {"total_cost_usd": None if cost is None else cost - saved_cost}
             finally:
                 interrupter.cancel()
+
+
+def _data_url(path: Path) -> str:
+    """An image file as a data: URL, its type by its extension."""
+    kind = path.suffix[1:].lower().replace("jpg", "jpeg")
+    return f"data:image/{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
 def _workflow_agents(data: dict) -> list[dict] | None:

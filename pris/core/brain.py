@@ -423,7 +423,8 @@ PROMPT_DECISION_FAMILIES: tuple[tuple[str, str], ...] = (
 )
 # Text put around what a person sent, before the model reads it.
 PROMPT_WRAPPERS: frozenset[str] = frozenset({
-    "attached-file", "attached-files", "audio-transcript", "btw", "btw-earlier", "file-no-caption", "fork", "photo-no-caption",
+    "attached-file", "attached-files", "audio-transcript", "btw", "btw-earlier", "btw-show-image", "file-no-caption",
+    "fork", "photo-no-caption",
     "telegram-reply", "telegram-sender",
 })
 

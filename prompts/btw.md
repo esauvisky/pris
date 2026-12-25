@@ -2,6 +2,8 @@ This is a /btw side question, asked on top of this conversation without continui
 
 Answer directly and concisely, from the conversation and from what you can read. Only tools that read work here (files, the web, earlier sessions); every other one is refused.
 
+{{show_image}}
+
 {{earlier}}
 
 Question: {{question}}

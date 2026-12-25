@@ -658,6 +658,14 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 .btw-turn + .btw-turn { border-top: 1px solid var(--rule); }
 .btw-turn .q { margin: 0 0 8px; white-space: pre-wrap; }
 .btw-note { margin: 8px 0 0; font-size: .8125rem; font-style: italic; color: var(--muted); }
+.held-image { display: block; padding: 0; border: 0; border-radius: var(--r-ctl); background: none; cursor: zoom-in; }
+.btw-turn .shots .file-chip { text-decoration: none; } /* nothing to open */
+.btw-steps { margin: 0 0 8px; }
+.btw-steps > summary { cursor: pointer; }
+.btw-steps .steps { margin-top: 4px; }
+.btw-turn .copy-answer { display: block; margin-top: 8px; }
+.btw-turn .copy-answer[hidden] { display: none; }
+.btw-turn .copy-answer:disabled { opacity: .45; cursor: default; }
 #btw-form { display: flex; align-items: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--rule); }
 #btw-input {
   flex: 1; min-width: 0; min-height: 2rem; max-height: 30vh; resize: none; padding: 4px 10px; border-radius: var(--r-ctl);
@@ -759,7 +767,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .edit-cancel, .edit-save, .sheet input, .sheet-go, .pill, .choice, .question-input, .question-send, #btw-input { min-height: 44px; }
   .filter-chip { min-width: 44px; min-height: 40px; }
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
-  .steps-toggle, .edit-answer { padding: 11px 0; }
+  .steps-toggle, .edit-answer, .btw-turn .copy-answer { padding: 11px 0; }
   #queue-btn { height: 44px; }
   .queued-meta button { min-height: 44px; min-width: 44px; }
   .step > summary { min-height: 44px; align-items: center; }

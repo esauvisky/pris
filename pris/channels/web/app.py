@@ -80,7 +80,9 @@ class BtwExchange(BaseModel):
 
 
 class BtwIn(BaseModel):
-    question: str = Field(max_length=20_000)
+    question: str = Field(max_length=20_000)  # may be empty when something is attached
+    images: list[ImageIn] = Field(default=[], max_length=5)
+    files: list[FileIn] = Field(default=[], max_length=10)
     # The exchanges of the dialog so far: the server keeps nothing of a side chat.
     earlier: list[BtwExchange] = Field(default=[], max_length=20)
 
@@ -506,7 +508,7 @@ async def ask_aside(
         raise RuntimeError("web is not configured")
     _owned(conversation_id, ident)
     question = body.question.strip()
-    if not question:
+    if not question and not body.images and not body.files:
         raise HTTPException(400, "question must not be empty")
     if not can_ask_aside(conversation_id):
         raise HTTPException(409, "nothing to ask about yet: this conversation has no history")
@@ -520,6 +522,8 @@ async def ask_aside(
         actor=ident.actor,
         question=question,
         earlier=[(e.question, e.answer) for e in body.earlier],
+        images=[image.model_dump() for image in body.images],
+        files=[(file.name, base64.b64decode(file.data, validate=True)) for file in body.files],
         model=None if st is None else st["model"],
         effort=None if st is None else st["effort"],
         heartbeat=30,

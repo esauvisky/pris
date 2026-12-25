@@ -1,13 +1,19 @@
 """/btw: a read-only, unsaved question beside a conversation. The CLI is faked; its options are what is tested."""
 import asyncio
+import base64
 import dataclasses
 import json
+import re
 import time
 import types
 import uuid
+from pathlib import Path
 
 import pytest
-from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ResultMessage, StreamEvent
+from claude_agent_sdk import (
+    AssistantMessage, PermissionResultAllow, PermissionResultDeny, ResultMessage, StreamEvent, ThinkingBlock,
+    ToolResultBlock, ToolUseBlock, UserMessage,
+)
 
 from pris.channels.telegram import bot as tg_bot
 from pris.core import agent, commands, db, runtime, users
@@ -253,3 +259,84 @@ def test_telegram_btw_refusals(cli, admin, monkeypatch):
 
 def test_btw_is_listed_among_the_known_commands(member):
     assert "btw" in {name for name, _ in commands.commands_for(users.actor_for_user(member))}
+
+
+def test_attachments_go_with_the_question_and_are_enough_on_their_own(cli, admin, admin_client, monkeypatch):
+    seen = {}
+
+    class Reading(agent.ClaudeSDKClient):
+        async def query(self, prompt):
+            async for message in prompt:
+                content = message["message"]["content"]
+                self.prompt = content[-1]["text"]
+            seen["images"] = content[:-1]
+            seen["path"] = Path(re.search(r"^- (\S+) \(uploaded as notes\.txt\)$", self.prompt, re.M).group(1))
+            seen["file"] = seen["path"].read_bytes()
+
+    monkeypatch.setattr(agent, "ClaudeSDKClient", Reading)
+    cid = conversation(admin)
+    data = base64.b64encode(b"soil is dry").decode()
+    response = admin_client.post(f"/api/conversations/{cid}/btw", json={
+        "question": "", "images": [{"media_type": "image/png", "data": data}],
+        "files": [{"name": "notes.txt", "data": data}],
+    })
+    assert response.status_code == 200 and sse(response)[-1]["type"] == "done"
+    assert seen["images"] == [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]
+    # The file is there for the query to read and gone with it: the conversation keeps none.
+    assert seen["file"] == b"soil is dry" and seen["path"].suffix == ".txt" and not seen["path"].exists()
+    assert not list((runtime.CONVERSATIONS_DIR / cid / "uploads").iterdir())
+    assert db.event_count(cid) == 1
+
+
+def test_the_web_side_question_reports_its_steps_and_shows_images(cli, admin, admin_client, monkeypatch):
+    png = base64.b64encode(b"png").decode()
+
+    class Calling(agent.ClaudeSDKClient):
+        async def receive_response(self):
+            (Path(self.options.env["PRIS_OUT_DIR"]) / "chart.png").write_bytes(b"png")
+            yield AssistantMessage(model="m", content=[
+                ThinkingBlock(thinking="Look first.", signature="s"),
+                ToolUseBlock(id="t1", name="Bash", input={"command": "rm x"}),
+                ToolUseBlock(id="t2", name="Read", input={"file_path": "/x.png"}),
+                ToolUseBlock(id="t3", name="mcp__pris__show_image", input={"path": "/chart.png"}),
+            ])
+            yield UserMessage(content=[
+                ToolResultBlock(tool_use_id="t1", content="Refused", is_error=True),
+                ToolResultBlock(tool_use_id="t2", content=[
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}},
+                ]),
+                ToolResultBlock(tool_use_id="t3", content=json.dumps({"filename": "chart.png", "caption": "Rain"})),
+                # A result of the history the query resumes, not of a call made here.
+                ToolResultBlock(tool_use_id="earlier", content="x"),
+            ])
+            async for message in super().receive_response():
+                yield message
+
+    monkeypatch.setattr(agent, "ClaudeSDKClient", Calling)
+    cid = conversation(admin)
+    events = sse(admin_client.post(f"/api/conversations/{cid}/btw", json={"question": "chart?"}))
+    assert [e["type"] for e in events[:7]] == ["thinking", "tool_use", "tool_use", "tool_use", "tool_result",
+                                               "tool_result", "tool_result"]
+    refused, read, shown = events[4:7]
+    assert refused["is_error"] and refused["images"] == []
+    assert read["images"] == [f"data:image/png;base64,{png}"]
+    assert shown["shown"] == {"filename": "chart.png", "caption": "Rain", "url": f"data:image/png;base64,{png}"}
+    assert "earlier" not in [e.get("tool_use_id") for e in events]
+    assert db.event_count(cid) == 1 and not list((runtime.CONVERSATIONS_DIR / cid / "out").iterdir())
+
+
+@pytest.mark.parametrize("source, allowed", [("web", True), ("telegram", False)])
+def test_show_image_works_in_a_side_question_on_the_web_alone(cli, admin, source, allowed):
+    cid = conversation(admin, source)
+
+    async def ask():
+        return [event async for event in runtime.side_question(
+            load_config(), cid, source=source, actor=users.actor_for_user(admin), question="q", earlier=[],
+            model=None, effort=None, own_chat=True,
+        )]
+
+    asyncio.run(ask())
+    client, = cli.clients
+    result = asyncio.run(client.options.can_use_tool("mcp__pris__show_image", {}, None))
+    assert isinstance(result, PermissionResultAllow if allowed else PermissionResultDeny)
+    assert ("mcp__pris__show_image" in client.prompt) is allowed

@@ -6,7 +6,7 @@ import logging
 import shutil
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -1058,11 +1058,14 @@ async def side_question(
     effort: str | None,
     own_chat: bool,
     heartbeat: float | None = None,
+    images: Sequence[dict] = (),
+    files: Sequence[tuple[str, bytes]] = (),
 ) -> AsyncIterator[dict]:
     """/btw: a read-only question on top of a conversation that can_ask_aside, answered beside its running turn
     if it has one. It neither steers that turn nor stores an event; only its usage is recorded. earlier holds the
     (question, answer) pairs of the same side chat, all that carries over between them. model and effort override
-    as in start_or_steer. Yields "delta" and "tool_use" events (and "ping" as follow does) and ends with
+    as in start_or_steer. images ({media_type, data}) and files (name, content) are what the question came with.
+    Yields agent.side_query's events but its "result" (and "ping" as follow does) and ends with
     {"type": "done", "text"} or {"type": "error", "message"}. Closing the iterator stops the query."""
     conv = db.get_conversation(conversation_id)
     run = RUNS.get(conversation_id)
@@ -1089,6 +1092,7 @@ async def side_question(
         )
     prompt = load_prompt(
         "btw",
+        show_image=load_prompt("btw-show-image") if source == "web" else "",
         earlier="\n\n".join(load_prompt("btw-earlier", question=q, answer=a) for q, a in earlier),
         question=question,
     )
@@ -1101,7 +1105,7 @@ async def side_question(
         try:
             async with contextlib.aclosing(side_query(
                 cfg, conversation_id, conv["session_id"], conv["resume_at"], actor, source, profile, prompt,
-                ensure_conv_dirs(conversation_id), own_chat and conv["user_id"] == actor.user_id, stop,
+                ensure_conv_dirs(conversation_id), own_chat and conv["user_id"] == actor.user_id, stop, images, files,
             )) as events:
                 async for event in events:
                     if event["type"] != "result":

@@ -261,6 +261,21 @@ function fmtStamp(ts) {
   return `${d.toLocaleDateString("en-US", opts)}, ${hm}`;
 }
 
+// A line among the steps: what was said or thought on the way.
+function noteRow(who, text) {
+  const li = document.createElement("li");
+  li.className = "step note";
+  if (who !== null) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; li.append(w); }
+  const t = document.createElement("span"); t.className = "what";
+  // Backticks mark code, as in an answer: every second piece between them is set as code.
+  text.split("`").forEach((piece, n) => {
+    if (n % 2 === 0) { t.append(piece); return; }
+    const code = document.createElement("code"); code.textContent = piece; t.append(code);
+  });
+  li.append(t);
+  return li;
+}
+
 // Plain-words label for one step. Bash's description is optional in the tool's schema.
 function label(ev) {
   const i = ev.input;
@@ -1130,17 +1145,7 @@ class Turn {
   }
 
   addNote(who, text) {
-    const li = document.createElement("li");
-    li.className = "step note";
-    if (who !== null) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; li.append(w); }
-    const t = document.createElement("span"); t.className = "what";
-    // Backticks mark code, as in an answer: every second piece between them is set as code.
-    text.split("`").forEach((piece, n) => {
-      if (n % 2 === 0) { t.append(piece); return; }
-      const code = document.createElement("code"); code.textContent = piece; t.append(code);
-    });
-    li.append(t);
-    this.$(".steps").append(li);
+    this.$(".steps").append(noteRow(who, text));
   }
 
   flushText() {
@@ -2618,8 +2623,8 @@ const btwInput = document.getElementById("btw-input");
 const btwAsk = document.getElementById("btw-ask");
 const btwStop = document.getElementById("btw-stop");
 const btwClose = document.getElementById("btw-close");
-// The open side chat: {conversation, earlier: [{question, answer}], controller of the running query or null}.
-// null while the dialog is closed. Nothing of it is stored, here or on the server.
+// The open side chat: {conversation, attached: what came with /btw, earlier: [{question, answer}], controller of the
+// running query or null}. null while the dialog is closed. Nothing of it is stored, here or on the server.
 let btw = null;
 
 // "/btw <question>" opens the side chat instead of sending anything to the conversation. What it refuses stays
@@ -2627,14 +2632,17 @@ let btw = null;
 function sideQuestion(question) {
   let refusal = null;
   if (current === null) refusal = "Nothing to ask about yet. Send a message first.";
-  else if (attachments.length > 0) refusal = "/btw takes text only. Remove the attachments to ask.";
+  let attached = [];
   if (refusal === null) {
+    attached = attachments;
+    attachments = [];
+    renderTray(false);
     localStorage.removeItem(draftKey());
     input.value = "";
     syncMenu();
     fitInput();
   }
-  btw = { conversation: current, earlier: [], controller: null };
+  btw = { conversation: current, attached, earlier: [], controller: null };
   btwLog.replaceChildren();
   btwInput.value = "";
   btwInput.placeholder = "Ask a side question";
@@ -2648,7 +2656,7 @@ function sideQuestion(question) {
     note.textContent = refusal;
     btwLog.append(note);
     btwClose.focus();
-  } else if (question) {
+  } else if (question || attached.length > 0) {
     askAside(question);
   } else {
     btwInput.focus();
@@ -2665,6 +2673,36 @@ function fitAside() {
   btwInput.style.height = `${btwInput.scrollHeight + 2}px`;
 }
 
+// An image held in the page as a data: URL, which no tab can be opened on: a button, for the viewer.
+function heldImage(url, alt, name) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "held-image";
+  const img = document.createElement("img");
+  img.src = url; img.alt = alt; img.dataset.name = name;
+  button.append(img);
+  return button;
+}
+
+// What was attached to a side question, as its dialog shows it.
+function asideAttachments(attached) {
+  const box = document.createElement("div");
+  box.className = "shots";
+  let images = 0;
+  for (const a of attached) {
+    if (a.kind === "image") {
+      images += 1;
+      box.append(heldImage(a.url, `Image ${images}`, `image-${images}.${a.media_type.split("/")[1]}`));
+    } else {
+      const chip = document.createElement("span");
+      chip.className = "file-chip";
+      chip.textContent = a.name;
+      box.append(chip);
+    }
+  }
+  return box;
+}
+
 async function askAside(question) {
   const chat = btw;
   const controller = new AbortController();
@@ -2672,9 +2710,29 @@ async function askAside(question) {
 
   const exchange = document.createElement("section");
   exchange.className = "btw-turn";
-  const asked = document.createElement("p");
-  asked.className = "q";
-  asked.textContent = question;
+  // A /btw with attachments alone asks no question in words.
+  if (question) {
+    const asked = document.createElement("p");
+    asked.className = "q";
+    asked.textContent = question;
+    exchange.append(asked);
+  }
+  // Shown once, where they were attached; every later question carries them too.
+  if (btwLog.childElementCount === 0 && chat.attached.length > 0) exchange.append(asideAttachments(chat.attached));
+  // What was done on the way to the answer: open while it runs, folded into its count afterwards.
+  const steps = document.createElement("details");
+  steps.className = "btw-steps";
+  steps.open = true;
+  steps.hidden = true;
+  const count = document.createElement("summary");
+  count.className = "steps-toggle";
+  const list = document.createElement("ul");
+  list.className = "steps";
+  steps.append(count, list);
+  const pictures = document.createElement("div");
+  pictures.className = "tool-shots";
+  pictures.hidden = true;
+  const figures = document.createElement("div");
   const shown = document.createElement("div");
   shown.className = "answer";
   const live = tpl.content.querySelector(".live").cloneNode(true);
@@ -2686,7 +2744,13 @@ async function askAside(question) {
   const failure = document.createElement("div");
   failure.className = "failure";
   failure.hidden = true;
-  exchange.append(asked, shown, live, note, failure);
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "copy-answer";
+  copy.textContent = "Copy answer";
+  copy.disabled = true;
+  copy.hidden = !window.isSecureContext; // the clipboard API exists only in a secure context
+  exchange.append(steps, pictures, figures, shown, live, note, failure, copy);
   btwLog.append(exchange);
   btwLog.scrollTop = btwLog.scrollHeight;
   btwInput.value = "";
@@ -2698,24 +2762,118 @@ async function askAside(question) {
   const started = Date.now();
   const timer = setInterval(() => { live.querySelector(".elapsed").textContent = clock(Date.now() - started); }, 1000);
   let answer = "";
+  const before = []; // what was said before a tool call, now among the steps
+  const calls = new Map(); // tool_use_id -> its step <details>
   let frame = null;
-  // Redrawn once per frame however fast the text arrives, and followed only while the reader is at its end.
+  // The log follows what arrives only while the reader is at its end.
+  const atEnd = () => btwLog.scrollHeight - btwLog.scrollTop - btwLog.clientHeight < 40;
+  const follow = (change) => {
+    const stick = atEnd();
+    change();
+    if (stick) btwLog.scrollTop = btwLog.scrollHeight;
+  };
+  // Redrawn once per frame however fast the text arrives.
   const draw = () => {
     frame = null;
-    const atEnd = btwLog.scrollHeight - btwLog.scrollTop - btwLog.clientHeight < 40;
-    shown.innerHTML = markdown(answer);
-    if (atEnd) btwLog.scrollTop = btwLog.scrollHeight;
+    follow(() => { shown.innerHTML = markdown(answer); });
+  };
+  const addStep = (li) => follow(() => {
+    list.append(li);
+    steps.hidden = false;
+    count.textContent = list.children.length === 1 ? "1 step" : `${list.children.length} steps`;
+  });
+  const addCall = (ev) => {
+    const li = document.createElement("li");
+    const d = document.createElement("details");
+    d.className = "step";
+    const summary = document.createElement("summary");
+    const what = document.createElement("span");
+    what.className = "what";
+    what.textContent = label(ev);
+    summary.append(what);
+    const args = document.createElement("pre");
+    args.textContent = JSON.stringify(ev.input, null, 2);
+    d.append(summary, args);
+    li.append(d);
+    calls.set(ev.id, d);
+    addStep(li);
+  };
+  const addThought = (text) => {
+    const first = text.split(/(?<=[.!?])\s/)[0];
+    if (first === text) {
+      const li = noteRow("Thinking", text);
+      li.classList.add("reasoning");
+      addStep(li);
+      return;
+    }
+    const li = document.createElement("li");
+    const d = document.createElement("details");
+    d.className = "step reasoning";
+    const summary = document.createElement("summary");
+    const who = document.createElement("span");
+    who.className = "who";
+    who.textContent = "Thinking";
+    const what = document.createElement("span");
+    what.className = "what";
+    what.textContent = `${first} …`;
+    summary.append(who, what);
+    const full = document.createElement("p");
+    full.textContent = text;
+    d.append(summary, full);
+    li.append(d);
+    addStep(li);
+  };
+  const addResult = (ev) => follow(() => {
+    const d = calls.get(ev.tool_use_id);
+    if (ev.is_error) d.classList.add("failed");
+    const out = document.createElement("pre");
+    out.className = "out";
+    out.textContent = ev.content;
+    d.append(out);
+    if (ev.images.length === 0) return;
+    const inStep = document.createElement("div");
+    inStep.className = "shots";
+    for (const url of ev.images) {
+      const name = `tool-image.${url.slice("data:image/".length, url.indexOf(";"))}`;
+      inStep.append(heldImage(url, "Tool image", name));
+      pictures.append(heldImage(url, "Tool image", name));
+    }
+    d.append(inStep);
+    pictures.hidden = false;
+  });
+  // An image shown with show_image, with its caption.
+  const addFigure = ({ url, filename, caption }) => {
+    const figure = document.createElement("figure");
+    figure.className = "shown";
+    const image = heldImage(url, caption ? caption : filename, filename);
+    figure.append(image);
+    if (caption) {
+      const text = document.createElement("figcaption");
+      text.textContent = caption;
+      figure.append(text);
+    }
+    // The picture takes its height once it is decoded.
+    const stick = atEnd();
+    image.querySelector("img").onload = () => { if (stick) btwLog.scrollTop = btwLog.scrollHeight; };
+    figures.append(figure);
   };
   const fail = (text) => {
     failure.textContent = text;
     failure.hidden = false;
   };
+  // The answer proper; of one stopped or failed on the way to it, what was said until then.
+  copy.onclick = () => copyText(copy, answer !== "" ? answer : before.join("\n\n"));
 
   try {
     const r = await callAfterEffort(`/api/conversations/${encodeURIComponent(chat.conversation)}/btw`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, earlier: chat.earlier.slice(-20) }), // the most the server takes
+      body: JSON.stringify({
+        question,
+        images: chat.attached.filter((a) => a.kind === "image").map(({ media_type, data }) => ({ media_type, data })),
+        files: chat.attached.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data })),
+        earlier: chat.earlier.slice(-20), // the most the server takes
+      }),
       signal: controller.signal,
     });
     if (!r.ok) {
@@ -2735,10 +2893,28 @@ async function askAside(question) {
         if (ev.type === "delta") {
           if (ev.new_block && answer !== "") answer += "\n\n";
           answer += ev.text;
+          if (answer !== "") copy.disabled = false;
           status.textContent = "Answering";
           if (frame === null) frame = requestAnimationFrame(draw);
+        } else if (ev.type === "thinking") {
+          status.textContent = "Thinking";
+          // Summaries can be empty (the model thought but left nothing to summarise).
+          const text = plain(ev.text);
+          if (text) addThought(text);
         } else if (ev.type === "tool_use") {
           status.textContent = `Answering · ${label(ev)}`;
+          // As in a turn: what was said before a call was on the way to the answer.
+          if (answer !== "") {
+            before.push(answer);
+            addStep(noteRow(null, answer));
+            answer = "";
+            cancelAnimationFrame(frame);
+            draw();
+          }
+          addCall(ev);
+        } else if (ev.type === "tool_result") {
+          addResult(ev);
+          if ("shown" in ev) addFigure(ev.shown);
         } else if (ev.type === "done") {
           ended = true;
         } else if (ev.type === "error") {
@@ -2759,10 +2935,12 @@ async function askAside(question) {
   } finally {
     clearInterval(timer);
     live.remove();
-    if (frame !== null) cancelAnimationFrame(frame);
+    cancelAnimationFrame(frame);
     draw();
-    if (answer !== "") chat.earlier.push({ question, answer });
-    else if (failure.hidden && note.hidden) fail("No answer.");
+    follow(() => { steps.open = false; });
+    const said = [...before, answer].filter((text) => text !== "").join("\n\n");
+    if (said !== "") chat.earlier.push({ question, answer: said });
+    else if (failure.hidden && note.hidden && figures.childElementCount === 0) fail("No answer.");
     // A closed dialog, or one opened again, has its own state.
     if (btw === chat) {
       chat.controller = null;
