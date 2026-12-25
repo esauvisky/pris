@@ -236,6 +236,12 @@ CREATE TABLE IF NOT EXISTS conversation_favorite_markers (
     conversation_id TEXT PRIMARY KEY REFERENCES conversation_favorites (conversation_id) ON DELETE CASCADE,
     marker          TEXT NOT NULL
 );
+-- How each person arranged the web chat's conversation list: its filters and folded sections, the same on all their
+-- devices. No row: nothing arranged.
+CREATE TABLE IF NOT EXISTS list_prefs (
+    user_id TEXT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    prefs   TEXT NOT NULL                    -- JSON: the fields of app.ListPrefsIn that were ever set
+);
 -- Conversations with an answer their owner has not read; seq is the event of the newest one. No row: read.
 CREATE TABLE IF NOT EXISTS conversation_unread (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
@@ -490,6 +496,22 @@ def favorite_markers(user_id: str) -> dict[str, str]:
         (user_id,),
     )
     return dict(rows)
+
+
+def list_prefs(user_id: str) -> dict:
+    """What `user_id` arranged in the web chat's conversation list."""
+    row = _conn.execute("SELECT prefs FROM list_prefs WHERE user_id = ?", (user_id,)).fetchone()
+    return {} if row is None else json.loads(row["prefs"])
+
+
+def update_list_prefs(user_id: str, change: dict) -> None:
+    """Each field of `change` replaces the stored one whole; the others stay, so two devices changing different
+    fields do not undo each other."""
+    _conn.execute(
+        "INSERT INTO list_prefs (user_id, prefs) VALUES (?, ?) "
+        "ON CONFLICT (user_id) DO UPDATE SET prefs = json_patch(prefs, excluded.prefs)",
+        (user_id, json.dumps(change)),
+    )
 
 
 def mark_unread(conversation_id: str, seq: int) -> None:

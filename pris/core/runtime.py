@@ -59,6 +59,7 @@ class Run:
         # Whoever started the turn sends what it asks and answers to Telegram: no web notification.
         self.told_in_telegram: bool = False
         self.active_tasks: dict[str, dict] = {}
+        self.last_tool: str | None = None  # the newest tool call of the main agent
         # Live text deltas for a consumer that speaks the reply while it is generated. Never stored.
         self.delta_queues: list[asyncio.Queue] = []
         # User events of the messages steered in from the web chat, and what a stop found the turn had not taken.
@@ -123,6 +124,16 @@ _starting: dict[str, asyncio.Task] = {}
 # The running queue_followers, awaited at shutdown.
 follower_tasks: set[asyncio.Task] = set()
 _queues_closed = False
+
+
+def running_activity(conversation_id: str) -> dict | None:
+    """What the running turn of a conversation is doing, for a list of conversations: when it started and the tool
+    its main agent called last. None while no turn runs (is_running)."""
+    # One read of RUNS: the web app asks from a worker thread, and the turn can end in between.
+    run = RUNS.get(conversation_id)
+    if run is None or run.turn.finished or run.turn.failed is not None:
+        return None
+    return {"started_at": run.turn.started_at, "last_tool": run.last_tool}
 
 
 def ensure_conv_dirs(conversation_id: str) -> Path:
@@ -845,6 +856,8 @@ async def _drive(conversation_id: str, run: Run) -> None:
                     continue
                 _update_active_tasks(run.active_tasks, event)
                 etype = event["type"]
+                if etype == "tool_use" and event["agent"] is None:
+                    run.last_tool = event["name"]
                 prev_cost = db.last_result_cost(conversation_id) if etype == "result" else None
                 if etype == "result":
                     # Files written or changed in out/ since the last answer are delivered with this one.

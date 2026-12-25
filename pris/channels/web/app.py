@@ -38,6 +38,7 @@ from pris.core.runtime import (
     notify_conversation,
     queue_view,
     rewind_conversation,
+    running_activity,
     send_queued,
     side_question,
     start_or_steer,
@@ -68,6 +69,14 @@ class ChatIn(BaseModel):
     images: list[ImageIn] = Field(default=[], max_length=5)
     files: list[FileIn] = Field(default=[], max_length=10)
     queue: bool = False  # waits for the running turn to end instead of steering it
+
+
+class ListPrefsIn(BaseModel):
+    """How a person arranged the conversation list. A PUT names only the fields it changes."""
+    source: Literal["", "web", "telegram", "cron"] = ""  # the channel filter; "" is all of them
+    favorites: bool = False
+    unread: bool = False
+    collapsed: list[Literal["needs", "working", "replies", "favorites", "recent"]] = []  # folded sections
 
 
 class AnswerIn(BaseModel):
@@ -355,6 +364,16 @@ async def search_deeply(body: DeepSearchIn, ident: WebIdentity = Depends(require
     return _with_state([row | {"unread": unread.get(row["id"])} for row in found])
 
 
+@web_app.get("/api/list-prefs")
+def list_prefs(ident: WebIdentity = Depends(require_session)) -> dict:
+    return ListPrefsIn().model_dump() | db.list_prefs(ident.actor.user_id)
+
+
+@web_app.put("/api/list-prefs", status_code=204)
+def set_list_prefs(body: ListPrefsIn, ident: WebIdentity = Depends(require_session)) -> None:
+    db.update_list_prefs(ident.actor.user_id, body.model_dump(exclude_unset=True))
+
+
 @web_app.get("/api/favorites")
 def favorites(markers: bool = False, ident: WebIdentity = Depends(require_session)) -> list[str] | dict[str, str]:
     saved = db.favorite_markers(ident.actor.user_id)
@@ -385,19 +404,25 @@ def mark_conversation_read(conversation_id: str, body: ReadIn, ident: WebIdentit
 
 def _with_state(rows: list[dict]) -> list[dict]:
     """Adds each conversation's state for the rail: needs_you (a question waits for an answer), running (a turn
-    is working) or idle. `question` is the one the rail can answer in place, else None."""
+    is working) or idle. `question` is the one the rail can answer in place, else None. `waiting_since` is when the
+    oldest waiting question was asked, `activity` what a running turn is doing (runtime.running_activity)."""
     waiting: dict[str, list[dict]] = {}
     for q in db.list_pending_questions():
         waiting.setdefault(q["conversation_id"], []).append(q)
-    def state(conv_id: str) -> str:
-        if conv_id in waiting:
-            return "needs_you"
-        return "running" if is_running(conv_id) else "idle"
     forked = db.forked_ids()
-    return [
-        row | {"state": state(row["id"]), "question": _rail_question(waiting.get(row["id"], [])), "fork": row["id"] in forked}
-        for row in rows
-    ]
+
+    def with_state(row: dict) -> dict:
+        asked = waiting.get(row["id"], [])
+        activity = None if asked else running_activity(row["id"])
+        return row | {
+            "state": "needs_you" if asked else "idle" if activity is None else "running",
+            "question": _rail_question(asked),
+            "waiting_since": asked[0]["created_at"] if asked else None,
+            "activity": activity,
+            "fork": row["id"] in forked,
+        }
+
+    return [with_state(row) for row in rows]
 
 
 def _rail_question(pending: list[dict]) -> dict | None:

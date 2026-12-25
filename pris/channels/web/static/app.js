@@ -15,6 +15,8 @@ const filesInput = document.getElementById("files");
 const historyList = document.getElementById("history");
 const historyFilters = document.getElementById("history-filters");
 const historySearch = document.getElementById("history-search");
+const historyError = document.getElementById("history-error");
+const searchStatus = document.getElementById("search-status");
 const historyFavoritesBtn = document.getElementById("history-favorites");
 const historyUnreadBtn = document.getElementById("history-unread");
 const deepBox = document.getElementById("deep-search");
@@ -77,10 +79,13 @@ let commands = [];    // slash commands, {name, description, hint}; empty until 
 let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
 let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
-let historySource = ""; // selected channel filter of the conversation list; "" = all channels
+// The conversation list's channel filter ("" = all), its favorites and new replies filters and its folded sections:
+// per account on the server, so every device shows the same (/api/list-prefs).
+let listPrefs = { source: "", favorites: false, unread: false, collapsed: [] };
+let prefsWrite = Promise.resolve(); // over once the newest change of listPrefs is stored or has failed
 let historyQuery = "";  // words searched in titles and messages; "" = the plain list
-let historyFavorites = false; // the conversation list shows favorites only
-let historyUnread = false;    // the conversation list shows new replies only
+let listed = null;      // {query, all} of the newest loadHistory that drew; null until the first one
+let busyPlaces = [];    // ids of the working and waiting conversations, in the order their rows keep
 let deepOn = false;           // deep search is configured, from /api/meta
 // The deep search of the words in the search box: null, or {status: "running"}, {status: "done", description, rows}
 // (the list shows rows) or {status: "failed", message}.
@@ -112,7 +117,7 @@ const LIMITS = `A message takes at most ${MAX_IMAGES} images and ${MAX_FILES} fi
 // The server's own test for a slash command: pris.core.commands.COMMAND_RE (with no attachments).
 const COMMAND_RE = /^\/[A-Za-z0-9_]+(?:@\S+)?(?:\s|$)/;
 
-function markdown(text, options) {
+function markdown(text, options, conversation = current) {
   const html = DOMPurify.sanitize(marked.parse(text, options));
   const holder = document.createElement("div");
   holder.innerHTML = html;
@@ -143,7 +148,7 @@ function markdown(text, options) {
       img.replaceWith(link);
       continue;
     }
-    if (!src.startsWith("/api/files/")) img.src = fileUrl("out", src);
+    if (!src.startsWith("/api/files/")) img.src = fileUrl("out", src, conversation);
     img.loading = "lazy";
     const a = document.createElement("a");
     a.href = img.src; a.target = "_blank"; a.rel = "noopener";
@@ -157,7 +162,7 @@ function markdown(text, options) {
     // A link never takes the page's place: the open chat, or side question, would be lost with it.
     if (!href.startsWith("#")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
     if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) continue;
-    a.href = fileUrl("out", href); a.target = "_blank"; a.rel = "noopener";
+    a.href = fileUrl("out", href, conversation); a.target = "_blank"; a.rel = "noopener";
     if (!/\.html?$/i.test(href)) continue;
     const frame = document.createElement("iframe");
     frame.className = "embed";
@@ -200,7 +205,9 @@ function showPickedPreview(optionsWrap) {
 }
 
 // kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
-function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
+function fileUrl(kind, name, conversation = current) {
+  return `/api/files/${conversation}/${kind}/${encodeURIComponent(name)}`;
+}
 
 // A message in words: its text and what is attached to it.
 function said(text, images, files) {
@@ -1509,12 +1516,14 @@ class Turn {
         // The text of a failed request is the CLI's report of the error, which the model never reads.
         if (ev.is_error && !ev.interrupted) this.pendingSeq = null;
         this.finish(this.resultMs + ev.duration_ms);
+        if (this.live) loadHistory(); // its row stops saying it works
         if (ev.interrupted) this.fail("Stopped", "");
         // ResultMessage.errors is optional (null when the error detail is in ev.result instead).
         else if (ev.is_error) this.fail(`Error (${ev.subtype})`, ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result);
         return;
       case "error":
         this.finish(this.elapsed());
+        if (this.live) loadHistory();
         this.fail("Error", ev.message);
         return;
       case "other":
@@ -3007,7 +3016,7 @@ function shareRow(c, shared) {
   b.type = "button";
   b.className = "choice";
   const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
-  const d = document.createElement("span"); d.className = "d"; d.textContent = `${c.source} · ${when(c.last_activity_at)}`;
+  const d = document.createElement("span"); d.className = "d"; d.textContent = `${c.source} · ${ago(c.last_activity_at)}`;
   b.append(t, d);
   b.onclick = () => pickShared(c.id, shared);
   li.append(b);
@@ -3602,55 +3611,259 @@ btwLog.addEventListener("click", (e) => {
 
 // ---------- history ----------
 
-function when(ts) {
+// When something last happened: "just now", "3 min ago", "2 h ago", "yesterday", then a date. Times are in seconds.
+function ago(ts) {
+  const now = new Date();
+  const elapsed = now / 1000 - ts;
+  if (elapsed < 60) return "just now";
+  if (elapsed < 3600) return `${Math.floor(elapsed / 60)} min ago`;
   const d = new Date(ts * 1000);
-  const days = Math.floor((Date.now() - d) / 86400000);
-  if (days < 1) return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (days < 7) return d.toLocaleDateString("en-US", { weekday: "short" });
-  return d.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
+  if (sameDay(d, now)) return `${Math.floor(elapsed / 3600)} h ago`;
+  if (sameDay(d, new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))) return "yesterday";
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+// The times a row counts while it is on screen: how long ago, how long a question has waited, a turn's clock.
+const RAIL_TIMES = {
+  ago,
+  waiting: (ts) => {
+    const elapsed = Date.now() / 1000 - ts;
+    if (elapsed < 60) return "waiting under a minute";
+    return elapsed < 3600 ? `waiting ${Math.floor(elapsed / 60)} min` : `waiting ${Math.floor(elapsed / 3600)} h`;
+  },
+  clock: (ts) => {
+    const seconds = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+    const s = String(seconds % 60).padStart(2, "0");
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes}:${s}`;
+    return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${s}`;
+  },
+};
+
+function railTime(kind, since) {
+  const span = document.createElement("span");
+  span.dataset.kind = kind;
+  span.dataset.since = since;
+  span.textContent = RAIL_TIMES[kind](since);
+  return span;
+}
+
+setInterval(() => {
+  for (const span of historyList.querySelectorAll("[data-since]")) {
+    const text = RAIL_TIMES[span.dataset.kind](Number(span.dataset.since));
+    if (span.textContent !== text) span.textContent = text;
+  }
+}, 1000);
+
+function syncFilters() {
+  for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
+    chip.setAttribute("aria-pressed", String(chip.dataset.source === listPrefs.source));
+  }
+  historyFavoritesBtn.setAttribute("aria-pressed", String(listPrefs.favorites));
+  historyUnreadBtn.setAttribute("aria-pressed", String(listPrefs.unread));
+}
+
+async function putListPrefs(change) {
+  const r = await call("/api/list-prefs", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  if (!r.ok) throw new Error(`list prefs: HTTP ${r.status} ${await errorDetail(r)}`);
+}
+
+// A change of the list's filters or folded sections: shown at once, then stored for every device.
+async function setListPrefs(change) {
+  Object.assign(listPrefs, change);
+  syncFilters();
+  const write = prefsWrite.then(() => putListPrefs(change));
+  // The next write and load only wait for this one to be over: its failure is thrown to this caller below.
+  prefsWrite = write.then(() => {}, () => {});
+  const load = loadHistory(); // reads after the write, and supersedes any load under way
+  if (listed !== null && (deep === null || deep.status !== "done")) drawHistory();
+  await Promise.all([write, load]);
+}
+
+// Under the list while the search box has words: that messages are being searched, then what was.
+function syncSearchStatus() {
+  const words = historySearch.value.trim();
+  searchStatus.hidden = words === "" || (deep !== null && deep.status === "done");
+  const text = listed !== null && listed.query === words
+    ? "Messages searched: prompts and replies that hold every word, not tool output."
+    : "Searching messages…";
+  // Only a change is announced.
+  if (searchStatus.textContent !== text) searchStatus.textContent = text;
+}
+
+async function readList(url, what) {
+  const r = await call(url);
+  if (!r.ok) throw new Error(`${what}: HTTP ${r.status}`);
+  return r.json();
 }
 
 async function loadHistory() {
+  // Nothing but linking is open to a browser that is not linked to an account.
+  if (me !== null && !me.linked) return;
   const load = ++historyLoad;
   const query = historyQuery;
   const found = deep !== null && deep.status === "done" ? deep : null;
+  await prefsWrite;
+  const source = listPrefs.source;
   // What deep search found is shown whatever the filters say: its rows are brought up to date from the whole list.
-  const params = found === null ? { source: historySource, q: query } : {};
-  const [r, f] = await Promise.all([
-    call(`/api/conversations?${new URLSearchParams(params)}`),
-    call("/api/favorites?markers=true"),
-  ]);
-  if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
-  if (!f.ok) throw new Error(`favorites: HTTP ${f.status}`);
-  const all = await r.json();
-  const markers = await f.json();
+  const params = found === null ? { source, q: query } : {};
+  let all, markers, prefs;
+  try {
+    [all, markers, prefs] = await Promise.all([
+      readList(`/api/conversations?${new URLSearchParams(params)}`, "history"),
+      readList("/api/favorites?markers=true", "favorites"),
+      readList("/api/list-prefs", "list prefs"),
+    ]);
+  } catch (err) {
+    if (load === historyLoad) {
+      const what = listed === null ? "Cannot load conversations."
+        : query !== listed.query ? "Message search failed."
+        : "The list is not updating.";
+      if (listed === null) historyList.replaceChildren(); // nothing is loading any more
+      searchStatus.hidden = true;
+      historyError.textContent = `${what} ${err.message}`;
+      historyError.hidden = false;
+    }
+    throw err;
+  }
   if (load !== historyLoad) return; // a newer filter, search or favorite superseded this response
+  historyError.hidden = true;
+  listPrefs = prefs;
+  syncFilters();
+  // Another device, or the first load, set another channel than the one just asked for.
+  if (found === null && prefs.source !== source) return loadHistory();
   favorites = new Map(Object.entries(markers));
   syncFavorite();
+  // What works or waits keeps the place it had, so a press does not land on a row that just moved: what starts goes
+  // on top. A row the search or the channel filter leaves out keeps its place for when it is back.
+  const place = new Map(busyPlaces.map((id, n) => [id, n]));
+  const at = (c) => (place.has(c.id) ? place.get(c.id) : -1);
+  const present = new Set(all.map((c) => c.id));
+  const busy = all.filter((c) => c.state !== "idle").sort((a, b) => at(a) - at(b));
+  busyPlaces = [...busy.map((c) => c.id), ...busyPlaces.filter((id) => !present.has(id))];
+  listed = { query, all };
+  drawHistory();
+}
+
+// Draws the items `build` returns, leaving in place what is there already. `build` gets the items drawn now, by key.
+function drawList(build) {
+  // Noted before building, which already moves a kept answer box into its new row.
+  const held = historyList.contains(document.activeElement) ? document.activeElement : null;
+  const ring = held !== null && held.matches(":focus-visible");
+  const nodes = build(new Map([...historyList.children].map((li) => [li.dataset.key, li])));
+  const wanted = new Set(nodes);
+  for (const li of [...historyList.children]) if (!wanted.has(li)) li.remove();
+  nodes.forEach((li, n) => {
+    if (historyList.children.item(n) !== li) historyList.insertBefore(li, historyList.children.item(n));
+  });
+  if (held === null || held === document.activeElement) return;
+  // Moved or drawn anew under the cursor: the same control takes the focus back.
+  const next = held.isConnected ? held : historyList.querySelector(`[data-focus="${held.dataset.focus}"]`);
+  // null: what had the focus left the list.
+  if (next !== null) next.focus({ preventScroll: true, focusVisible: ring });
+}
+
+// The list item `key`: the one already drawn while `content` is what it shows, so that a redraw takes away nothing
+// that is focused, pressed, typed at or half-dragged. `build` gets the item it replaces, if there is one.
+function railItem(drawn, key, content, build) {
+  const old = drawn.get(key);
+  const shown = JSON.stringify(content);
+  if (old !== undefined && old.shown === shown) return old;
+  const li = build(old);
+  li.dataset.key = key;
+  li.shown = shown;
+  return li;
+}
+
+function conversationItem(drawn, c, open) {
+  const li = railItem(drawn, c.id, [c, favorites.get(c.id)], (old) => railRow(c, old));
+  li.hidden = !open; // folded rows stay in the list: Alt+Up and Down step through them too
+  li.firstElementChild.setAttribute("aria-current", String(c.id === current));
+  return li;
+}
+
+function drawHistory() {
+  syncSearchStatus();
   // A finger is dragging a row: drawing the list again would take it away. A later reload draws.
   if (historyList.querySelector(".dragging") !== null) return;
-  if (found !== null) { drawFound(found, all); return; }
-  const items = all.filter((c) => (!historyFavorites || favorites.has(c.id)) && (!historyUnread || c.unread !== null));
-  historyList.replaceChildren();
+  const { query, all } = listed;
+  if (deep !== null && deep.status === "done") { drawFound(deep, all); return; }
+  const items = all.filter((c) => (!listPrefs.favorites || favorites.has(c.id)) && (!listPrefs.unread || c.unread !== null));
+  const narrowing = query !== "" || listPrefs.favorites || listPrefs.unread || listPrefs.source !== "";
   if (items.length === 0) {
-    const li = document.createElement("li");
-    li.className = "history-empty";
-    li.textContent = query ? "Nothing found."
-      : historyUnread ? "No new replies."
-      : historyFavorites ? "No favorites."
-      : "No conversations yet.";
-    historyList.append(li);
+    drawList((drawn) => [railItem(drawn, "empty", [query, narrowing], () => emptyItem(query, narrowing))]);
     return;
   }
-  // What waits for the person comes first, then the favorites, each under its own label; a conversation is listed
-  // once and every group keeps the order of last activity.
-  const needs = items.filter((c) => c.state === "needs_you");
-  const starred = items.filter((c) => c.state !== "needs_you" && favorites.has(c.id));
-  const rest = items.filter((c) => c.state !== "needs_you" && !favorites.has(c.id));
-  if (needs.length > 0) historyList.append(railLabel(`Needs you · ${needs.length}`), ...needs.map(railRow));
-  if (starred.length > 0) historyList.append(railLabel("Favorites"), ...starred.map(railRow));
-  if (rest.length > 0 && rest.length < items.length) historyList.append(railLabel("Recent"));
-  historyList.append(...rest.map(railRow));
+  // With a search, the conversations found by title come first and those found by their messages alone follow.
+  const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
+  const titled = (c) => words.every((word) => c.title.toLowerCase().includes(word));
+  const named = items.filter(titled);
+  const inMessages = items.filter((c) => !titled(c));
+  // Each conversation is listed once, in the first section it belongs to.
+  const needs = named.filter((c) => c.state === "needs_you").sort((a, b) => a.waiting_since - b.waiting_since);
+  const working = named.filter((c) => c.state === "running").sort((a, b) => busyPlaces.indexOf(a.id) - busyPlaces.indexOf(b.id));
+  const settled = named.filter((c) => c.state === "idle");
+  const replies = settled.filter((c) => c.unread !== null);
+  const starred = settled.filter((c) => c.unread === null && favorites.has(c.id));
+  const recent = settled.filter((c) => c.unread === null && !favorites.has(c.id));
+  const sections = [
+    ["needs", "Needs you", needs], ["working", "Working", working], ["replies", "New replies", replies],
+    ["favorites", "Favorites", starred], ["recent", "Recent", recent],
+  ];
+  drawList((drawn) => {
+    const nodes = [];
+    if (needs.length === 0 && !narrowing) {
+      nodes.push(railItem(drawn, "all-clear", null, () => {
+        const li = document.createElement("li");
+        li.className = "history-empty";
+        li.textContent = "Nothing needs you right now.";
+        return li;
+      }));
+    }
+    for (const [key, title, rows] of sections) {
+      if (rows.length === 0) continue;
+      const open = !listPrefs.collapsed.includes(key);
+      nodes.push(railItem(drawn, `group:${key}`, [rows.length, open], () => railSection(key, `${title} · ${rows.length}`, open)));
+      nodes.push(...rows.map((c) => conversationItem(drawn, c, open)));
+    }
+    if (inMessages.length > 0) {
+      nodes.push(railItem(drawn, "group:messages", inMessages.length, () => railLabel(`In messages · ${inMessages.length}`)));
+      nodes.push(...inMessages.map((c) => conversationItem(drawn, c, true)));
+    }
+    return nodes;
+  });
+}
+
+// The one line of a list that shows no conversation, with the way back when a search or a filter is why.
+function emptyItem(query, narrowing) {
+  const li = document.createElement("li");
+  li.className = "history-empty";
+  li.textContent = query ? `Nothing to show for “${query}”.`
+    : narrowing ? "No conversation matches these filters."
+    : "No conversations yet.";
+  if (!narrowing) return li;
+  const back = document.createElement("button");
+  back.type = "button";
+  back.textContent = "Show all conversations";
+  back.dataset.focus = "show-all";
+  back.onclick = () => {
+    clearSearch();
+    setListPrefs({ source: "", favorites: false, unread: false });
+  };
+  li.append(" ", back);
+  return li;
+}
+
+function clearSearch() {
+  clearTimeout(searchTimer);
+  historySearch.value = "";
+  historyQuery = "";
+  dropDeep();
+  syncSearchStatus();
 }
 
 // The conversations deep search found, in the model's order. `all` is the unfiltered list.
@@ -3662,11 +3875,14 @@ function drawFound({ description, rows }, all) {
     const li = document.createElement("li");
     li.className = "history-empty";
     li.textContent = `No conversation fits “${description}”.`;
-    historyList.replaceChildren(li);
+    drawList(() => [li]);
     return;
   }
   const count = `${items.length} ${items.length === 1 ? "match" : "matches"}`;
-  historyList.replaceChildren(railLabel(`Deep search · ${count}, most likely first`), ...items.map(railRow));
+  drawList((drawn) => [
+    railLabel(`Deep search · ${count}, most likely first`),
+    ...items.map((c) => conversationItem(drawn, c, true)),
+  ]);
 }
 
 // The button under the plain results: it asks for a deep search, then leads back from what was found.
@@ -3679,7 +3895,7 @@ function syncDeep() {
   deepError.textContent = status === "failed" ? deep.message : "";
 }
 
-// The words or a filter changed: the list is the plain one again.
+// The words changed: the list is the plain one again.
 function dropDeep() {
   deep = null;
   syncDeep();
@@ -3796,14 +4012,23 @@ async function markRead(id, seq) {
   await loadHistory();
 }
 
-// On a touch screen a row with a new reply can be dragged to either side, off "Mark as read".
-function swipeToRead(li, c) {
+// On a touch screen a row with a new reply can be dragged to either side, off "Mark as read". `old` is the item
+// this one replaces: what it says of a failed swipe stays.
+function swipeToRead(li, c, old) {
   li.classList.add("swipe");
   const action = document.createElement("span");
   action.className = "swipe-action";
   action.setAttribute("aria-hidden", "true");
   action.textContent = "Mark as read";
   li.append(action);
+  const kept = old === undefined ? null : old.querySelector(".swipe-error");
+  const error = kept === null ? document.createElement("p") : kept;
+  if (kept === null) {
+    error.className = "swipe-error";
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+  }
+  li.append(error);
   let start = null; // where the finger went down; null while none is on the row
   let dx = 0;
   const drop = () => {
@@ -3835,7 +4060,15 @@ function swipeToRead(li, c) {
     start = null;
     li.classList.remove("dragging");
     li.style.setProperty("--dx", `${Math.sign(dx) * li.clientWidth}px`);
-    await markRead(c.id, c.unread);
+    error.hidden = true;
+    try {
+      await markRead(c.id, c.unread);
+    } catch (err) {
+      drop();
+      error.textContent = `Could not mark the conversation as read. ${err.message}`;
+      error.hidden = false;
+      throw err;
+    }
   };
   // The browser took the gesture over to scroll the list.
   li.onpointercancel = drop;
@@ -3848,14 +4081,68 @@ function railLabel(text) {
   return li;
 }
 
-function railRow(c) {
+// The heading of a section, which folds it on every device.
+function railSection(key, text, open) {
+  const li = railLabel("");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.dataset.focus = `group:${key}`;
+  b.setAttribute("aria-expanded", String(open));
+  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+  b.prepend(text);
+  b.onclick = () => setListPrefs({
+    collapsed: open ? [...listPrefs.collapsed, key] : listPrefs.collapsed.filter((other) => other !== key),
+  });
+  li.append(b);
+  return li;
+}
+
+// What a running turn is doing, in two or three words: the tool it called last, never its arguments.
+const ACTIVITIES = {
+  Edit: "Editing", MultiEdit: "Editing", Write: "Editing", NotebookEdit: "Editing", Read: "Reading",
+  Grep: "Searching", Glob: "Searching", WebFetch: "Fetching a page", WebSearch: "Searching the web",
+  Task: "Running an agent", Agent: "Running an agent", TodoWrite: "Updating its plan",
+  mcp__pris__ask_user: "Asking you", mcp__pris__show_image: "Showing you an image",
+};
+
+function activityName(tool) {
+  // No tool call yet in this turn: the model is still thinking or writing.
+  if (tool === null) return "Thinking…";
+  if (Object.hasOwn(ACTIVITIES, tool)) return ACTIVITIES[tool];
+  return `Running ${tool.replace(/^mcp__/, "").replaceAll("__", " ")}`;
+}
+
+function railMeta(c) {
+  const d = document.createElement("span");
+  d.className = "d";
+  if (c.unread !== null) {
+    const dot = document.createElement("span");
+    dot.className = "unread-dot";
+    dot.setAttribute("aria-hidden", "true");
+    d.append(dot, "new reply · ");
+  }
+  d.append(`${c.source} · `);
+  if (c.state === "needs_you") d.append(railTime("waiting", c.waiting_since));
+  else if (c.state === "idle") d.append(railTime("ago", c.last_activity_at));
+  else {
+    // The activity gives way to the clock, so the line never wraps and the rows under it do not move.
+    const what = document.createElement("span");
+    what.className = "rail-activity";
+    what.textContent = activityName(c.activity.last_tool);
+    d.append(what, " · ", railTime("clock", c.activity.started_at));
+  }
+  return d;
+}
+
+function railRow(c, old) {
   const li = document.createElement("li");
   li.className = "history-row";
   const b = document.createElement("button");
   b.type = "button";
   b.dataset.id = c.id;
+  b.dataset.focus = `row:${c.id}`;
   b.dataset.state = c.state;
-  b.setAttribute("aria-current", String(c.id === current));
+  b.title = new Date(c.last_activity_at * 1000).toLocaleString();
   const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
   // A copy stays told apart after the model or the person renames it.
   if (c.fork) {
@@ -3864,16 +4151,7 @@ function railRow(c) {
     t.firstElementChild.setAttribute("role", "img");
     t.firstElementChild.setAttribute("aria-label", "Fork of another conversation");
   }
-  const d = document.createElement("span"); d.className = "d";
-  const status = { needs_you: "waiting for you", running: "working", idle: when(c.last_activity_at) }[c.state];
-  d.textContent = `${c.source} · ${status}`;
-  if (c.unread !== null) {
-    b.dataset.unread = "";
-    const dot = document.createElement("span");
-    dot.className = "unread-dot";
-    dot.setAttribute("aria-hidden", "true");
-    d.prepend(dot, "new reply · ");
-  }
+  if (c.unread !== null) b.dataset.unread = "";
   b.append(t);
   // A search hit in a message shows where it matched; the server marks the words with [ and ].
   if ("snippet" in c && c.snippet !== null) {
@@ -3884,12 +4162,13 @@ function railRow(c) {
     });
     b.append(sn);
   }
-  b.append(d);
+  b.append(railMeta(c));
   // A modified or a middle click opens the conversation in a new tab, as on a link.
   const openTab = () => window.open(`/c/${c.id}`, "_blank");
   b.onclick = (e) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey) { openTab(); return; }
-    if (c.id === current) closeNav(); // reading it again leaves the drawer alone
+    // The open conversation, with a turn followed live or an editor open, would lose them by being read again.
+    if (c.id === current && opening === null && (busy || editingTurn !== null)) { closeNav(); return; }
     openConversation(c.id);
   };
   b.onauxclick = (e) => { if (e.button === 1) openTab(); };
@@ -3900,23 +4179,32 @@ function railRow(c) {
   star.type = "button";
   star.className = "star";
   star.dataset.id = c.id;
+  star.dataset.focus = `star:${c.id}`;
   markStar(star, c.id, `Favorite ${c.title}`);
   li.append(b, star);
-  if (c.question !== null) li.append(railAnswer(c));
+  if (c.question !== null) {
+    // The same question keeps its box, with the answer on its way or the error it got.
+    const box = old === undefined ? null : old.querySelector(`.rail-answer[data-qid="${c.question.id}"]`);
+    li.append(box === null ? railAnswer(c) : box);
+  }
   // A row with a question to answer holds buttons of its own, which a swipe would drag along.
-  if (c.unread !== null && c.question === null) swipeToRead(li, c);
+  if (c.unread !== null && c.question === null) swipeToRead(li, c, old);
   return li;
 }
 
-// The question of a row that one press answers: in brief, over its options. The row itself still opens the conversation.
+// The question of a row that one press answers, over its options. The row itself still opens the conversation.
 function railAnswer(c) {
   const box = document.createElement("div");
   box.className = "rail-answer";
+  box.dataset.qid = c.question.id;
+  box.dataset.conversation = c.id;
   box.setAttribute("role", "group");
-  const text = document.createElement("p");
-  text.className = "rail-question";
+  const text = document.createElement("div");
+  text.className = "rail-question question-md";
   text.id = `rail-question-${c.question.id}`;
-  text.innerHTML = inlineMarkdown(c.question.question);
+  text.innerHTML = markdown(c.question.question, QUESTION_MD, c.id);
+  for (const a of text.querySelectorAll("a[href]")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
+  for (const frame of text.querySelectorAll(".embed")) frame.remove(); // a chart needs the conversation's width
   box.setAttribute("aria-labelledby", text.id);
   box.append(text);
   for (const option of c.question.options) {
@@ -3941,6 +4229,16 @@ function railAnswer(c) {
   box.append(error);
   return box;
 }
+
+// A question's code blocks copy from the list too, and its images are seen in the conversation.
+historyList.addEventListener("click", (e) => {
+  const copy = e.target.closest(".copy-btn");
+  if (copy !== null) { copyText(copy, copy.parentElement.querySelector("pre").textContent); return; }
+  const img = e.target.closest(".rail-question a > img");
+  if (img === null) return;
+  e.preventDefault();
+  openConversation(img.closest(".rail-answer").dataset.conversation);
+});
 
 async function answerFromRail(conversationId, qid, answer, box) {
   const buttons = box.querySelectorAll("button");
@@ -3978,8 +4276,11 @@ async function answerFromRail(conversationId, qid, answer, box) {
   await loadHistory();
 }
 
-// Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page is in view.
-setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadHistory(); loadModelLine(); catchUp(drawnActivity); } }, 15000);
+// Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page
+// is in view, and at once when it comes back into view.
+setInterval(() => { if (!document.hidden && me !== null && me.linked) loadHistory(); }, 5000);
+setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadModelLine(); catchUp(drawnActivity); } }, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && me !== null && me.linked) loadHistory(); });
 
 // On a narrow screen the rail slides in over the page; on a wide one it is always there.
 function closeNav() {
@@ -4125,30 +4426,14 @@ menuBtn.onclick = () => {
   reportView();
 };
 for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
-  chip.onclick = () => {
-    historySource = chip.dataset.source;
-    for (const c of historyFilters.querySelectorAll(".filter-chip")) {
-      c.setAttribute("aria-pressed", String(c === chip));
-    }
-    dropDeep();
-    loadHistory();
-  };
+  chip.onclick = () => setListPrefs({ source: chip.dataset.source });
 }
-historyFavoritesBtn.onclick = () => {
-  historyFavorites = !historyFavorites;
-  historyFavoritesBtn.setAttribute("aria-pressed", String(historyFavorites));
-  dropDeep();
-  loadHistory();
-};
-historyUnreadBtn.onclick = () => {
-  historyUnread = !historyUnread;
-  historyUnreadBtn.setAttribute("aria-pressed", String(historyUnread));
-  dropDeep();
-  loadHistory();
-};
+historyFavoritesBtn.onclick = () => setListPrefs({ favorites: !listPrefs.favorites });
+historyUnreadBtn.onclick = () => setListPrefs({ unread: !listPrefs.unread });
 let searchTimer = null;
 historySearch.oninput = () => {
   dropDeep();
+  syncSearchStatus();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { historyQuery = historySearch.value.trim(); loadHistory(); }, 250);
 };
@@ -4171,10 +4456,7 @@ historySearch.onkeydown = (e) => {
 };
 deepBtn.onclick = () => {
   if (deep === null || deep.status !== "done") { deepSearch(); return; }
-  clearTimeout(searchTimer);
-  historySearch.value = "";
-  historyQuery = "";
-  dropDeep();
+  clearSearch();
   loadHistory();
 };
 document.getElementById("nav-scrim").onclick = closeNav;
@@ -4503,7 +4785,8 @@ function searchConversations() {
   historySearch.select();
 }
 
-// Through the rows the rail shows, top to bottom. With none of them open, down starts at the first and up at the last.
+// Through the list's rows, top to bottom, folded ones too. With none of them open, down starts at the first and up at
+// the last.
 function stepConversation(step) {
   const rows = [...historyList.querySelectorAll("button[data-state]")]; // not the buttons a row holds
   const open = opening !== null ? opening : current;
@@ -4519,7 +4802,7 @@ function stepConversation(step) {
 async function nextWaiting() {
   const r = await call("/api/conversations");
   if (!r.ok) throw new Error(`waiting: HTTP ${r.status}`);
-  const waiting = (await r.json()).filter((c) => c.state === "needs_you").sort((a, b) => a.last_activity_at - b.last_activity_at);
+  const waiting = (await r.json()).filter((c) => c.state === "needs_you").sort((a, b) => a.waiting_since - b.waiting_since);
   if (waiting.length === 0) return;
   const open = opening !== null ? opening : current;
   const next = waiting[(waiting.findIndex((c) => c.id === open) + 1) % waiting.length].id;
@@ -4711,6 +4994,10 @@ function start(data) {
   // Nothing but linking works for a browser that is not linked to an account yet.
   if (!me.linked) { linkBtn.click(); return; }
   loadCommands();
+  const loading = document.createElement("li");
+  loading.className = "history-empty";
+  loading.textContent = "Loading conversations…";
+  historyList.replaceChildren(loading);
   loadHistory();
   loadModelLine();
   loadPush();

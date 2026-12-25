@@ -35,7 +35,7 @@ html { overscroll-behavior-y: contain; }
   transition: border-color .15s var(--ease-out), background-color .15s var(--ease-out), color .15s var(--ease-out);
 }
 .filter-chip[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--white); font-weight: 600; }
-#history { list-style: none; margin: 0; padding: 0 16px 12px; overflow-y: auto; flex: 1; display: grid; gap: 1px; align-content: start; }
+#history { list-style: none; margin: 0; padding: 0 16px 12px; overflow-y: auto; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; align-content: start; }
 #history button {
   width: 100%; text-align: left; border: 0; background: none; border-radius: var(--r-ctl); padding: 6px 8px;
   display: grid; gap: 0; color: var(--ink); transition: background-color .15s var(--ease-out);
@@ -46,20 +46,32 @@ html { overscroll-behavior-y: contain; }
 #history .d { font-size: .78rem; font-style: italic; color: var(--coast-ink); }
 #history .history-group { padding: 10px 8px 4px; font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 #history .history-group:first-child { padding-top: 2px; }
+/* a section's heading folds it: the heading's own look, with a chevron */
+#history .history-group:has(> button) { padding: 6px 0 0; }
+#history .history-group:has(> button):first-child { padding-top: 0; }
+#history .history-group > button { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; }
+#history .history-group svg { flex: none; width: 14px; height: 14px; transition: rotate .15s var(--ease-out); }
+#history .history-group > [aria-expanded="true"] svg { rotate: 90deg; }
 #history button[data-state="needs_you"] { box-shadow: inset 2px 0 0 var(--magenta); }
 #history button[data-state="needs_you"] .d { color: var(--magenta-ink); font-style: normal; font-weight: 600; }
-#history button[data-state="running"] .d::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: middle; animation: rail-pulse 1.4s ease-in-out infinite; }
+#history button[data-state="running"] .d { display: flex; align-items: center; white-space: pre; }
+.rail-activity { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#history button[data-state="running"] .d::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: currentColor; animation: rail-pulse 1.4s ease-in-out infinite; }
 @keyframes rail-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { #history button[data-state="running"] .d::before { animation: none; } }
 #history button[aria-current="true"] .d { color: inherit; opacity: .8; }
-/* a waiting question answered from its row: the text in brief, its options as choice chips */
+/* a waiting question answered from its row: the whole text, its options as choice chips */
 #history .rail-answer { display: grid; gap: 4px; padding: 2px 8px 8px; overflow-wrap: anywhere; }
-.rail-question { margin: 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-size: .8125rem; line-height: 1.35; }
+.rail-question { font-size: .8125rem; line-height: 1.35; }
+#history .copy-btn { width: auto; min-height: 0; padding: 2px 8px; border: 1px solid var(--rule); background: var(--white); }
 #history .rail-answer button { border: 1px solid var(--ctl-line); background: var(--white); font-size: .8125rem; font-weight: 600; line-height: 1.35; align-content: center; }
 #history .rail-answer button:disabled { opacity: .55; cursor: default; }
-.rail-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .75rem; font-weight: 400; color: var(--muted); }
+.rail-desc { display: block; font-size: .75rem; font-weight: 400; color: var(--muted); }
 .rail-answer code { font-family: var(--mono); font-size: .9em; }
 .history-empty { padding: 4px 8px; font-style: italic; color: var(--coast-ink); }
+#history .history-empty button { display: block; width: auto; margin-top: 4px; padding: 2px 0; font-style: normal; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); }
+#history-error { margin: 0; padding: 0 24px 8px; font-size: .8125rem; color: var(--err-ink); overflow-wrap: anywhere; }
+#search-status { margin: 0; padding: 0 24px 10px; font-size: .75rem; color: var(--coast-ink); }
 /* favorites: a marker on each row and for the open conversation; the filter stays a star */
 #favorite-btn { display: inline-flex; align-items: center; gap: 4px; }
 .star svg { width: 16px; height: 16px; }
@@ -77,10 +89,10 @@ html { overscroll-behavior-y: contain; }
 .unread-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
 #history button[aria-current="true"] .unread-dot, #history-unread[aria-pressed="true"] .unread-dot { background: currentColor; }
 #history-unread .unread-dot { margin: 0; }
-/* deep search: right under the plain results, and still in view when they fill the rail */
-#history:has(+ #deep-search:not([hidden])) { flex: 0 1 auto; }
+/* the search's status line and deep search: right under the results, and still in view when they fill the rail */
+#history:has(~ :is(#search-status, #deep-search):not([hidden])) { flex: 0 1 auto; }
 #deep-search { padding: 0 16px 10px; }
-#deep-search:not([hidden]) + .sidebar-foot { margin-top: auto; }
+:is(#search-status, #deep-search):not([hidden]) ~ .sidebar-foot { margin-top: auto; }
 #deep-search-btn {
   width: 100%; min-height: 2.125rem; border: 1px solid var(--ctl-line); border-radius: var(--r-ctl);
   background: var(--white); color: var(--ink); font-size: .875rem; font-weight: 600;
@@ -98,6 +110,8 @@ html { overscroll-behavior-y: contain; }
 .swipe[data-side] .swipe-action { display: flex; }
 .swipe[data-side="right"] .swipe-action { justify-content: flex-end; }
 .swipe.armed .swipe-action { background: var(--accent); color: var(--white); }
+.swipe-error { margin: 0; padding: 0 8px 6px; font-size: .8125rem; color: var(--err-ink); overflow-wrap: anywhere; }
+#history .history-row:has(> .swipe-error:not([hidden])) > .star { top: 22px; }
 #push-note { margin: 0; padding: 0 8px; font-size: .8125rem; font-style: italic; color: var(--coast-ink); overflow-wrap: anywhere; }
 #push-note.failed { color: var(--err-ink); }
 /* the text size, drawn like the theme switch above it */
