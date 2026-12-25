@@ -2901,11 +2901,15 @@ const FAVORITE_CYCLE = [
   { id: "target", name: "Target", icon: "🎯" },
 ];
 
-function markStar(star, id, label) {
+function favoriteStep(id) {
   const marker = favorites.has(id) ? favorites.get(id) : null;
   const at = FAVORITE_CYCLE.findIndex((option) => option.id === marker);
-  const { name, icon } = FAVORITE_CYCLE[at];
-  const next = FAVORITE_CYCLE[(at + 1) % FAVORITE_CYCLE.length];
+  return { selected: FAVORITE_CYCLE[at], next: FAVORITE_CYCLE[(at + 1) % FAVORITE_CYCLE.length] };
+}
+
+function markStar(star, id, label) {
+  const { selected, next } = favoriteStep(id);
+  const { id: marker, name, icon } = selected;
   const action = next.id === null ? "Remove from favorites" : `Next: ${next.name}`;
   star.replaceChildren(marker === null || marker === "star" ? historyFavoritesBtn.firstElementChild.cloneNode(true) : icon);
   star.setAttribute("aria-pressed", String(marker !== null));
@@ -2913,7 +2917,7 @@ function markStar(star, id, label) {
   star.title = `Favorite: ${name}. ${action}`;
   star.onclick = async () => {
     const keyboardRow = star.hasAttribute("data-id") && star.matches(":focus-visible");
-    await setFavorite(id, next.id);
+    await changeFavorite(id, ({ next }) => next.id);
     if (!keyboardRow) return;
     // The row is gone when the favorites filter is on and it just stopped being one.
     const drawn = historyList.querySelector(`.star[data-id="${id}"]`);
@@ -2929,12 +2933,27 @@ function syncFavorite() {
   favoriteBtn.append(" Favorite");
 }
 
+// Each click chooses its marker only after the previous write and rail refresh finish.
+let favoriteWrite = null;
+async function changeFavorite(id, choose) {
+  while (favoriteWrite !== null) await favoriteWrite;
+  favoriteWrite = setFavorite(id, choose(favoriteStep(id)));
+  try {
+    await favoriteWrite;
+  } finally {
+    favoriteWrite = null;
+  }
+}
+
 async function setFavorite(id, marker) {
   const url = `/api/conversations/${id}/favorite`;
   const r = marker === null
     ? await call(url, { method: "DELETE" })
     : await call(`${url}?marker=${marker}`, { method: "PUT" });
   if (!r.ok) throw new Error(`favorite: HTTP ${r.status} ${await errorDetail(r)}`);
+  // A search or the periodic refresh can supersede this load before the next click runs.
+  if (marker === null) favorites.delete(id);
+  else favorites.set(id, marker);
   await loadHistory();
 }
 
@@ -3590,7 +3609,8 @@ const SHORTCUTS = [
   },
   {
     keys: ["Alt", "S"], label: "Add to or remove from favorites",
-    match: (e) => current !== null && altMatch(e, "s", "KeyS"), run: () => setFavorite(current, favorites.has(current) ? null : "star"),
+    match: (e) => current !== null && altMatch(e, "s", "KeyS"),
+    run: () => changeFavorite(current, ({ selected }) => selected.id === null ? "star" : null),
   },
   {
     keys: [MOD, "B"], label: "Show or hide conversations (narrow window)",
