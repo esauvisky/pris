@@ -3808,6 +3808,16 @@ window.addEventListener("scroll", watchRead, { passive: true });
 document.addEventListener("visibilitychange", watchRead);
 // Answers, images and opened steps change the thread's height; the composer changes its padding.
 new ResizeObserver(watchRead).observe(thread, { box: "border-box" });
+// A turn scrolled to stops below the top bar, which a model id wrapped on a touch screen makes taller.
+const topbar = document.getElementById("topbar");
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--bar-h", `${topbar.offsetHeight}px`);
+  // The model line arrives after an opened conversation has scrolled to its last turn: it goes below the bar again.
+  const last = thread.lastElementChild;
+  if (last === null) return; // an empty chat
+  const { top } = last.getBoundingClientRect();
+  if (top > 0 && top < topbar.offsetHeight) last.scrollIntoView({ block: "start" });
+}).observe(topbar, { box: "border-box" });
 // The composer and an open prompt editor have their height set in px from the text they hold.
 function refit() {
   fitInput();
