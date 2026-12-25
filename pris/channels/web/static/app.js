@@ -42,6 +42,16 @@ const shareItems = document.getElementById("share-items");
 const shareError = document.getElementById("share-error");
 const shareTargets = document.getElementById("share-targets");
 const shareList = document.getElementById("share-list");
+const touch = matchMedia("(pointer: coarse)");
+
+// The one rule for the cursor. The page moves it into the prompt by itself only through focusPrompt(): when a
+// conversation is opened, a new chat started or the page loaded, a message sent, an attachment removed, and the model
+// picker or /btw closed. Never on a touch screen, where it would raise the keyboard over the conversation, and never
+// because a reply finished. A key or a press that asks to type (Esc, Alt+I, a command, an example, a queued message's
+// Edit) calls input.focus() itself, on any screen.
+function focusPrompt() {
+  if (!touch.matches) input.focus();
+}
 
 let current = null;   // conversation id
 let opening = null;   // conversation asked for and still loading; null otherwise
@@ -1904,7 +1914,7 @@ async function watch(r, turn, controller) {
   stream = null;
   syncComposer();
   turn = mine.turn;
-  if (turn.done) { setBusy(false); input.focus(); return; }
+  if (turn.done) { setBusy(false); return; }
   if (current === null) {
     turn.finish(Date.now() - turn.started);
     turn.fail("Connection lost", "Try again.");
@@ -2162,8 +2172,11 @@ async function openConversation(id) {
   opening = null;
   editingTurn = null;
   detach();
+  const switched = id !== current; // false: the conversation on screen is read again, and the cursor stays
   setConversation(id);
   restoreDraft();
+  // Only now: what is typed before this goes to the draft of the conversation that was on screen.
+  if (switched) focusPrompt();
   renderQueue(queued);
   thread.replaceChildren();
   const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
@@ -2209,7 +2222,7 @@ function reset() {
   restoreDraft();
   attachments = [];
   renderTray(false);
-  input.focus();
+  focusPrompt();
 }
 
 // ---------- attachments ----------
@@ -2304,7 +2317,7 @@ function renderTray(overflow) {
     rm.type = "button";
     rm.setAttribute("aria-label", `Remove ${a.kind === "image" ? `image ${i + 1}` : a.name}`);
     rm.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
-    rm.onclick = () => { attachments.splice(i, 1); renderTray(false); input.focus(); };
+    rm.onclick = () => { attachments.splice(i, 1); renderTray(false); focusPrompt(); };
     box.append(shown, rm);
     tray.append(box);
   });
@@ -2761,7 +2774,7 @@ btwInput.onkeydown = (e) => {
 };
 btwStop.onclick = () => {
   btw.controller.abort();
-  btwInput.focus();
+  if (!touch.matches) btwInput.focus();
 };
 btwClose.onclick = () => btwDialog.close();
 // Every way out (Close, Esc, leaving the conversation) stops the query and forgets the exchange.
@@ -2769,6 +2782,7 @@ btwDialog.addEventListener("close", () => {
   if (btw.controller !== null) btw.controller.abort();
   btw = null;
   btwLog.replaceChildren();
+  focusPrompt(); // the dialog itself would give it back to whatever opened it, the Send button say
 });
 btwLog.addEventListener("click", (e) => {
   const btn = e.target.closest(".copy-btn");
@@ -3205,7 +3219,7 @@ form.onsubmit = (e) => {
   else if (e.submitter === queueBtn) queueMessage(q, images, files);
   else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn);
   else steer(q, images, files);
-  input.focus();
+  focusPrompt();
 };
 stopBtn.onclick = stopTurn;
 input.oninput = () => { syncMenu(); fitInput(); saveDraft(); };
@@ -3332,8 +3346,6 @@ const pickerNote = document.getElementById("picker-note");
 const pickerError = document.getElementById("picker-error");
 const pickerSearch = document.getElementById("picker-search");
 const pickerList = document.getElementById("picker-list");
-const touch = matchMedia("(pointer: coarse)");
-
 let pickerMode = "model"; // "model" or "effort", which is also the command a pick sends
 let pickerData = null;    // /api/model-choices for the open picker; null until it answers
 let pickerRows = [];      // rows the filter leaves, {value, name, note, current}
@@ -3488,7 +3500,7 @@ pickerSearch.onkeydown = (e) => {
   if (pickerRows.length > 0) pick(pickerRows[pickerAt]);
 };
 document.getElementById("picker-close").onclick = () => pickerDialog.close();
-pickerDialog.addEventListener("close", () => input.focus());
+pickerDialog.addEventListener("close", focusPrompt);
 
 // ---------- model line ----------
 
@@ -3709,7 +3721,8 @@ function start(data) {
   loadModelLine();
   loadPush();
   route();
-  input.focus();
+  // A conversation on its way takes the cursor once its draft is in the prompt.
+  if (opening === null) focusPrompt();
 }
 
 document.getElementById("name-form").onsubmit = async (e) => {
