@@ -3742,11 +3742,10 @@ async function loadHistory() {
   syncFavorite();
   // What works or waits keeps the place it had, so a press does not land on a row that just moved: what starts goes
   // on top. A row the search or the channel filter leaves out keeps its place for when it is back.
-  const place = new Map(busyPlaces.map((id, n) => [id, n]));
-  const at = (c) => (place.has(c.id) ? place.get(c.id) : -1);
-  const present = new Set(all.map((c) => c.id));
-  const busy = all.filter((c) => c.state !== "idle").sort((a, b) => at(a) - at(b));
-  busyPlaces = [...busy.map((c) => c.id), ...busyPlaces.filter((id) => !present.has(id))];
+  const placed = new Set(busyPlaces);
+  const idle = new Set(all.filter((c) => c.state === "idle").map((c) => c.id));
+  const started = all.filter((c) => c.state !== "idle" && !placed.has(c.id)).map((c) => c.id);
+  busyPlaces = [...started, ...busyPlaces.filter((id) => !idle.has(id))];
   listed = { query, all };
   drawHistory();
 }
