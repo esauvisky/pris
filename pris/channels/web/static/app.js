@@ -464,6 +464,7 @@ class Turn {
     this.stopping = false;
     this.modelSeen = false;        // the model line was reloaded for this turn's output
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
+    this.lastSaid = null;          // {text, li}: the newest text a tool call sent to the steps, until a question shows it
     this.pendingSeq = null;        // its event seq; null when it cannot be edited
     this.pendingAt = null;         // when it arrived; null for one stored before answers were stamped
     this.answerParts = [];         // markdown of every answer shown, for Copy answer
@@ -1012,13 +1013,20 @@ class Turn {
     // Measured before anything is added: only a view on the end follows the question down. With the slack: a composer
     // that grew under the scroll to a new message (Stop, Queue) leaves the end just under it.
     const atEnd = interactive && endOnScreen(FOLLOW_PX);
-    // What the model said before asking stays in sight above the card, not among the folded steps.
-    if (this.pendingText !== null) {
+    // What the model said before asking stays in sight above the card, not among the folded steps, also when it
+    // called a tool in between.
+    let said = this.pendingText;
+    if (said === null && this.lastSaid !== null) {
+      said = this.lastSaid.text;
+      this.lastSaid.li.remove();
+    }
+    if (said !== null) {
       const lead = document.createElement("div");
       lead.className = "question-lead question-md";
-      lead.innerHTML = markdown(this.pendingText);
+      lead.innerHTML = markdown(said);
       box.append(lead);
       this.pendingText = null;
+      this.lastSaid = null;
     }
     let optionsWrap = null;
     let sendPicked = null; // the button that sends what is picked, where a press on an option only picks
@@ -1375,6 +1383,7 @@ class Turn {
   flushText() {
     if (this.pendingText === null) return;
     const li = this.addNote(null, this.pendingText);
+    this.lastSaid = { text: this.pendingText, li };
     if (this.pendingSeq !== null) {
       // A reply between tool calls. part null: it is not among the answers Copy answer takes.
       const button = document.createElement("button");
