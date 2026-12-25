@@ -1918,7 +1918,8 @@ function watchRead() {
 
 // A new answer starts the count over; null drops it, for another conversation.
 function answerDrawn(seq) {
-  unreported = seq;
+  // The newest stays: a turn from elsewhere can be drawn after a later answer, above it.
+  unreported = seq === null ? null : Math.max(unreported, seq);
   clearTimeout(readTimer);
   readTimer = null;
   watchRead();
@@ -2557,7 +2558,8 @@ function agree(drawn, stored) {
 
 // Draws the turns of a conversation's stored events over what the thread holds. A turn on screen stays and takes only
 // what is new to it, so that an open editor, opened steps, a typed reply and the reader's place survive a reload.
-// Returns the turn of the newest message and the first turn added, each null without one.
+// Returns the turn of the newest message and the first turn added at the end, each null without one, and whether
+// one went in above a turn on screen.
 function drawThread(events, running) {
   const groups = []; // each user event with what followed it
   for (const ev of events) {
@@ -2573,6 +2575,7 @@ function drawThread(events, running) {
   }
   let last = null;
   let added = null;
+  let above = false;
   groups.forEach((group, n) => {
     const live = running && n === groups.length - 1;
     const [asked] = group;
@@ -2587,7 +2590,12 @@ function drawThread(events, running) {
     } else {
       turn = new Turn(asked.text, live ? asked.at * 1000 : null);
       if (old === undefined) {
-        if (added === null) added = turn;
+        // One older than a turn on screen (sent from here before this look) goes above it, not at the end.
+        const later = groups.slice(n + 1).find(([ev]) => shown.has(ev.seq));
+        if (later !== undefined) {
+          shown.get(later[0].seq).el.before(turn.el);
+          above = true;
+        } else if (added === null) added = turn;
       } else if (old === editingTurn) {
         old.el.after(turn.el);
         old.markStale();
@@ -2604,7 +2612,7 @@ function drawThread(events, running) {
     if (turn === editingTurn) turn.markStale();
     else turn.drop();
   }
-  return { last, added };
+  return { last, added, above };
 }
 
 // Shows a conversation, or reads the one on screen again: then what the person sees, typed and opened stays. since:
@@ -2673,7 +2681,8 @@ async function openConversation(id, since = null) {
   syncSend();
   renderLineage(fork, fork_of, forks);
   renderQueue(queued);
-  const { last, added } = drawThread(events, running);
+  const fromEnd = document.documentElement.scrollHeight - scrollY;
+  const { last, added, above } = drawThread(events, running);
   drawnActivity = activity;
   if (switched) {
     for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
@@ -2683,6 +2692,9 @@ async function openConversation(id, since = null) {
     if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
   } else if (added !== null && (sentHere.delete(added.text) || (atEnd && editingTurn === null))) {
     added.el.scrollIntoView({ block: "start" });
+  } else if (above && atEnd && editingTurn === null) {
+    // What went in above must not push away the newest turn, which a reader at the end is reading.
+    scrollTo(0, document.documentElement.scrollHeight - fromEnd);
   }
   // starting: a queued message's turn is on its way, and the stream brings it.
   if ((!running && !starting) || last === null) {
