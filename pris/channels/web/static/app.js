@@ -469,6 +469,7 @@ class Turn {
     this.events = [];              // the stored events drawn into it, to tell what a reload brings that is new
     this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
     this.el.turn = this;
+    landedAt = null;
     this.$(".steps-toggle").onclick = () => this.toggleSteps();
     for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) {
       btn.onclick = () => this.startAnswerEdit(this.lastAnswer);
@@ -2753,7 +2754,9 @@ function showEnd() {
   landedAt = window.scrollY;
 }
 // An image that loads after the conversation is drawn pushes the end down: a page not scrolled since stays on it.
+// Not after a press in the thread, or once a new turn starts: what loads then was unfolded or has just arrived.
 thread.addEventListener("load", () => { if (window.scrollY === landedAt) showEnd(); }, true);
+thread.addEventListener("click", () => { landedAt = null; }, true);
 
 function reset() {
   opening = null;
