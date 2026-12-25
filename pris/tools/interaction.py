@@ -109,7 +109,9 @@ def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
             if not db.is_turn_active(conversation_id):
                 db.cancel_pending_questions_for_conversation(conversation_id)
                 raise ToolError("turn ended before the questions were answered")
-            if time.monotonic() >= deadline:
+            # A web turn keeps its question until it is answered or stopped; on other channels nobody may be there.
+            # The channel is the turn's, not where the conversation was born (/resume, the web chat on a Telegram one).
+            if time.monotonic() >= deadline and os.environ["PRIS_CHANNEL"] != "web":
                 for qid in qids:
                     db.timeout_pending_question(qid)
                 answered = [f"{row['question']}: {row['answer']}" for row in rows if row["status"] == "answered"]

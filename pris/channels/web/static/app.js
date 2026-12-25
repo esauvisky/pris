@@ -1926,7 +1926,6 @@ function syncJump() {
 
 function setBusy(b) {
   busy = b;
-  if (b) elsewhere = null;
   body.classList.toggle("busy", b); // no answer is rewritten while a turn runs
   if (b && opening === current) opening = null; // a look at this conversation on its way would miss the turn that starts
   if (editingTurn !== null && editingTurn.answerEdit === null) editingTurn.editHint();

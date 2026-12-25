@@ -308,6 +308,9 @@ def _options(
             ],
         },
     }
+    if channel == "web":
+        # ask_user waits for as long as the person takes: the CLI must not give up on a silent call. The most its timer takes.
+        mcp_servers["pris"]["timeout"] = 2**31 - 1
     subagent_mcp_tools: list[str] = ["mcp__pris__*"]
     # A skill eval turn is a test run: no external server (devices, services) is attached.
     external_servers = {} if channel == SKILL_EVAL_CHANNEL else cfg.mcp_servers
