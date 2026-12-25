@@ -3484,8 +3484,6 @@ async function openPicker(mode) {
   setPickerMode(mode);
   closeNav();
   pickerDialog.showModal();
-  // On a touch screen a focused filter would bring up the keyboard over the list.
-  if (!touch.matches) pickerSearch.focus();
   const id = opening !== null ? opening : current;
   const r = await callAfterEffort(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
   if (request !== pickerRequest) return;
@@ -3500,9 +3498,16 @@ async function openPicker(mode) {
 
 // Alt+M opens the picker on the models and closes it there; from the effort list it switches to them.
 function togglePicker() {
+  if (pickerDialog.open && pickerMode === "model") { pickerDialog.close(); return; }
   if (!pickerDialog.open) openPicker("model");
-  else if (pickerMode === "model") pickerDialog.close();
   else setPickerMode("model");
+  pickerSearch.focus(); // on a touch screen too: a key asked, so there is a hardware keyboard
+}
+
+// Where the keys go after a press on a button: to the filter, except after a tap on a touch screen, whose keyboard
+// would cover the list. The list holds them then, for a hardware keyboard. A click made with a key has no click count.
+function focusPicker(e) {
+  (e.detail === 0 || !touch.matches ? pickerSearch : pickerList).focus();
 }
 
 // Alt+T: the level after the chat's own, set at once as /effort would be, for all the person's web chats like a pick.
@@ -3540,8 +3545,8 @@ function pick(row) {
   else ask(line, [], []);
 }
 
-pickerBtn.onclick = () => openPicker("model");
-for (const tab of pickerTabs) tab.onclick = () => setPickerMode(tab.dataset.mode);
+pickerBtn.onclick = (e) => { openPicker("model"); focusPicker(e); };
+for (const tab of pickerTabs) tab.onclick = (e) => { setPickerMode(tab.dataset.mode); focusPicker(e); };
 pickerSearch.oninput = () => drawPicker(() => 0);
 pickerSearch.onkeydown = (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
@@ -3556,6 +3561,10 @@ pickerSearch.onkeydown = (e) => {
   if (e.key !== "Enter") return;
   e.preventDefault();
   if (pickerRows.length > 0) pick(pickerRows[pickerAt]);
+};
+pickerList.onkeydown = (e) => {
+  if (e.key.length === 1 && !e.altKey && !e.ctrlKey && !e.metaKey) pickerSearch.focus(); // the character lands there
+  else pickerSearch.onkeydown(e);
 };
 document.getElementById("picker-close").onclick = () => pickerDialog.close();
 pickerDialog.addEventListener("close", focusPrompt);
@@ -3614,7 +3623,7 @@ async function loadModelLine() {
   modelLine.hidden = false;
 }
 
-modelLine.onclick = () => openPicker("model");
+modelLine.onclick = (e) => { openPicker("model"); focusPicker(e); };
 
 // ---------- keyboard shortcuts ----------
 
