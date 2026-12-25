@@ -18,7 +18,7 @@ from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
 from pris.channels.web.pages import STATIC, page
 from pris.core import db, decision, status, workflows
-from pris.core.commands import RESUME_EFFORT, commands_for, execute_command, parse_command
+from pris.core.commands import RESUME_EFFORT, commands_for, execute_command, model_choices, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     can_ask_aside,
@@ -162,6 +162,19 @@ def _owned(conversation_id: str, ident: WebIdentity) -> dict:
 @web_app.get("/api/commands")
 def commands(ident: WebIdentity = Depends(require_session)) -> list[dict]:
     return [{"name": name, "description": description} for name, description in commands_for(ident.actor)]
+
+
+@web_app.get("/api/model-choices")
+async def picker_choices(conversation_id: str | None = None, ident: WebIdentity = Depends(require_session)) -> dict:
+    """What the composer's model and effort picker shows. Picking sends /model or /effort to /api/chat."""
+    # /model and /effort are admin commands.
+    if not ident.actor.is_admin:
+        raise HTTPException(403, "not allowed")
+    if conversation_id is not None:
+        _owned(conversation_id, ident)
+    return await model_choices(
+        load_config(), source="web", chat_key=f"web:{ident.actor.user_id}", conversation_id=conversation_id
+    )
 
 
 @web_app.get("/api/conversations")

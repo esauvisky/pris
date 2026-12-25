@@ -2331,6 +2331,174 @@ mark.onanimationend = () => mark.classList.remove("spin");
 mark.onclick = () => mark.classList.add("spin");
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNav(); });
 
+// ---------- model and effort picker ----------
+
+// Admins pick what /model and /effort set: the pick is sent as that command, so its reply shows in the thread.
+const pickerBtn = document.getElementById("picker-btn");
+const pickerDialog = document.getElementById("picker-dialog");
+const pickerTabs = document.querySelectorAll("#picker-tabs button");
+const pickerNote = document.getElementById("picker-note");
+const pickerError = document.getElementById("picker-error");
+const pickerSearch = document.getElementById("picker-search");
+const pickerList = document.getElementById("picker-list");
+const touch = matchMedia("(pointer: coarse)");
+
+let pickerMode = "model"; // "model" or "effort", which is also the command a pick sends
+let pickerData = null;    // /api/model-choices for the open picker; null until it answers
+let pickerRows = [];      // rows the filter leaves, {value, name, note, current}
+let pickerAt = 0;         // highlighted row
+let pickerRequest = 0;    // tells the answer of an earlier opening apart
+
+function effortLabel(value) {
+  const { runs_as } = pickerData.efforts.find((e) => e.value === value);
+  return runs_as === value ? value : `${value} → ${runs_as}`;
+}
+
+// The default row first: it clears the override.
+function pickerChoices() {
+  const { model, effort, models, efforts } = pickerData;
+  if (pickerMode === "model") {
+    const from = model.from_skill ? "set by a skill in this chat" : "web default";
+    return [
+      { value: "default", name: "default", note: `${model.default} · ${from}`, current: model.override === null },
+      ...models.map((id) => ({ value: id, name: id, note: "", current: id === model.override })),
+    ];
+  }
+  const from = effort.frozen ? "kept from this chat's first turn" : "web default";
+  const note = effort.default === null ? "picked from the next message" : `${effortLabel(effort.default)} · ${from}`;
+  return [
+    { value: "default", name: "default", note, current: effort.override === null },
+    ...efforts.map((e) => ({ value: e.value, name: effortLabel(e.value), note: "", current: e.value === effort.override })),
+  ];
+}
+
+// What the next turn runs on, then what a change does not reach.
+function pickerTruth() {
+  const { model, effort, running } = pickerData;
+  const nextModel = model.override === null ? model.default : model.override;
+  const nextEffort = effort.override === null ? effort.default : effort.override;
+  const lines = [`Next turn: ${nextModel} · ${nextEffort === null ? "effort picked from its message" : effortLabel(nextEffort)}`];
+  if (running !== null) lines.push(`The running turn stays on ${running.model} · ${running.effort}; a message sent now joins it.`);
+  lines.push("Saved for all your web chats.");
+  return lines.join("\n");
+}
+
+function markPickerRow() {
+  pickerList.querySelectorAll('[role="option"]').forEach((li, i) => li.setAttribute("aria-selected", String(i === pickerAt)));
+  if (pickerRows.length === 0) pickerSearch.removeAttribute("aria-activedescendant");
+  else pickerSearch.setAttribute("aria-activedescendant", `picker-option-${pickerAt}`);
+}
+
+function pickerPlaceholder(text) {
+  const li = document.createElement("li");
+  li.className = "picker-empty";
+  li.textContent = text;
+  pickerList.replaceChildren(li);
+}
+
+// Draws the rows the filter leaves; `at` picks the highlighted one of them.
+function drawPicker(at) {
+  for (const tab of pickerTabs) tab.setAttribute("aria-pressed", String(tab.dataset.mode === pickerMode));
+  if (pickerData === null) {
+    pickerRows = [];
+    pickerNote.textContent = "";
+    if (pickerError.hidden) pickerPlaceholder("Loading…");
+    else pickerList.replaceChildren();
+    markPickerRow();
+    return;
+  }
+  pickerNote.textContent = pickerTruth();
+  const terms = pickerSearch.value.toLowerCase().split(/\s+/);
+  pickerRows = pickerChoices().filter((row) => terms.every((term) => `${row.name} ${row.note}`.toLowerCase().includes(term)));
+  pickerAt = at(pickerRows);
+  pickerList.replaceChildren(...pickerRows.map((row, i) => {
+    const li = document.createElement("li");
+    li.id = `picker-option-${i}`;
+    li.setAttribute("role", "option");
+    if (row.current) li.dataset.current = "1";
+    const name = document.createElement("span"); name.className = "name"; name.textContent = row.name;
+    const note = document.createElement("span"); note.className = "note"; note.textContent = row.note;
+    li.append(name, note);
+    if (row.current) {
+      li.insertAdjacentHTML("beforeend", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="current"><path d="m3 8.5 3.5 3.5L13 4.5"/></svg>');
+    }
+    li.onmousedown = (e) => e.preventDefault(); // the press would take focus from the filter
+    li.onmousemove = () => { pickerAt = i; markPickerRow(); };
+    li.onclick = () => pick(row);
+    return li;
+  }));
+  if (pickerRows.length === 0) pickerPlaceholder("Nothing found.");
+  markPickerRow();
+  if (pickerRows.length > 0) pickerList.children[pickerAt].scrollIntoView({ block: "nearest" });
+}
+
+// The row of the current choice, else the first.
+function atCurrent(rows) {
+  return Math.max(0, rows.findIndex((row) => row.current));
+}
+
+function setPickerMode(mode) {
+  pickerMode = mode;
+  pickerSearch.value = "";
+  drawPicker(atCurrent);
+}
+
+async function openPicker(mode) {
+  const request = ++pickerRequest;
+  pickerData = null;
+  pickerError.hidden = true;
+  setPickerMode(mode);
+  closeNav();
+  pickerDialog.showModal();
+  // On a touch screen a focused filter would bring up the keyboard over the list.
+  if (!touch.matches) pickerSearch.focus();
+  const id = opening !== null ? opening : current;
+  const r = await call(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
+  if (request !== pickerRequest) return;
+  if (r.ok) {
+    pickerData = await r.json();
+  } else {
+    pickerError.textContent = `HTTP ${r.status}: ${await errorDetail(r)}`;
+    pickerError.hidden = false;
+  }
+  drawPicker(atCurrent);
+}
+
+// The key of the shown picker closes it; the other one switches to its list.
+function togglePicker(mode) {
+  if (!pickerDialog.open) openPicker(mode);
+  else if (mode === pickerMode) pickerDialog.close();
+  else setPickerMode(mode);
+}
+
+function pick(row) {
+  pickerDialog.close();
+  if (row.current) return;
+  const line = `/${pickerMode} ${row.value}`;
+  if (busy) command(line);
+  else ask(line, [], []);
+}
+
+pickerBtn.onclick = () => openPicker("model");
+for (const tab of pickerTabs) tab.onclick = () => setPickerMode(tab.dataset.mode);
+pickerSearch.oninput = () => drawPicker(() => 0);
+pickerSearch.onkeydown = (e) => {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (pickerRows.length === 0) return;
+    pickerAt = (pickerAt + (e.key === "ArrowDown" ? 1 : pickerRows.length - 1)) % pickerRows.length;
+    markPickerRow();
+    pickerList.children[pickerAt].scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  if (pickerRows.length > 0) pick(pickerRows[pickerAt]);
+};
+document.getElementById("picker-close").onclick = () => pickerDialog.close();
+pickerDialog.addEventListener("close", () => input.focus());
+
 // ---------- keyboard shortcuts ----------
 
 const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
@@ -2373,7 +2541,8 @@ function toggleShortcuts() {
   else keysDialog.showModal();
 }
 
-// One entry per line of the help dialog; an entry with `match` is also what those keys run.
+// One entry per line of the help dialog; an entry with `match` is also what those keys run, and `dialog` names
+// the dialog they still work in. An `admin` entry exists for admins only.
 const SHORTCUTS = [
   { keys: ["Enter"], label: "Send message" },
   { keys: ["Shift", "Enter"], label: "New line" },
@@ -2392,14 +2561,23 @@ const SHORTCUTS = [
     match: (e) => narrow.matches && modMatch(e, "b"), run: () => menuBtn.click(),
   },
   {
-    keys: ["Alt", "/"], label: "Keyboard shortcuts (or ? outside a field)",
+    keys: ["Alt", "M"], label: "Model picker", admin: true, dialog: "picker-dialog",
+    match: (e) => me !== null && me.admin && altMatch(e, "m", "KeyM"), run: () => togglePicker("model"),
+  },
+  {
+    keys: ["Alt", "T"], label: "Effort picker", admin: true, dialog: "picker-dialog",
+    match: (e) => me !== null && me.admin && altMatch(e, "t", "KeyT"), run: () => togglePicker("effort"),
+  },
+  {
+    keys: ["Alt", "/"], label: "Keyboard shortcuts (or ? outside a field)", dialog: "keys-dialog",
     match: (e) => altMatch(e, "/", "Slash") || (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditable(e.target)),
     run: toggleShortcuts,
   },
 ];
 
-for (const { keys, label } of SHORTCUTS) {
+for (const { keys, label, admin } of SHORTCUTS) {
   const row = document.createElement("div");
+  if (admin) { row.dataset.admin = "1"; row.hidden = true; } // until applyMe knows who is here
   const term = document.createElement("dt");
   term.textContent = label;
   const combo = document.createElement("dd");
@@ -2420,8 +2598,9 @@ document.addEventListener("keydown", (e) => {
   if (e.defaultPrevented || e.isComposing) return;
   const shortcut = SHORTCUTS.find((entry) => "match" in entry && entry.match(e));
   if (shortcut === undefined) return;
-  // A dialog owns the keyboard; only the help's own keys still close the help.
-  if (document.querySelector("dialog[open]") !== null && !(keysDialog.open && shortcut.run === toggleShortcuts)) return;
+  // A dialog owns the keyboard; only the own keys of the help and the picker still act on them.
+  const open = document.querySelector("dialog[open]");
+  if (open !== null && open.id !== shortcut.dialog) return;
   e.preventDefault();
   shortcut.run(e);
 });
@@ -2447,6 +2626,8 @@ function applyMe(data) {
   linkBtn.hidden = me.linked;
   browserBtn.hidden = !me.browser;
   adminBtn.hidden = !me.admin;
+  pickerBtn.hidden = !me.admin;
+  for (const row of document.querySelectorAll("#keys-list [data-admin]")) row.hidden = !me.admin;
 }
 
 // Runs once this browser has a session: on load with a cookie, or after the name prompt.

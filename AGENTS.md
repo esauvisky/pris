@@ -79,7 +79,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - `GET /api/conversations` adds each row's `state` (`app._with_state`): `needs_you` while a pending question waits in it, `running` while a turn runs, else `idle`. The rail lists `needs_you` rows first under "Needs you · N" (magenta), marks running rows with a pulsing dot, shows the last activity time of the rest, and reloads every 15 s while the page is visible. Admin `#status` already lists what waits.
 - `?q=` searches (`db.search_conversations`, shared with admin `#history`): message text through `events_fts`, plus titles containing every word, newest activity first; a message hit shows its snippet with the words in bold.
 - Unsent composer text is kept per conversation in `localStorage` (`pris.draft.<id>`, `pris.draft.new` for the empty chat) and cleared on send. Attachments are not kept.
-- Keyboard shortcuts: `SHORTCUTS` in `app.js` is both the key matching and the help dialog (`?` outside a field, `Alt+/`, or the rail's Shortcuts link, hidden on coarse pointers); a new shortcut is one entry there. Keys match Claudio's; none fires while a dialog is open.
+- Keyboard shortcuts: `SHORTCUTS` in `app.js` is both the key matching and the help dialog (`?` outside a field, `Alt+/`, or the rail's Shortcuts link, hidden on coarse pointers); a new shortcut is one entry there. Keys match Claudio's; none fires while a dialog is open, except the help's and the model picker's own on their dialog.
 - Code blocks in answers (web and admin `#history`) get a Copy button, and a finished turn a Copy answer link with the answer's markdown; both exist only in a secure context, where the clipboard API does.
 
 ## Conversation Titles
@@ -117,6 +117,7 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 - `/model` and `/effort` without args return choice pills plus a `default` pill; `/model default` and `/effort default` clear the per-chat override (`chat_state` field NULL) so the channel's main role and effort apply again.
 - Accepted efforts: `config.model_efforts` maps each model to the efforts it accepts: `capabilities.effort.<level>.supported` of the Anthropic Models API (`GET {llm.base_url}/v1/models`, every page, read again after `MODEL_EFFORTS_TTL`) under the hand-kept `config.json["llm"]["efforts"]` (`{model: [efforts]}`, Admin `#models`, Advanced, JSON), which wins. A model in neither takes every effort. `start_or_steer` runs the main agent's and the subagent's effort as `snap_effort` gives it for their model (the nearest accepted one above, else the highest), whatever set it: channel, `/effort`, decision model. `/effort` pills and replies show such an effort as `medium → high` for the chat's model. Skill frontmatter `effort:` is applied by the CLI and is not snapped.
+- Web admins pick both in the composer (`#picker-dialog`: its button, Alt+M, Alt+T), which sends `/model` or `/effort`. `GET /api/model-choices` (`commands.model_choices`) says what the next turn runs on: without an override the conversation's skill model or frozen effort, else the channel's; a running turn keeps its own.
 
 ## Voice Debounce and Side-Effect Gate
 

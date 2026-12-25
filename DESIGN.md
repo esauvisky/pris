@@ -252,7 +252,7 @@ The chat is the same chart. Its rail holds New chat, the channel filters and the
 
 - **Turn:** a 6px panel with a 1px rule. What was asked lies on the shallow tint (`d1`) as the panel's head; the answer is on the surface colour below it.
 - **Answer:** 1rem text at 1.6 line height; paragraphs and lists keep a 72ch measure, tables and code keep the column. Links are ink, semibold, underlined in the control-line colour.
-- **Composer:** a 6px surface with a control-line border and no shadow. Docked, it stands on the page's ground under a 1px rule.
+- **Composer:** a 6px surface with a control-line border and no shadow. An admin's has a sliders button that opens the model and effort picker: a sheet with a segmented toggle, a filter and one list, the current choice ticked. Docked, it stands on the page's ground under a 1px rule.
 - **What waits for the person:** a question Pris asks carries a 1.5px magenta border while pending, and is the only magenta on the page.
 - **Motion:** the mark spins on load and while a turn is working (`elastic-spin`, off under reduced motion). That is the chat's one authored motion.
 

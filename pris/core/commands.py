@@ -95,6 +95,67 @@ def commands_for(actor: Actor) -> tuple[tuple[str, str], ...]:
     return tuple((name, description) for name, description in KNOWN_COMMANDS if name not in ADMIN_COMMANDS)
 
 
+def _default_model(cfg: Config, source: str, conversation_id: str | None) -> str:
+    """The model a conversation's next turn runs on without a /model override: the one a skill set in it, else the
+    channel's."""
+    skill_model = None if conversation_id is None else db.conversation_model(conversation_id)
+    return cfg.models[cfg.channels[source].main.role].model if skill_model is None else skill_model
+
+
+def _frozen_effort(cfg: Config, source: str, conversation_id: str | None) -> str | None:
+    """The effort the decision model's first pick froze for the conversation; None: none applies."""
+    if cfg.channels[source].efforts is None or conversation_id is None:
+        return None
+    return db.conversation_effort(conversation_id)
+
+
+def _default_effort(cfg: Config, source: str, conversation_id: str | None, accepted: tuple[str, ...]) -> str | None:
+    """The effort a conversation's next turn runs on without a /effort override, before snapping to the model's
+    `accepted` ones. None: the decision model picks it from that message."""
+    channel = cfg.channels[source]
+    if channel.efforts is None:
+        return channel.main.effort
+    frozen = _frozen_effort(cfg, source, conversation_id)
+    if frozen is not None:
+        return frozen
+    # As decision.pick_effort: two or more to choose from are asked, one is taken, none leaves the channel's.
+    options = [e for e in channel.efforts if e in accepted]
+    if len(options) > 1:
+        return None
+    return options[0] if options else channel.main.effort
+
+
+async def model_choices(cfg: Config, *, source: str, chat_key: str, conversation_id: str | None) -> dict:
+    """What a model and effort picker shows: what /model and /effort can be set to, the chat's overrides, what the
+    conversation's next turn runs on without them, and what its running turn runs on (None: none runs)."""
+    st = db.get_chat_state(chat_key)
+    model = None if st is None else st["model"]
+    effort = None if st is None else st["effort"]
+    models = await fetch_models(cfg)
+    default_model = _default_model(cfg, source, conversation_id)
+    accepted = accepted_efforts(await model_efforts(cfg), default_model if model is None else model)
+    running = None
+    if conversation_id is not None and is_running(conversation_id):
+        profile = RUNS[conversation_id].turn.profile
+        running = {"model": profile.model, "effort": profile.effort}
+    return {
+        # /model also takes an id the gateway does not list; the chat's own one stays on the list.
+        "models": models if model is None or model in models else [*models, model],
+        "efforts": [{"value": e, "runs_as": e if e in accepted else snap_effort(e, accepted)} for e in EFFORTS],
+        "model": {
+            "override": model,
+            "default": default_model,
+            "from_skill": conversation_id is not None and db.conversation_model(conversation_id) is not None,
+        },
+        "effort": {
+            "override": effort,
+            "default": _default_effort(cfg, source, conversation_id, accepted),
+            "frozen": _frozen_effort(cfg, source, conversation_id) is not None,
+        },
+        "running": running,
+    }
+
+
 async def execute_command(
     cfg: Config,
     cmd: str,
@@ -256,7 +317,7 @@ async def execute_command(
             return CommandResult(reply=f"model: {cur}", choices=choices)
         if args.lower() == "default":
             db.clear_chat_override(chat_key, "model")
-            return CommandResult(reply=f"model: {default_model} (default)")
+            return CommandResult(reply=f"model: {_default_model(cfg, source, active_conversation_id)} (default)")
         db.set_chat_state(chat_key, model=args)
         # The proxy can serve ids omitted from /v1/models, so an unlisted id is stored and the user is notified.
         if args in models:
@@ -268,7 +329,8 @@ async def execute_command(
     if cmd == "effort":
         st = db.get_chat_state(chat_key)
         # An effort the chat's model does not accept runs as the nearest one above: the pills and replies say so.
-        model = default_model if st is None or st["model"] is None else st["model"]
+        no_model = st is None or st["model"] is None
+        model = _default_model(cfg, source, active_conversation_id) if no_model else st["model"]
         accepted = accepted_efforts(await model_efforts(cfg), model)
 
         def runs_as(e: str) -> str:
@@ -286,7 +348,9 @@ async def execute_command(
         value = args.lower()
         if value == "default":
             db.clear_chat_override(chat_key, "effort")
-            return CommandResult(reply=f"effort: {runs_as(default_effort)} on {model} (default)")
+            effort = _default_effort(cfg, source, active_conversation_id, accepted)
+            shown = "picked from the next message" if effort is None else runs_as(effort)
+            return CommandResult(reply=f"effort: {shown} on {model} (default)")
         if value not in EFFORTS:
             return CommandResult(
                 reply=f"unknown effort: {args}\navailable: {', '.join(EFFORTS)}",
