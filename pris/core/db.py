@@ -198,6 +198,10 @@ CREATE TABLE IF NOT EXISTS conversation_turn_profiles (
     effort          TEXT NOT NULL,
     served_model    TEXT
 );
+-- Conversations their owner starred in the web chat.
+CREATE TABLE IF NOT EXISTS conversation_favorites (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id)
+);
 
 -- One eval run of a skill (pris.core.skill_evals): queued by the admin panel, the skill_eval_run tool or
 -- reflection, run one at a time by skill_evals.eval_loop. result is the run's JSON (cases, totals).
@@ -406,14 +410,32 @@ def update_turn_profile(conversation_id: str, **columns: str | None) -> None:
     )
 
 
+def add_favorite(conversation_id: str) -> None:
+    _conn.execute("INSERT OR IGNORE INTO conversation_favorites (conversation_id) VALUES (?)", (conversation_id,))
+
+
+def remove_favorite(conversation_id: str) -> None:
+    _conn.execute("DELETE FROM conversation_favorites WHERE conversation_id = ?", (conversation_id,))
+
+
+def favorite_ids(user_id: str) -> list[str]:
+    """The conversations of `user_id` that are favorites."""
+    rows = _conn.execute(
+        "SELECT c.id FROM conversation_favorites f JOIN conversations c ON c.id = f.conversation_id WHERE c.user_id = ?",
+        (user_id,),
+    ).fetchall()
+    return [r["id"] for r in rows]
+
+
 def list_conversations(
     limit: int = 200,
     *,
     source: str | None = None,
     user_id: str | None = None,
     offset: int = 0,
+    favorites_only: bool = False,
 ) -> list[dict]:
-    """Lists conversations ordered by last_activity_at DESC, optionally filtered by source and/or user_id."""
+    """Lists conversations ordered by last_activity_at DESC, optionally filtered by source, user_id and/or favorite."""
     clauses: list[str] = []
     params: list = []
     if source is not None:
@@ -422,6 +444,8 @@ def list_conversations(
     if user_id is not None:
         clauses.append("user_id = ?")
         params.append(user_id)
+    if favorites_only:
+        clauses.append("id IN (SELECT conversation_id FROM conversation_favorites)")
     clauses.append("id NOT IN (SELECT conversation_id FROM resume_searches)")
     where = f"WHERE {' AND '.join(clauses)} "
     params.extend((limit, offset))
@@ -446,14 +470,16 @@ def search_conversations(
     source: str | None = None,
     user_id: str | None = None,
     limit: int = 100,
+    favorites_only: bool = False,
 ) -> list[dict]:
     """Searches events_fts (same safe phrase quoting as search_sessions) joined with conversations,
-    filtered by optional source and user_id. Deduplicates by conversation_id keeping the newest
+    filtered by optional source, user_id and favorite. Deduplicates by conversation_id keeping the newest
     matching snippet. Empty/whitespace query delegates to list_conversations(...).
     Each item has: id, source, user_id, title, model, created_at, last_activity_at, snippet."""
     terms = query.split()
     if not terms:
-        return [row | {"snippet": None} for row in list_conversations(limit=limit, source=source, user_id=user_id)]
+        rows = list_conversations(limit=limit, source=source, user_id=user_id, favorites_only=favorites_only)
+        return [row | {"snippet": None} for row in rows]
     if limit <= 0:
         return []
     match = "text : (" + " ".join('"' + t.replace('"', '""') + '"' for t in terms) + ")"
@@ -465,6 +491,8 @@ def search_conversations(
     if user_id is not None:
         clauses.append("c.user_id = ?")
         params.append(user_id)
+    if favorites_only:
+        clauses.append("c.id IN (SELECT conversation_id FROM conversation_favorites)")
     where = " AND ".join(clauses)
     cur = _conn.execute(
         f"""
@@ -499,6 +527,8 @@ def search_conversations(
     if user_id is not None:
         title_clauses.append("user_id = ?")
         title_params.append(user_id)
+    if favorites_only:
+        title_clauses.append("id IN (SELECT conversation_id FROM conversation_favorites)")
     for row in _conn.execute(
         "SELECT id, source, user_id, title, model, created_at, last_activity_at, NULL AS snippet "
         f"FROM conversations WHERE {' AND '.join(title_clauses)} ORDER BY last_activity_at DESC LIMIT ?",

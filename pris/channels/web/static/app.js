@@ -11,6 +11,9 @@ const filesInput = document.getElementById("files");
 const historyList = document.getElementById("history");
 const historyFilters = document.getElementById("history-filters");
 const historySearch = document.getElementById("history-search");
+const historyFavoritesBtn = document.getElementById("history-favorites");
+const favoriteBtn = document.getElementById("favorite-btn");
+const topbarStar = document.getElementById("topbar-star");
 const menuBtn = document.getElementById("menu-btn");
 const tpl = document.getElementById("turn-tpl");
 const answerEditTpl = document.getElementById("answer-edit-tpl");
@@ -38,6 +41,9 @@ let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter of the conversation list; "" = all channels
 let historyQuery = "";  // words searched in titles and messages; "" = the plain list
+let historyFavorites = false; // the conversation list shows favorites only
+let favorites = new Set();    // ids of the favorite conversations, as of the last loadHistory
+let historyLoad = 0;          // number of the newest loadHistory; an older response is dropped
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
@@ -1506,6 +1512,7 @@ function setConversation(id) {
   if (btw !== null && btw.conversation !== id) btwDialog.close();
   current = id;
   shareBtn.hidden = id === null;
+  syncFavorite();
   const path = id === null ? "/" : `/c/${id}`;
   if (location.pathname !== path) history.pushState(null, "", path);
   // The rail lists the conversations: a new one appears in it and the open one is marked.
@@ -2232,25 +2239,57 @@ function when(ts) {
 }
 
 async function loadHistory() {
-  const source = historySource;
+  const load = ++historyLoad;
   const query = historyQuery;
-  const r = await call(`/api/conversations?${new URLSearchParams({ source, q: query })}`);
+  const [r, f] = await Promise.all([
+    call(`/api/conversations?${new URLSearchParams({ source: historySource, q: query })}`),
+    call("/api/favorites"),
+  ]);
   if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
-  const items = await r.json();
-  if (source !== historySource || query !== historyQuery) return; // a newer filter or search superseded this response
+  if (!f.ok) throw new Error(`favorites: HTTP ${f.status}`);
+  const all = await r.json();
+  const ids = await f.json();
+  if (load !== historyLoad) return; // a newer filter, search or favorite superseded this response
+  favorites = new Set(ids);
+  syncFavorite();
+  const items = historyFavorites ? all.filter((c) => favorites.has(c.id)) : all;
   historyList.replaceChildren();
   if (items.length === 0) {
     const li = document.createElement("li");
     li.className = "history-empty";
-    li.textContent = query ? "Nothing found." : "No conversations yet.";
+    li.textContent = query ? "Nothing found." : historyFavorites ? "No favorites." : "No conversations yet.";
     historyList.append(li);
     return;
   }
-  // What waits for the person comes first, under its own label; the rest keeps the order of last activity.
+  // What waits for the person comes first, then the favorites, each under its own label; a conversation is listed
+  // once and every group keeps the order of last activity.
   const needs = items.filter((c) => c.state === "needs_you");
+  const starred = items.filter((c) => c.state !== "needs_you" && favorites.has(c.id));
+  const rest = items.filter((c) => c.state !== "needs_you" && !favorites.has(c.id));
   if (needs.length > 0) historyList.append(railLabel(`Needs you · ${needs.length}`), ...needs.map(railRow));
-  if (needs.length > 0 && needs.length < items.length) historyList.append(railLabel("Recent"));
-  historyList.append(...items.filter((c) => c.state !== "needs_you").map(railRow));
+  if (starred.length > 0) historyList.append(railLabel("Favorites"), ...starred.map(railRow));
+  if (rest.length > 0 && rest.length < items.length) historyList.append(railLabel("Recent"));
+  historyList.append(...rest.map(railRow));
+}
+
+function markStar(star, on) {
+  star.setAttribute("aria-pressed", String(on));
+  star.title = on ? "Remove from favorites" : "Add to favorites";
+}
+
+// The open conversation's two controls: the rail's foot link and, on a narrow screen, the star in the top bar.
+function syncFavorite() {
+  const on = favorites.has(current);
+  favoriteBtn.hidden = current === null;
+  favoriteBtn.textContent = on ? "Unfavorite" : "Favorite";
+  topbarStar.hidden = current === null;
+  markStar(topbarStar, on);
+}
+
+async function toggleFavorite(id) {
+  const r = await call(`/api/conversations/${id}/favorite`, { method: favorites.has(id) ? "DELETE" : "PUT" });
+  if (!r.ok) throw new Error(`favorite: HTTP ${r.status} ${await errorDetail(r)}`);
+  await loadHistory();
 }
 
 function railLabel(text) {
@@ -2262,6 +2301,7 @@ function railLabel(text) {
 
 function railRow(c) {
   const li = document.createElement("li");
+  li.className = "history-row";
   const b = document.createElement("button");
   b.type = "button";
   b.dataset.id = c.id;
@@ -2283,7 +2323,22 @@ function railRow(c) {
   }
   b.append(d);
   b.onclick = () => openConversation(c.id);
-  li.append(b);
+  const star = document.createElement("button");
+  star.type = "button";
+  star.className = "star";
+  star.dataset.id = c.id;
+  star.setAttribute("aria-label", `Favorite ${c.title}`);
+  markStar(star, favorites.has(c.id));
+  star.innerHTML = topbarStar.innerHTML;
+  star.onclick = async () => {
+    const keyboard = star.matches(":focus-visible");
+    await toggleFavorite(c.id);
+    if (!keyboard) return;
+    // The list was drawn again. The row is gone when the favorites filter is on and it just stopped being one.
+    const drawn = historyList.querySelector(`.star[data-id="${c.id}"]`);
+    if (drawn !== null) drawn.focus();
+  };
+  li.append(b, star);
   if (c.question !== null) li.append(railAnswer(c));
   return li;
 }
@@ -2476,6 +2531,13 @@ for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
     loadHistory();
   };
 }
+historyFavoritesBtn.onclick = () => {
+  historyFavorites = !historyFavorites;
+  historyFavoritesBtn.setAttribute("aria-pressed", String(historyFavorites));
+  loadHistory();
+};
+favoriteBtn.onclick = () => toggleFavorite(current);
+topbarStar.onclick = () => toggleFavorite(current);
 let searchTimer = null;
 historySearch.oninput = () => {
   clearTimeout(searchTimer);
@@ -2786,6 +2848,10 @@ const SHORTCUTS = [
     keys: ["Alt", "↑ / ↓"], label: "Previous / next conversation",
     match: (e) => altMatch(e, "arrowup", "ArrowUp") || altMatch(e, "arrowdown", "ArrowDown"),
     run: (e) => stepConversation(e.key === "ArrowUp" ? -1 : 1),
+  },
+  {
+    keys: ["Alt", "S"], label: "Add to or remove from favorites",
+    match: (e) => current !== null && altMatch(e, "s", "KeyS"), run: () => toggleFavorite(current),
   },
   {
     keys: [MOD, "B"], label: "Show or hide conversations (narrow window)",

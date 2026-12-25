@@ -1,6 +1,7 @@
 import base64
 import json
 import re
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -191,9 +192,32 @@ async def header_model(conversation_id: str | None = None, ident: WebIdentity = 
 def conversations(source: str | None = None, q: str = "", ident: WebIdentity = Depends(require_session)) -> list[dict]:
     # Empty query string (?source=) means unfiltered, same as omitted. An empty q lists without searching.
     source_filter = source if source else None
-    if q.strip():
-        return _with_state(db.search_conversations(q, source=source_filter, user_id=ident.actor.user_id))
-    return _with_state(db.list_conversations(source=source_filter, user_id=ident.actor.user_id))
+
+    def find(**narrow) -> list[dict]:
+        if q.strip():
+            return db.search_conversations(q, source=source_filter, user_id=ident.actor.user_id, **narrow)
+        return db.list_conversations(source=source_filter, user_id=ident.actor.user_id, **narrow)
+
+    # Both stop at the newest rows; a favorite is listed however old it is.
+    rows = {row["id"]: row for row in find() + find(favorites_only=True, limit=sys.maxsize)}
+    return _with_state(sorted(rows.values(), key=lambda row: row["last_activity_at"], reverse=True))
+
+
+@web_app.get("/api/favorites")
+def favorites(ident: WebIdentity = Depends(require_session)) -> list[str]:
+    return db.favorite_ids(ident.actor.user_id)
+
+
+@web_app.put("/api/conversations/{conversation_id}/favorite", status_code=204)
+def add_favorite(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> None:
+    _owned(conversation_id, ident)
+    db.add_favorite(conversation_id)
+
+
+@web_app.delete("/api/conversations/{conversation_id}/favorite", status_code=204)
+def remove_favorite(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> None:
+    _owned(conversation_id, ident)
+    db.remove_favorite(conversation_id)
 
 
 def _with_state(rows: list[dict]) -> list[dict]:

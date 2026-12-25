@@ -248,7 +248,7 @@ The panel is a tool for an owner who has forgotten what each option does. It is 
 
 ## The Chat
 
-The chat is the same chart. Its rail holds New chat, the channel filters and the conversations, with the open one inked in; the foot has the Auto / Light / Dark switch, the person's name and the links (Copy link, Link Telegram, Browser, Admin, and Shortcuts where the pointer is fine). Nothing floats over the page.
+The chat is the same chart. Its rail holds New chat, the channel filters, the favorites filter and the conversations, with the open one inked in and a star on each; the foot has the Auto / Light / Dark switch, the person's name and the links (Copy link, Favorite, Link Telegram, Browser, Admin, and Shortcuts where the pointer is fine). Nothing floats over the page.
 
 - **Turn:** a 6px panel with a 1px rule. What was asked lies on the shallow tint (`d1`) as the panel's head; the answer is on the surface colour below it.
 - **Answer:** 1rem text at 1.6 line height; paragraphs and lists keep a 72ch measure, tables and code keep the column. Links are ink, semibold, underlined in the control-line colour.
