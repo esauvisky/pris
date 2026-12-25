@@ -3281,7 +3281,8 @@ input.onkeydown = (e) => {
   const enter = e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing && !touch.matches;
   // The open completion menu takes the keys that move in it, pick from it and close it.
   if (menu.length > 0) {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    // With Alt the arrows step through the conversations, a restored draft's open menu or not.
+    if (!e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       menuAt = (menuAt + (e.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length;
       drawMenu();
