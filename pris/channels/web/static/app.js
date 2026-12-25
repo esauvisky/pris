@@ -136,6 +136,8 @@ function markdown(text, options) {
   // are also shown inline, in a frame with scripts but no access to this page's origin.
   for (const a of holder.querySelectorAll("a[href]")) {
     const href = a.getAttribute("href");
+    // A link never takes the page's place: the open chat, or side question, would be lost with it.
+    if (!href.startsWith("#")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
     if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) continue;
     a.href = fileUrl("out", href); a.target = "_blank"; a.rel = "noopener";
     if (!/\.html?$/i.test(href)) continue;
@@ -3950,16 +3952,23 @@ document.addEventListener("click", (e) => { if (e.target === pressedOutside && o
 const viewer = document.getElementById("viewer");
 const viewerImg = document.getElementById("viewer-img");
 const viewerSave = document.getElementById("viewer-save");
-thread.addEventListener("click", (e) => {
-  const img = e.target.closest("a > img");
-  if (img === null || !img.src.includes("/api/files/")) return;
+// A click on the image or Enter on the link or button around it.
+function viewImage(e) {
+  const opener = e.target.closest("a, button");
+  const img = opener === null ? null : opener.querySelector(":scope > img");
+  if (img === null) return;
+  // A side question's images are held in the page as data: URLs, which carry no name.
+  const held = img.src.startsWith("data:");
+  if (!held && !img.src.includes("/api/files/")) return;
   e.preventDefault();
   viewerImg.src = img.src;
   viewerImg.alt = img.alt;
   viewerSave.href = img.src;
-  viewerSave.download = decodeURIComponent(new URL(img.src).pathname.split("/").pop());
+  viewerSave.download = held ? img.dataset.name : decodeURIComponent(new URL(img.src).pathname.split("/").pop());
   viewer.showModal();
-});
+}
+thread.addEventListener("click", viewImage);
+btwLog.addEventListener("click", viewImage);
 document.getElementById("viewer-close").onclick = () => viewer.close();
 viewer.addEventListener("click", (e) => { if (e.target === viewer) viewer.close(); });
 // Every way out of the dialog (the button, Esc, the link landing, the code expiring) ends the polling.
