@@ -42,7 +42,7 @@ Changing an existing skill: copy its folder to `$PRIS_WORK_DIR/skill-old/` befor
 └── assets/        templates and files used in the output
 ```
 
-**Rewriting a skill?** Read every file of the old one before cutting any: a file's name does not show what it holds, and the odd facts (a trap, a model to avoid, a selector that works) are what the model cannot find alone. Keep a list in `$PRIS_WORK_DIR/facts.md` with each fact that would change what a turn does, and where it went: kept, merged, or cut with the reason. Good reasons are that it is wrong now, that the model knows it, or that another skill has it (check that it does). "Too specific" is not one: put it in `references/`. Try the scripts and selectors before keeping them, and check that every file it cites exists: a missing one may still be in the brain's git history.
+**Rewriting a skill?** Read every old file before cutting any. Summarize each useful note in `references/`; never copy a whole note forward. Keep only what changes a decision or action: the condition, what to do, why, and any exact detail needed (units, model, selector). Merge duplicates. Replace stale prices and stock with how to check them. Before dropping a detail as covered elsewhere, verify that it is. Check cited files; missing ones may still be in git history. Test retained scripts and selectors without live side effects.
 
 Results, state, caches and test cases are data, not brain: `$PRIS_ROOT/data/skills/<name>/`.
 
@@ -81,6 +81,10 @@ Edits take effect on the next turn and wait in the admin inbox for approval. Nev
 
 ## 4. Test it
 
+**Before delivery, run one real request through the draft yourself.** Use the current request or a past user request that exercises the main task, preferably one that failed before. Follow the draft's own instructions, references and scripts, not the installed version. Produce the answer or artifact in scratch space and check it against the person's actual requirements. A syntax check, `--help` or a plan alone does not count.
+
+Use read-only inputs or fixtures. Simulate external changes: no purchases, cart edits, messages, jobs or device actions. If a step breaks, fix the draft or its tools and rerun the same request. Report what you tried, the observed result and what was simulated. If still blocked, name the unverified step rather than calling the draft ready.
+
 Write 2 to 4 cases in `$PRIS_ROOT/data/skills/<name>/evals/evals.json`. Read `references/evals.md` first: the harness rejects any other format. Show them to the person before running when they are around.
 
 Taste (writing style, looks) is judged by the person, on real outputs. Do not force expectations onto it.
@@ -89,7 +93,7 @@ Queue the run with `mcp__pris__skill_eval_run(skill)` (admins). Each case runs o
 
 Without that tool, say the cases are written but have not run.
 
-`skill_eval_run` runs only a skill that is live. A draft kept elsewhere is tested with `worker` subagents, as in `references/compare.md`.
+`skill_eval_run` tests only live skills. For a draft, the hands-on run above works without agents. Use `references/compare.md` for a separate blind comparison.
 
 ## 5. Improve it
 
