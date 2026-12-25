@@ -103,6 +103,10 @@ async def webhook_post(name: str, request: Request, authorization: str | None = 
         cfg,
         conv_id,
         source="webhook",
+        # The reply goes to the admins' DMs: an admin's own hook is not notified twice.
+        told_in_telegram=(
+            hook.announce_to_telegram and cfg.telegram is not None and user.is_admin and user.telegram_id is not None
+        ),
         actor=users.actor_for_user(user),
         prompt=prompt,
         images=[],

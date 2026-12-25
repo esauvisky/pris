@@ -15,6 +15,7 @@ dependencies = [
     "croniter",
     "mcp",
     "python-multipart",
+    "pywebpush",
     "websockify",
 ]
 

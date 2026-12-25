@@ -58,7 +58,8 @@
     "port": 9119,
     "title": "Pris",
     "examples": [],
-    "url": null
+    "url": null,
+    "notifications": true
   },
   "telegram": {
     "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",

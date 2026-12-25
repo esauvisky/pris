@@ -8,8 +8,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -18,7 +19,7 @@ from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
 from pris.channels.web.pages import STATIC, page
-from pris.core import db, decision, deep_search, status, workflows
+from pris.core import db, decision, deep_search, push, status, workflows
 from pris.core.commands import RESUME_EFFORT, active_model, commands_for, execute_command, model_choices, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
@@ -90,6 +91,22 @@ class ReadIn(BaseModel):
 
 class DeepSearchIn(BaseModel):
     description: str = Field(pattern=r"\S")
+
+
+class PushKeysIn(BaseModel):
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class PushSubscriptionIn(BaseModel):
+    # A browser's PushSubscription as JSON; the server posts to the endpoint.
+    endpoint: str = Field(pattern=r"^https://", max_length=2000)
+    keys: PushKeysIn
+
+
+class ViewIn(BaseModel):
+    page: str = Field(max_length=40)
+    visible: bool
 
 
 def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
@@ -246,6 +263,52 @@ async def header_model(conversation_id: str | None = None, ident: WebIdentity = 
     return await active_model(
         load_config(), source="web", chat_key=f"web:{ident.actor.user_id}", conversation_id=conversation_id
     )
+
+
+def _notifications_on() -> bool:
+    cfg = load_config()
+    if cfg.web is None:
+        raise RuntimeError("web is not configured")
+    return cfg.web.notifications
+
+
+# Web push: each linked session holds the subscription of its browser. async: the signing key is made on the loop.
+@web_app.get("/api/push")
+async def push_state(ident: WebIdentity = Depends(require_session)) -> dict:
+    # key is null while the admin has notifications off; endpoint is null while this session has none.
+    return {
+        "key": push.public_key() if _notifications_on() else None,
+        "endpoint": db.session_push_endpoint(ident.session.id),
+    }
+
+
+@web_app.put("/api/push/subscription", status_code=204)
+def subscribe_push(
+    body: PushSubscriptionIn,
+    origin: str = Header(),
+    ident: WebIdentity = Depends(require_session),
+) -> None:
+    if not _notifications_on():
+        raise HTTPException(409, "notifications are off")
+    db.set_push_subscription(
+        ident.session.id, body.endpoint, body.keys.p256dh, body.keys.auth, urlsplit(origin).hostname
+    )
+
+
+@web_app.delete("/api/push/subscription", status_code=204)
+def unsubscribe_push(ident: WebIdentity = Depends(require_session)) -> None:
+    db.delete_session_push_subscription(ident.session.id)
+
+
+# A page says which conversation it has on screen: nobody is notified of what they are looking at.
+@web_app.post("/api/conversations/{conversation_id}/view", status_code=204)
+async def view_conversation(
+    conversation_id: str,
+    body: ViewIn,
+    ident: WebIdentity = Depends(require_session),
+) -> None:
+    _owned(conversation_id, ident)
+    push.set_view(ident.session.id, body.page, conversation_id, body.visible)
 
 
 @web_app.get("/api/conversations")

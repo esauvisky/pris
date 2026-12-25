@@ -90,6 +90,8 @@
 .swipe[data-side] .swipe-action { display: flex; }
 .swipe[data-side="right"] .swipe-action { justify-content: flex-end; }
 .swipe.armed .swipe-action { background: var(--accent); color: var(--white); }
+#push-note { margin: 0; padding: 0 8px; font-size: .8125rem; font-style: italic; color: var(--coast-ink); overflow-wrap: anywhere; }
+#push-note.failed { color: var(--err-ink); }
 
 /* ---------- layout ---------- */
 body { padding-left: var(--sidebar-w); }

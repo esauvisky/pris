@@ -115,7 +115,7 @@ def test_the_service_worker_is_at_the_root_and_caches_only_a_share():
     assert response.status_code == 200 and "javascript" in response.headers["content-type"]
     # The one request it answers is the share's form, and the one thing it stores is that form: a page, a script
     # or an API answer can only come from the server.
-    assert re.findall(r'addEventListener\("(\w+)"', response.text) == ["install", "fetch"]
+    assert re.findall(r'addEventListener\("(\w+)"', response.text) == ["install", "fetch", "push", "notificationclick"]
     assert 'event.request.method !== "POST" || new URL(event.request.url).pathname !== "/share") return;' in response.text
     assert re.findall(r"cache\w*\.\w+\(.*?,", response.text) == ['cache.put("/share",']
     assert "importScripts" not in response.text

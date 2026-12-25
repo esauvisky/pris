@@ -509,6 +509,7 @@ def install_admin_routes(app: FastAPI) -> None:
     @app.get("/api/admin/sessions")
     def admin_sessions(admin: User = Depends(require_admin)) -> dict:
         names = {u.id: u.name for u in users.list_users()}
+        subscribed = db.push_session_ids()
         return {
             "sessions": [
                 {
@@ -519,6 +520,7 @@ def install_admin_routes(app: FastAPI) -> None:
                     "user_name": None if s.user_id is None else names[s.user_id],
                     "created_at": s.created_at,
                     "last_seen_at": s.last_seen_at,
+                    "notifications": s.id in subscribed,
                 }
                 for s in websessions.list_sessions()
             ]

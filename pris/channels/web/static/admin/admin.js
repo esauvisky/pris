@@ -2499,6 +2499,7 @@ async function renderWebChannel(seq) {
   const webUrl = el("input", { type: "url", placeholder: "https://pris.example.com", value: cfg.web.url !== null ? cfg.web.url : "" });
   const webTitle = el("input", { type: "text", required: true, value: cfg.web.title });
   const webExamples = el("textarea", { placeholder: "One starter prompt per line", value: cfg.web.examples.join("\n") });
+  const webNotifications = el("input", { type: "checkbox", checked: cfg.web.notifications });
   const behavior = channelBehavior("web", roles, { model: "In a chat, /model and /effort override the main agent for that chat." });
 
   const form = settingsForm(
@@ -2525,6 +2526,14 @@ async function renderWebChannel(seq) {
         ),
       ),
       ...behavior.panels,
+      panel(
+        "Notifications",
+        { depth: 2, intro: "A push to a phone or computer when a conversation waits for an answer or a turn finishes. Each person turns it on per device, from the chat." },
+        check(webNotifications, "Web push notifications", {
+          help: "Sent for a conversation that is not on screen anywhere and is not one of a Telegram chat. Cron jobs, reflection and evals send only what they ask. The devices turned on are listed on each account's page under Users.",
+          note: "Off: nothing is sent and the chat offers no switch. Devices keep their choice for when it is on again.",
+        }),
+      ),
     ],
     () => saveChannelPage({
       web: {
@@ -2533,6 +2542,7 @@ async function renderWebChannel(seq) {
         title: webTitle.value.trim(),
         examples: webExamples.value.split("\n").map((s) => s.trim()).filter((s) => s !== ""),
         url: trimOrNull(webUrl.value),
+        notifications: webNotifications.checked,
       },
       channels: { web: behavior.read() },
     }),
@@ -3462,6 +3472,7 @@ async function renderUserDetail(seq, userId) {
       null,
       el("td", { textContent: s.display_name }),
       el("td", null, timeEl(s.last_seen_at)),
+      el("td", { className: s.notifications ? "" : "muted", textContent: s.notifications ? "On" : "Off" }),
       el("td", { className: "actions" }, el("div", { className: "actions-inner" }, outBtn)),
     );
   });
@@ -3485,6 +3496,7 @@ async function renderUserDetail(seq, userId) {
               null,
               el("th", { textContent: "Name typed" }),
               el("th", { textContent: "Last seen" }),
+              el("th", { textContent: "Notifications" }),
               el("th", { className: "actions", textContent: "Actions" }),
             ),
           ),

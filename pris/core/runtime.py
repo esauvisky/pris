@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, decision, naming, restart, skills, users
+from pris.core import brain, db, decision, naming, push, restart, skills, users
 from pris.core.agent import (
     Turn,
     cli_session_exists,
@@ -44,6 +44,8 @@ _TRACKED_FOREGROUND_TOOLS = frozenset({"Agent", "Bash", "Monitor"})
 # Tools that block on a row another process changes (a user's answer): while one runs, the turn
 # polls the conversation for the events those changes store, so followers see them at once.
 _WATCHED_TOOLS = frozenset({"mcp__pris__ask_user"})
+# Turns nobody waits for: cron jobs, reflection and skill evals. Only what they ask is notified, not their end.
+_UNATTENDED_CHANNELS = frozenset({"cron", "reflect", SKILL_EVAL_CHANNEL})
 
 
 class Run:
@@ -54,6 +56,8 @@ class Run:
         self.turn = turn
         self.stop_requested: bool = False
         self.cancel_sent: bool = False
+        # Whoever started the turn sends what it asks and answers to Telegram: no web notification.
+        self.told_in_telegram: bool = False
         self.active_tasks: dict[str, dict] = {}
         # Live text deltas for a consumer that speaks the reply while it is generated. Never stored.
         self.delta_queues: list[asyncio.Queue] = []
@@ -679,6 +683,22 @@ def _record_usage(
     )
 
 
+def _notify_result(conversation_id: str, run: Run, event: dict) -> None:
+    """A web notification for a result that ends the turn."""
+    # No end: a stop or a steer, an answer given while a background task runs, or a steered message still to be taken.
+    if event["interrupted"] or event["waiting"] or run.turn.pending:
+        return
+    if run.told_in_telegram or run.turn.channel in _UNATTENDED_CHANNELS:
+        return
+    if event["is_error"]:
+        # ResultMessage.errors and .result are both optional in the SDK.
+        detail = "; ".join(event["errors"]) if event["errors"] else (event["result"] or event["subtype"])
+        push.notify(conversation_id, f"Turn failed: {push.one_line(detail)}")
+        return
+    line = "" if event["result"] is None else push.one_line(event["result"])
+    push.notify(conversation_id, f"Done: {line}" if line else "Done")
+
+
 def _log_failure(task: asyncio.Task) -> None:
     if task.cancelled():
         return
@@ -736,6 +756,7 @@ def _out_snapshot(out_dir: Path) -> dict[str, int]:
 
 async def _drive(conversation_id: str, run: Run) -> None:
     active_ask_user: set[str] = set()
+    notified_ask_user: set[str] = set()
     question_watcher: asyncio.Task | None = None
 
     async def _watch_questions(start_seq: int) -> None:
@@ -746,6 +767,13 @@ async def _drive(conversation_id: str, run: Run) -> None:
                 last_seq += len(new_events)
                 if any(ev["type"] in ("question", "question_answered") for ev in new_events):
                     run.notify()
+            # One notification per ask_user call, however many questions it asks. Read from the table, not from
+            # new_events: the tool server can store the question before this watcher starts.
+            if not run.told_in_telegram and not active_ask_user <= notified_ask_user:
+                question = db.active_pending_question(conversation_id)
+                if question is not None:
+                    notified_ask_user.update(active_ask_user)
+                    push.notify(conversation_id, f"Question: {push.one_line(question['question'])}")
             await asyncio.sleep(_QUESTION_WATCH_INTERVAL)
 
     before = brain.snapshot(BRAIN_DIR)
@@ -798,6 +826,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
                         _record_usage(conversation_id, run, usage, event["total_cost_usd"], prev_cost)
                     before = _settle_brain(conversation_id, run, before, head_before)
                     head_before = brain.head(BRAIN_DIR)
+                    _notify_result(conversation_id, run, event)
                 run.notify()
     except asyncio.CancelledError:
         _settle_brain(conversation_id, run, before, head_before)
@@ -829,6 +858,8 @@ async def _drive(conversation_id: str, run: Run) -> None:
         # A teardown error after the last result must not write into a finished or already-undone conversation.
         if not run.turn.finished:
             _store_failure(conversation_id, run, f"{type(e).__name__}: {e}")
+            if not (run.stop_requested or run.told_in_telegram or run.turn.channel in _UNATTENDED_CHANNELS):
+                push.notify(conversation_id, f"Turn failed: {push.one_line(f'{type(e).__name__}: {e}')}")
         raise
     finally:
         try:
@@ -879,6 +910,7 @@ async def start_or_steer(
     own_chat: bool = False,
     queued_id: int | None = None,
     send_now: bool = False,
+    told_in_telegram: bool = False,
 ) -> Started | None:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. The turn runs on the roles its channel (`source`)
@@ -888,7 +920,9 @@ async def start_or_steer(
     own_chat: the message was typed where only its author reads the answer (the web chat, a private Telegram chat).
     Private MCP servers need it, so a caller that does not say it gets none of them.
     queued_id: the message comes off the queue (send_queued). Without send_now it never steers and waits for any
-    running turn; None is returned when it was removed or held during the wait."""
+    running turn; None is returned when it was removed or held during the wait.
+    told_in_telegram: the caller sends the turn's answer to Telegram, so no web notification follows it. A turn of
+    the telegram channel is one without saying so."""
     channel = cfg.channels[source]
     role = cfg.models[channel.main.role]
     profile = TurnProfile(
@@ -998,6 +1032,7 @@ async def start_or_steer(
     )
     run = RUNS[conversation_id] = Run(turn)
     db.set_turn_profile(conversation_id, profile.model, profile.effort)
+    run.told_in_telegram = told_in_telegram or source == "telegram"
     db.mark_turn_running(conversation_id)
     run.task = asyncio.create_task(_drive(conversation_id, run))
     run.task.add_done_callback(_log_failure)

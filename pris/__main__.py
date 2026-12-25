@@ -305,6 +305,8 @@ async def main() -> None:
                 cur_cfg,
                 req.conversation_id,
                 source=source,
+                # Its answer goes to the admins' DMs below.
+                told_in_telegram=bot is not None and cur_cfg.telegram is not None,
                 actor=actor,
                 prompt=req.continue_prompt,
                 images=[],

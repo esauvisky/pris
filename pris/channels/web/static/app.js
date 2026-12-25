@@ -35,6 +35,8 @@ const linkNote = document.getElementById("link-note");
 const linkCode = document.getElementById("link-code");
 const browserBtn = document.getElementById("browser-btn");
 const adminBtn = document.getElementById("admin-btn");
+const pushBtn = document.getElementById("push-btn");
+const pushNote = document.getElementById("push-note");
 const shareDialog = document.getElementById("share-dialog");
 const shareItems = document.getElementById("share-items");
 const shareError = document.getElementById("share-error");
@@ -1697,6 +1699,7 @@ function setConversation(id) {
   syncFavorite();
   const path = id === null ? "/" : `/c/${id}`;
   if (location.pathname !== path) history.pushState(null, "", path);
+  reportView();
   // The rail lists the conversations: a new one appears in it and the open one is marked.
   loadHistory();
   loadModelLine();
@@ -2417,6 +2420,115 @@ async function openShare() {
 document.getElementById("share-cancel").onclick = () => shareDialog.close();
 // Closed without a choice: the share stays kept until it is used or another one replaces it.
 shareDialog.addEventListener("close", () => { if (location.pathname === "/share") history.replaceState(null, "", "/"); });
+
+// ---------- what is on screen ----------
+
+// The server notifies nobody of a conversation a page shows, so each page says which one it does.
+const PAGE_ID = String(Math.random()).slice(2);
+let onScreen = null; // the conversation the server was last told this page shows
+
+async function postView(id, visible) {
+  // keepalive: the last word also goes out from a page that is being closed or left.
+  const r = await call(`/api/conversations/${id}/view`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ page: PAGE_ID, visible }),
+    keepalive: true,
+  });
+  if (!r.ok) throw new Error(`view: HTTP ${r.status}`);
+}
+
+async function reportView() {
+  const id = document.visibilityState === "visible" ? current : null;
+  const before = onScreen;
+  onScreen = id;
+  if (id !== null) await postView(id, true);
+  else if (before !== null) await postView(before, false);
+}
+
+document.addEventListener("visibilitychange", reportView);
+// The server forgets a page that stops saying it: a phone that dies or drops off the network.
+setInterval(() => { if (!document.hidden) reportView(); }, 15000);
+
+// ---------- notifications ----------
+
+let pushKey = null; // the server's key a browser subscribes with
+let pushOn = false; // this browser's subscription is the one the server holds for this session
+
+function showPushNote(text, failed) {
+  pushNote.textContent = text;
+  pushNote.classList.toggle("failed", failed);
+  pushNote.hidden = false;
+}
+
+// The switch of this device, or why it has none.
+function drawPush() {
+  const blocked = Notification.permission === "denied";
+  pushBtn.hidden = blocked;
+  pushBtn.textContent = pushOn ? "Turn off notifications" : "Turn on notifications";
+  if (blocked) showPushNote("Notifications blocked in browser settings", false);
+}
+
+async function loadPush() {
+  // Browsers have service workers only in a secure context (HTTPS or localhost).
+  if (!window.isSecureContext) return;
+  const r = await call("/api/push");
+  if (!r.ok) throw new Error(`push: HTTP ${r.status}`);
+  const { key, endpoint } = await r.json();
+  if (key === null) return; // switched off in the admin panel
+  // iOS offers push only to a web app installed on the home screen.
+  if (!("PushManager" in window)) {
+    showPushNote("Add to the home screen for notifications", false);
+    return;
+  }
+  pushKey = key;
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  // A new session (signed out and linked again) starts off, whatever the browser still holds.
+  pushOn = subscription !== null && subscription.endpoint === endpoint;
+  drawPush();
+}
+
+async function enablePush() {
+  // Asked first: a browser shows the prompt only right after the click.
+  if (await Notification.requestPermission() !== "granted") return;
+  const registration = await navigator.serviceWorker.ready;
+  // One made for another key (the server's data was replaced) would refuse the new one.
+  const old = await registration.pushManager.getSubscription();
+  if (old !== null) await old.unsubscribe();
+  const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey });
+  const r = await call("/api/push/subscription", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(subscription),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status} ${await errorDetail(r)}`);
+  pushOn = true;
+}
+
+async function disablePush() {
+  const r = await call("/api/push/subscription", { method: "DELETE" });
+  if (!r.ok) throw new Error(`HTTP ${r.status} ${await errorDetail(r)}`);
+  pushOn = false;
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  // null: the browser dropped it by itself in the meantime.
+  if (subscription !== null) await subscription.unsubscribe();
+}
+
+pushBtn.onclick = async () => {
+  pushBtn.disabled = true;
+  pushNote.hidden = true;
+  try {
+    await (pushOn ? disablePush() : enablePush());
+    drawPush();
+  } catch (err) {
+    showPushNote(`Notifications failed. ${err}`, true);
+    throw err;
+  } finally {
+    pushBtn.disabled = false;
+  }
+};
 
 // ---------- slash completion ----------
 
@@ -3552,6 +3664,7 @@ function start(data) {
   loadCommands();
   loadHistory();
   loadModelLine();
+  loadPush();
   route();
   input.focus();
 }
