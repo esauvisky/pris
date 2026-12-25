@@ -404,8 +404,13 @@ def _rail_question(pending: list[dict]) -> dict | None:
 
 
 @web_app.get("/api/conversations/{conversation_id}")
-def conversation(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> Response:
-    _owned(conversation_id, ident)
+def conversation(
+    conversation_id: str, activity: float | None = None, ident: WebIdentity = Depends(require_session)
+) -> Response:
+    conv = _owned(conversation_id, ident)
+    # A page that asks with the activity it has drawn is sent nothing while there is nothing new.
+    if activity == conv["last_activity_at"] and not is_running(conversation_id) and not is_starting(conversation_id):
+        return Response(status_code=204)
     # json.dumps escapes a lone surrogate (tool output can carry one); FastAPI's UTF-8 serialiser raises on it.
     events = [ev | {"seq": seq} for seq, ev in db.conversation_events_with_seq(conversation_id)]
     body = {
@@ -413,6 +418,8 @@ def conversation(conversation_id: str, ident: WebIdentity = Depends(require_sess
         "running": is_running(conversation_id),
         "queued": queue_view(conversation_id),
         "starting": is_starting(conversation_id),
+        # Read before the events: one stored in between is found by the next look.
+        "activity": conv["last_activity_at"],
     }
     return Response(json.dumps(body), media_type="application/json")
 

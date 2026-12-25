@@ -61,6 +61,9 @@ let unloaded = false; // the thread does not show `current` yet, so the server i
 let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
 let editingTurn = null; // Turn whose inline prompt or answer editor is open; null otherwise
+let drawnActivity = null; // the open conversation's last activity as of its last full load; null: ask for all of it
+const sentHere = new Set(); // messages this page sent into a running turn: their turns are scrolled to
+let saving = false;   // an edit is on its way: what the server holds in between is not to be drawn
 // The composer's tray, that of the draft trayKey: {id, number, kind: "image", media_type, data (base64)} or
 // {id, number, kind: "file", name, data}.
 let attachments = [];
@@ -425,12 +428,15 @@ class Turn {
     this.pendingSeq = null;        // its event seq; null when it cannot be edited
     this.answerParts = [];         // markdown of every answer shown, for Copy answer
     this.lastAnswer = null;        // {seq, part, nodes} of the newest answer when it can be edited
-    this.answerEdit = null;        // {form, answer} while an answer's editor is open
+    this.answerEdit = null;        // {form, answer, fit} while an answer's editor is open
     this.started = started;
     this.text = question;
     this.seq = null;               // event seq of this turn's stored user event; null for commands/unsent
     this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
     this.done = false;
+    this.events = [];              // the stored events drawn into it, to tell what a reload brings that is new
+    this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
+    this.el.turn = this;
     this.$(".steps-toggle").onclick = () => this.toggleSteps();
     for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) {
       btn.onclick = () => this.startAnswerEdit(this.lastAnswer);
@@ -452,7 +458,7 @@ class Turn {
       editBtn.focus();
     };
     // Saving needs a new text: an unchanged one would only drop what followed and ask again (/retry does that).
-    const changed = () => !["", this.text.trim()].includes(editInput.value.trim());
+    const changed = () => !this.stale && !["", this.text.trim()].includes(editInput.value.trim());
     editInput.oninput = () => {
       this.fitEditInput();
       editSave.disabled = !changed();
@@ -522,18 +528,22 @@ class Turn {
     const formEl = this.$(".edit-form");
     const ta = this.$(".edit-input");
     const err = this.$(".edit-err");
-    const hint = this.$(".edit-hint");
     ta.value = this.text;
     ta.disabled = false;
     this.$(".edit-cancel").disabled = false;
     this.$(".edit-save").disabled = true; // until the text changes
     err.textContent = "";
     err.hidden = true;
-    hint.hidden = this.el.nextElementSibling === null;
+    this.editHint();
     formEl.hidden = false;
     this.fitEditInput();
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
+  editHint() {
+    const stops = busy ? " The turn in progress is stopped." : "";
+    this.$(".edit-hint").textContent = `Replaces this message and drops everything after it.${stops} What was already done is not undone.`;
   }
 
   cancelEdit() {
@@ -544,6 +554,19 @@ class Turn {
     err.hidden = true;
     this.closeAnswerEdit();
     if (editingTurn === this) editingTurn = null;
+    if (this.stale) this.drop();
+  }
+
+  // Its message was changed or removed elsewhere while its editor is open: it stays for the typed text alone.
+  markStale() {
+    this.stale = true;
+    this.abandon();
+    for (const btn of this.el.querySelectorAll(".edit-answer, .edit-reply")) btn.remove();
+    const form = this.answerEdit === null ? this.$(".edit-form") : this.answerEdit.form;
+    form.querySelector(".edit-save").disabled = true;
+    const err = form.querySelector(".edit-err");
+    err.textContent = "This message was changed elsewhere. Copy your text, then Cancel.";
+    err.hidden = false;
   }
 
   // The editor takes the place of the answer's own nodes until it closes.
@@ -555,7 +578,7 @@ class Turn {
     const ta = form.querySelector(".edit-input");
     const save = form.querySelector(".edit-save");
     ta.value = this.answerParts[answer.part];
-    const changed = () => !["", this.answerParts[answer.part].trim()].includes(ta.value.trim());
+    const changed = () => !this.stale && !["", this.answerParts[answer.part].trim()].includes(ta.value.trim());
     save.disabled = true; // until the text changes
     const fit = () => {
       ta.style.height = "auto";
@@ -578,7 +601,7 @@ class Turn {
     };
     answer.nodes[0].before(form);
     for (const node of answer.nodes) node.remove();
-    this.answerEdit = { form, answer };
+    this.answerEdit = { form, answer, fit };
     this.el.classList.add("editing-answer");
     fit();
     ta.focus({ preventScroll: true });
@@ -1256,6 +1279,7 @@ class Turn {
 
   // One event that cannot be drawn becomes a note in its turn; the rest of the conversation still renders.
   render(ev) {
+    if ("seq" in ev) this.events.push(ev);
     try {
       this.event(ev);
       if (this.live) this.followModel(ev);
@@ -1443,6 +1467,19 @@ class Turn {
       default:
         throw new Error(`unknown event type ${ev.type}`);
     }
+  }
+
+  drop() {
+    clearInterval(this.timer);
+    this.el.remove();
+  }
+
+  // Takes the place of `old`, as unfolded as it was.
+  replace(old) {
+    this.el.open = old.el.open;
+    if (!old.$(".steps").hidden) this.$(".steps").hidden = false;
+    clearInterval(old.timer);
+    old.el.replaceWith(this.el);
   }
 
   // For a turn that ended without a result event: a live one is timed by the page, a replayed one has no known duration.
@@ -1674,6 +1711,8 @@ function syncComposer() {
 function setBusy(b) {
   busy = b;
   body.classList.toggle("busy", b); // no answer is rewritten while a turn runs
+  if (b && opening === current) opening = null; // a look at this conversation on its way would miss the turn that starts
+  if (editingTurn !== null && editingTurn.answerEdit === null) editingTurn.editHint();
   if (!b) {
     stopBtn.hidden = true;
     setStopEscalated(false);
@@ -1682,7 +1721,8 @@ function setBusy(b) {
 }
 
 function collapseAll() {
-  for (const t of thread.querySelectorAll(".turn")) t.open = false;
+  // A turn with an open editor stays open: its summary is hidden, so folded it could not be opened again.
+  for (const t of thread.querySelectorAll(".turn:not(.editing, .editing-answer)")) t.open = false;
 }
 
 // Unsent text and attachments are kept per conversation on this device ("new" for the empty chat) until sent: the text
@@ -1778,7 +1818,7 @@ async function takeBack(key, text, items) {
 
 // There is something to send and all of it is here: the conversation loaded, its tray read, no file still on its way.
 function canSend() {
-  return opening === null && trayKey === draftKey() && ![...attaching].some((batch) => batch.key === trayKey)
+  return !unloaded && trayKey === draftKey() && ![...attaching].some((batch) => batch.key === trayKey)
     && (input.value.trim() !== "" || attachments.length > 0);
 }
 
@@ -1820,7 +1860,10 @@ function answerDrawn(seq) {
 function setConversation(id) {
   // A side chat is about the conversation it was opened on: the back button must not carry it to another.
   if (btw !== null && btw.conversation !== id) btwDialog.close();
-  if (id !== current) answerDrawn(null);
+  if (id !== current) {
+    answerDrawn(null);
+    drawnActivity = null;
+  }
   current = id;
   shareBtn.hidden = id === null;
   syncFavorite();
@@ -1885,6 +1928,7 @@ async function queueCall(conversationId, item, method, action) {
 }
 
 async function sendQueued(item) {
+  sentHere.add(item.text);
   const conversationId = current;
   const data = await queueCall(conversationId, item, "POST", "/send");
   if (data === null || current !== conversationId) return;
@@ -1959,7 +2003,10 @@ async function queueMessage(question, images, files, giveBack) {
   if (current !== conversationId) return;
   renderQueue(items);
   // The turn had ended when the message arrived: it goes at once, and the page loads to follow it.
-  if (idle) await openConversation(current);
+  if (idle) {
+    sentHere.add(question);
+    await openConversation(current);
+  }
 }
 
 // Feeds an SSE response into the running turn until the response ends or its connection drops. A user
@@ -2014,11 +2061,14 @@ async function follow(r, mine) {
       if (ev.type === "user" && mine.turn.asked) {
         dropSteering(ev.text);
         mine.turn.abandon();
-        collapseAll();
+        // Sent from this page, or from elsewhere to a reader at the end with no editor open: the view goes to it.
+        // Anybody else stays where they read, and the new turn waits below.
+        const show = sentHere.delete(ev.text) || (editingTurn === null && endOnScreen());
+        if (show) collapseAll();
         mine.turn = new Turn(ev.text, ev.at * 1000);
         setStopEscalated(false);
         syncComposer();
-        mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+        if (show) mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
       }
       mine.turn.render(ev);
     }
@@ -2059,9 +2109,11 @@ async function watch(r, turn, controller, giveBack = () => {}) {
     giveBack();
     return;
   }
+  const said = turn.$(".live-label").textContent;
   turn.status("Reconnecting");
   stopBtn.hidden = true;
   await visible();
+  turn.status(said);
   try {
     await openConversation(current);
   } catch (err) {
@@ -2140,6 +2192,7 @@ async function steer(question, images, files, giveBack) {
   const turn = stream.turn;
   const conversationId = current;
   turn.status("Steering");
+  sentHere.add(question);
   const card = showSteering(question, images, files);
   const controller = new AbortController();
   let r;
@@ -2265,6 +2318,8 @@ async function editTurn(turn, message) {
   err.hidden = true;
   const controller = new AbortController();
   const conversationId = current;
+  if (opening === current) opening = null;
+  saving = true;
   let r;
   try {
     r = await callAfterEffort(`/api/conversations/${encodeURIComponent(conversationId)}/edit`, {
@@ -2280,6 +2335,8 @@ async function editTurn(turn, message) {
     err.textContent = String(e);
     err.hidden = false;
     throw e;
+  } finally {
+    saving = false;
   }
   // The page moved on while the server stopped the running turn: another conversation, a reload of this
   // one, or another edit. The edit happened; reload this conversation if it is still the one shown.
@@ -2325,6 +2382,8 @@ async function saveAnswer(turn, answer, form, message) {
     err.textContent = text;
     err.hidden = false;
   };
+  if (opening === current) opening = null;
+  saving = true;
   let r;
   try {
     r = await call(`/api/conversations/${encodeURIComponent(current)}/edit-answer`, {
@@ -2335,6 +2394,8 @@ async function saveAnswer(turn, answer, form, message) {
   } catch (e) {
     restore(String(e));
     throw e;
+  } finally {
+    saving = false;
   }
   if (!r.ok) {
     restore(await errorDetail(r));
@@ -2344,6 +2405,7 @@ async function saveAnswer(turn, answer, form, message) {
   if (!turn.el.isConnected) return;
   if (turn.answerEdit !== null && turn.answerEdit.form === form) turn.cancelEdit();
   turn.answerParts[answer.part] = message;
+  turn.events.find((ev) => ev.seq === answer.seq).text = message; // as stored now, for the next look
   const drawn = document.createElement("template");
   drawn.innerHTML = markdown(message);
   const nodes = [document.createComment("answer"), ...drawn.content.childNodes];
@@ -2352,9 +2414,72 @@ async function saveAnswer(turn, answer, form, message) {
   answer.nodes = nodes;
 }
 
-async function openConversation(id) {
+// Whether two lists of a turn's stored events say the same as far as both go. A result repeats the answer's text,
+// which an edit rewrites in both: the answer's own event tells.
+function agree(drawn, stored) {
+  const said = (ev) => (ev.type === "result" ? `result ${ev.seq}` : JSON.stringify(ev));
+  return drawn.every((ev, n) => n >= stored.length || said(ev) === said(stored[n]));
+}
+
+// Draws the turns of a conversation's stored events over what the thread holds. A turn on screen stays and takes only
+// what is new to it, so that an open editor, opened steps, a typed reply and the reader's place survive a reload.
+// Returns the turn of the newest message and the first turn added, each null without one.
+function drawThread(events, running) {
+  const groups = []; // each user event with what followed it
+  for (const ev of events) {
+    if (ev.type === "user") groups.push([ev]);
+    else groups.at(-1).push(ev);
+  }
+  const shown = new Map(); // seq of its user event -> the turn on screen
+  for (const { turn } of [...thread.children]) {
+    if (turn.stale) continue;
+    if (turn.seq !== null) shown.set(turn.seq, turn);
+    // Sent from here and not seen back yet: the stored events hold it. A command's reply and a failure stay.
+    else if (!turn.done && !("command" in turn.el.dataset)) turn.drop();
+  }
+  let last = null;
+  let added = null;
+  groups.forEach((group, n) => {
+    const live = running && n === groups.length - 1;
+    const [asked] = group;
+    const old = shown.get(asked.seq);
+    shown.delete(asked.seq);
+    const same = old !== undefined && agree(old.events, group);
+    // A finished turn is drawn again when there is more to it or it turns out to run, unless its editor is open.
+    const kept = same && (!old.done || (!live && group.length <= old.events.length) || old === editingTurn);
+    let turn = old;
+    if (kept) {
+      for (const ev of group.slice(turn.events.length)) turn.render(ev);
+    } else {
+      turn = new Turn(asked.text, live ? asked.at * 1000 : null);
+      if (old === undefined) {
+        if (added === null) added = turn;
+      } else if (old === editingTurn) {
+        old.el.after(turn.el);
+        old.markStale();
+      } else {
+        turn.replace(old);
+      }
+      for (const ev of group) turn.render(ev);
+    }
+    if (!live) turn.abandon();
+    last = turn;
+  });
+  // Removed elsewhere, by an edit or a retry.
+  for (const turn of shown.values()) {
+    if (turn === editingTurn) turn.markStale();
+    else turn.drop();
+  }
+  return { last, added };
+}
+
+// Shows a conversation, or reads the one on screen again: then what the person sees, typed and opened stays. since:
+// the last activity already drawn, for a look that changes nothing when nothing happened.
+async function openConversation(id, since = null) {
   opening = id;
-  const switched = id !== current; // false: the conversation on screen is read again, and the cursor stays
+  // Another one than the screen shows, or one whose first load failed. Otherwise the conversation on screen is read
+  // again: it can still be written in, and the cursor stays.
+  const switched = id !== current || unloaded;
   const fromNewChat = location.pathname === "/"; // read before the switch pushes this conversation's entry
   // The composer changes hands at once: what is typed or attached while this loads belongs to the one asked for.
   // The old turns go with it, since their buttons act on the conversation on screen.
@@ -2368,20 +2493,18 @@ async function openConversation(id) {
     setConversation(id);
     restoreDraft();
     focusPrompt();
-  } else {
-    syncSend();
   }
   let r;
   let data;
   try {
-    r = await call(`/api/conversations/${id}`);
+    r = await call(`/api/conversations/${id}${since === null ? "" : `?activity=${since}`}`);
     // 404: not this person's conversation (a link from somebody else, or one from before a sign-out).
     if (!r.ok && r.status !== 404) throw new Error(`conversation ${id}: HTTP ${r.status}`);
-    if (r.ok) data = await r.json();
+    if (r.status === 200) data = await r.json();
   } catch (err) {
     if (opening === id && !unloaded) opening = null; // a reload: what was read before stays on screen
     else if (opening === id) {
-      // opening stays set: nothing is sent into a conversation whose history is not on screen.
+      // unloaded stays set: nothing is sent into a conversation whose history is not on screen.
       const note = document.createElement("div");
       note.className = "failure";
       note.setAttribute("role", "alert");
@@ -2396,7 +2519,7 @@ async function openConversation(id) {
     syncSend();
     throw err;
   }
-  if (opening !== id) return; // another conversation, or a new chat, was asked for meanwhile
+  if (opening !== id) return; // another conversation, or a new chat, was asked for meanwhile, or a turn started here
   opening = null;
   if (r.status === 404) {
     // Its history entry goes, or every Back would land on it and push "/" again. Opened from the new chat, going back
@@ -2406,42 +2529,46 @@ async function openConversation(id) {
     reset();
     return;
   }
-  const { events, running, queued, starting } = data;
-  editingTurn = null;
+  if (r.status === 204) return; // nothing new
+  const { events, running, queued, starting, activity } = data;
   detach();
+  const atEnd = !switched && endOnScreen();
+  if (switched) thread.replaceChildren();
   unloaded = false;
   setConversation(id);
   syncSend();
   renderQueue(queued);
-  thread.replaceChildren();
-  const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
-  let turn = null;
-  events.forEach((ev, n) => {
-    if (ev.type === "user") {
-      if (turn) turn.abandon();
-      turn = new Turn(ev.text, running && n === lastQuestion ? ev.at * 1000 : null);
-    }
-    turn.render(ev);
-  });
-  for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
-  closeNav();
-  transition(() => setEmpty(false));
-  // A conversation row may exist with zero stored events (for instance if a process died before writing the first event).
-  if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
+  const { last, added } = drawThread(events, running);
+  drawnActivity = activity;
+  if (switched) {
+    for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
+    closeNav();
+    transition(() => setEmpty(false));
+    // A conversation row may exist with zero stored events (for instance if a process died before writing the first event).
+    if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
+  } else if (added !== null && (sentHere.delete(added.text) || (atEnd && editingTurn === null))) {
+    added.el.scrollIntoView({ block: "start" });
+  }
   // starting: a queued message's turn is on its way, and the stream brings it.
-  if (!running && turn !== null) turn.abandon();
-  if ((!running && !starting) || turn === null) {
+  if ((!running && !starting) || last === null) {
     setBusy(false);
     return;
   }
   setBusy(true);
   stopBtn.hidden = false;
   const controller = new AbortController();
-  const lastSeq = events.length > 0 ? events[events.length - 1].seq : 0;
-  const tail = await call(`/api/conversations/${id}/events?after=${lastSeq}`, { signal: controller.signal });
+  // The old stream may have drawn past the events read here.
+  const after = Math.max(events.at(-1).seq, last.events.at(-1).seq);
+  const tail = await call(`/api/conversations/${id}/events?after=${after}`, { signal: controller.signal });
   if (!tail.ok) throw new Error(`conversation ${id} events: HTTP ${tail.status}`);
   if (current !== id) { controller.abort(); return; } // left while the tail was on its way
-  await watch(tail, turn, controller);
+  await watch(tail, last, controller);
+}
+
+// What happened in the open conversation while this page was not following it: a turn sent from another device or
+// from Telegram, or a cron job's. since: as for openConversation.
+function catchUp(since) {
+  if (current !== null && opening === null && stream === null && !busy && !saving) openConversation(current, since);
 }
 
 function reset() {
@@ -3579,7 +3706,11 @@ function railRow(c) {
   b.append(d);
   // A modified or a middle click opens the conversation in a new tab, as on a link.
   const openTab = () => window.open(`/c/${c.id}`, "_blank");
-  b.onclick = (e) => (e.ctrlKey || e.metaKey || e.shiftKey ? openTab() : openConversation(c.id));
+  b.onclick = (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) { openTab(); return; }
+    if (c.id === current) closeNav(); // reading it again leaves the drawer alone
+    openConversation(c.id);
+  };
   b.onauxclick = (e) => { if (e.button === 1) openTab(); };
   // Ctrl/Cmd+Enter opens a link this way; a button gets no click from it (Shift+Enter does click).
   b.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) openTab(); };
@@ -3667,7 +3798,7 @@ async function answerFromRail(conversationId, qid, answer, box) {
 }
 
 // Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page is in view.
-setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadHistory(); loadModelLine(); } }, 15000);
+setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadHistory(); loadModelLine(); catchUp(drawnActivity); } }, 15000);
 
 // On a narrow screen the rail slides in over the page; on a wide one it is always there.
 function closeNav() {
@@ -4355,13 +4486,17 @@ new ResizeObserver(() => {
 // The composer and an open prompt editor have their height set in px from the text they hold.
 function refit() {
   fitInput();
-  if (editingTurn !== null) editingTurn.fitEditInput();
+  if (editingTurn === null) return;
+  if (editingTurn.answerEdit === null) editingTurn.fitEditInput();
+  else editingTurn.answerEdit.fit();
 }
 window.addEventListener("textsize", refit);
 window.addEventListener("railwidth", refit);
-// A phone that comes back to the page may hold a stream that silently stopped: reload the running turn.
+// A page that comes back may hold a stream that silently stopped, or none for a turn started elsewhere meanwhile.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && stream !== null && current !== null) openConversation(current);
+  if (document.visibilityState !== "visible") return;
+  if (stream !== null && current !== null) openConversation(current);
+  else catchUp(null); // all of it: an answer rewritten elsewhere does not count as activity
 });
 
 function route() {
