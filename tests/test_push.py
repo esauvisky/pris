@@ -298,6 +298,17 @@ def test_a_line_drops_paired_marks_and_keeps_names_and_code(text, line):
     assert push.one_line(text) == (text if line is None else line)
 
 
+@pytest.mark.parametrize("text, line", [
+    ("Read **README**.md first.", "Read README.md first."),
+    ("Updated 3 **file**s in the repo.", "Updated 3 files in the repo."),
+    ("これは**重要**です。", "これは重要です。"),
+    ("**Atenção:**não regar.", "Atenção:não regar."),
+    ("An unclosed ** goes", "An unclosed goes"),
+])
+def test_a_line_drops_bold_marks_wherever_they_stand(text, line):
+    assert push.one_line(text) == line
+
+
 @pytest.mark.parametrize("word", ["a *b ", "_a ", "[", "`", "\n"])
 def test_a_line_of_a_long_answer_takes_no_time(word):
     started = time.monotonic()

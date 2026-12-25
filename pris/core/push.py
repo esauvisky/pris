@@ -26,8 +26,9 @@ LINE_CHARS = 120
 # What a line is made from, of a whole answer: the patterns of one_line slow down with the square of the length, on
 # the server's event loop.
 HEAD_CHARS = 2000
-# Words between a pair of emphasis or strikethrough marks. A lone * or _ of a glob, a sum or a name is no pair.
-_EMPHASIS = re.compile(r"(?<![\w*~])(\*{1,3}|_{1,3}|~{1,2})(?=\S)(.+?)(?<=\S)\1(?![\w*~]|\.\w)")
+# Words between a pair of italic, underline or strikethrough marks. A lone * or _ of a glob, a sum or a name is no
+# pair. Bold's ** needs no pair: one_line drops it wherever it stands outside code.
+_EMPHASIS = re.compile(r"(?<![\w*~])(\*|_{1,3}|~{1,2})(?=\S)(.+?)(?<=\S)\1(?![\w*~]|\.\w)")
 
 # (web session id, page id) -> (the conversation that page has on screen, monotonic time it stops counting).
 _views: dict[tuple[str, str], tuple[str, float]] = {}
@@ -84,8 +85,8 @@ def one_line(text: str) -> str:
         code.append(span[1])
         return "\0"
 
-    plain = " ".join(re.sub(r"`+([^`]*)`+", hold, plain).replace("`", "").split())
-    for _ in range(2):  # the second pass takes the inner pair of bold around italics
+    plain = " ".join(re.sub(r"`+([^`]*)`+", hold, plain).replace("`", "").replace("**", "").split())
+    for _ in range(2):  # the second pass takes the inner pair of two that are nested
         plain = _EMPHASIS.sub(r"\2", plain)
     plain = re.sub("\0", lambda _: code.pop(0), plain)
     sentence = re.match(r".*?[.!?](?=\s|$)", plain)
