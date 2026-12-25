@@ -4677,16 +4677,9 @@ function buildTranscript(convId, events) {
           turnBody.append(box);
           break;
         }
-        case "brain": {
-          const d = el(
-            "details",
-            { className: "brain-diff", open: true },
-            el("summary", null, el("span", { textContent: `Brain · ${ev.files.join(", ")}` })),
-            renderDiffPre(ev.diff),
-          );
-          turnBody.append(d);
+        case "brain":
+          turnBody.append(brainDiff(ev));
           break;
-        }
         case "choices": {
           const box = el(
             "div",

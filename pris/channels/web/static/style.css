@@ -369,14 +369,12 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
   88%, 100% { transform: rotate(360deg); }
 }
 .live-label { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.live-label.swap, .thought.swap { animation: swap .32s var(--ease-out); }
+.live-label.swap { animation: swap .32s var(--ease-out); }
 @keyframes swap { from { opacity: 0; transform: translateY(4px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
 .elapsed { flex: none; color: var(--muted); font-size: .875rem; }
-.thought {
-  margin: 0 0 4px 32px; color: var(--ink-soft); font-size: .875rem; font-style: italic; line-height: 1.5;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer;
-}
-.thought.full { display: block; -webkit-line-clamp: unset; }
+.turn-body > .steps:empty, .turn-body:has(> .live:not([hidden])) .steps > .note { display: none; }
+.turn-body:has(> .live:not([hidden])) > .steps { margin: 0 0 4px 24px; }
+.interim:has(.answer-edit) > .edit-answer { display: none; }
 
 /* live subagent / shell / monitor activity strip */
 .activities { list-style: none; margin: 6px 0 8px; padding: 0; display: grid; gap: 6px; }
@@ -636,12 +634,15 @@ body.asking #queued li[data-attached] .send-now { display: none; }
 
 /* brain diff */
 .notice { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--r-ctl); border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); font-size: .875rem; white-space: pre-line; }
-.brain { display: grid; gap: 8px; margin-top: 12px; }
-.brain-diff { border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--white); overflow: hidden; }
+.brain { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
+.brain-diff { min-width: 0; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--white); overflow: hidden; }
 .brain-diff > summary {
   list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
   padding: 8px 12px; font-size: .84rem; overflow-wrap: anywhere; transition: background-color .15s var(--ease-out);
 }
+.brain-diff .brain-group { flex: 1; min-width: 0; font-weight: 600; }
+.brain-diff .brain-counts { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.brain-diff ul { margin: 0; padding: 8px 12px; list-style: none; max-height: 10rem; overflow: auto; overflow-wrap: anywhere; font: .78rem/1.6 var(--mono); }
 .brain-diff > summary::-webkit-details-marker { display: none; }
 .brain-diff > summary::before, .step > summary::before {
   content: ""; flex: none; width: 6px; height: 6px;
@@ -687,9 +688,6 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 .step .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .step .what code { font-family: var(--mono); font-size: .84em; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); padding: .08em .35em; }
 .step.failed .what { color: var(--err-ink); }
-.step.note > .edit-answer { flex: none; }
-.step.note > .answer-edit { flex: 1; min-width: 0; }
-.step.note:has(.answer-edit) > .edit-answer { display: none; }
 .step pre { margin: 4px 8px 10px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); font: .78rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--ink-soft); }
 .step pre.out { color: var(--ink); }
 .step.reasoning .what { font-style: italic; }
@@ -866,7 +864,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .filter-chip { min-width: 44px; min-height: 40px; }
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
   .steps-toggle, .edit-answer, .btw-turn .copy-answer { padding: 11px 0; }
-  .step.note > .edit-answer { min-width: 44px; }
+  .interim > .edit-answer { min-width: 44px; }
   #queue-btn { height: 44px; }
   .queued-meta button { min-height: 44px; min-width: 44px; }
   .step > summary { min-height: 44px; align-items: center; }
