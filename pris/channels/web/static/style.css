@@ -71,7 +71,34 @@ main { width: min(var(--column), 100% - 2.5rem); margin: 0 auto; }
 #intro h2 { margin: 0; font-size: 2.75rem; font-weight: 700; line-height: 1.1; letter-spacing: -.01em; text-wrap: balance; }
 body:not(.empty) #intro, body:not(.empty) #examples { display: none; }
 
+/* ---------- the model line: at the end of the top bar; a wide screen keeps the bar for it alone ---------- */
+#model-line {
+  display: flex; flex-direction: column; align-items: flex-end; min-width: 0; margin-left: auto; padding: 2px 8px;
+  border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--ink);
+  font-size: .8125rem; line-height: 1.35;
+}
+#model-line:disabled { cursor: default; }
+#model-used, #model-next { display: flex; max-width: 100%; white-space: pre; }
+#model-line .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#model-line .effort { flex: none; }
+#model-used { font-weight: 600; }
+#model-next { font-style: italic; color: var(--ink-soft); }
+/* the chevron of an admin's, whose line opens the picker */
+#model-line:not(:disabled) { display: grid; grid-template-columns: minmax(0, auto) 12px; justify-items: end; align-items: center; column-gap: 6px; }
+#model-line:not(:disabled)::after { content: ""; grid-column: 2; grid-row: 1 / span 2; width: 12px; height: 12px; background: var(--chevron) center / contain no-repeat; }
+#model-used, #model-next { grid-column: 1; }
+@media (min-width: 861px) {
+  /* The rail holds the brand and the menu is open: the bar stands on the page's ground, at the column's edge. */
+  #topbar.chatbar { display: flex; min-height: 2.75rem; padding: 4px 0; background: var(--water); border-bottom: 1px solid var(--rule); }
+  body.empty #topbar.chatbar { border-bottom-color: transparent; }
+  #topbar.chatbar:has(#model-line[hidden]) { display: none; }
+  #topbar.chatbar #menu-btn, #topbar.chatbar .topbar-brand { display: none; }
+  #model-line, #model-line:not(:disabled) { display: flex; flex-direction: row; align-items: center; column-gap: 10px; margin: 0 auto 0 max(0px, calc((100% - var(--column)) / 2)); }
+}
+
 #thread { display: flex; flex-direction: column; gap: 14px; padding: 30px 0 calc(var(--dock-h, 120px) + 28px); }
+/* a turn scrolled to stops below the sticky top bar */
+#thread .turn { scroll-margin-top: 52px; }
 body.empty #thread { display: none; }
 
 /* ---------- composer ---------- */
@@ -517,7 +544,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover { background: var(--hover); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
-  #attach:hover:not(:disabled), #picker-btn:hover, .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
+  #attach:hover:not(:disabled), #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
   .edit-btn { opacity: 0; }
   .turn > summary:hover .when { color: var(--ink-soft); }
   .turn > summary:hover .edit-btn, .turn > summary:focus-within .edit-btn, .edit-btn:focus-visible { opacity: 1; }
@@ -532,6 +559,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   body:not(.empty) #dock { left: 0; }
   #examples { width: calc(100vw - 1.5rem); }
   #thread { padding-top: 20px; }
+  #thread .turn { scroll-margin-top: calc(64px + env(safe-area-inset-top)); }
   #intro { padding-top: 64px; }
   #intro h2 { font-size: 2.125rem; }
 }
@@ -545,6 +573,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
 @media (pointer: coarse) {
   #keys-btn { display: none; } /* no keyboard to advertise shortcuts for */
   #attach, #picker-btn, #send, #stop { width: 44px; height: 44px; }
+  #model-line { min-height: 44px; margin-block: -2px; justify-content: center; align-content: center; } /* the bar keeps its height */
   #picker-tabs button, #picker-list li { min-height: 44px; }
   #new-btn, #history button { min-height: 44px; }
   .edit-btn { width: 38px; height: 38px; opacity: .75; }

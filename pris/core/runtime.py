@@ -837,6 +837,7 @@ async def start_or_steer(
         own_chat=own_chat,
     )
     run = RUNS[conversation_id] = Run(turn)
+    db.set_turn_profile(conversation_id, profile.model, profile.effort)
     db.mark_turn_running(conversation_id)
     run.task = asyncio.create_task(_drive(conversation_id, run))
     run.task.add_done_callback(_log_failure)

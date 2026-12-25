@@ -190,6 +190,14 @@ CREATE TABLE IF NOT EXISTS conversation_models (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
     model           TEXT NOT NULL
 );
+-- What each conversation's last or running turn runs on: the model and effort asked for, a skill's switch of them
+-- included, and the model the API answered with (NULL until it answers).
+CREATE TABLE IF NOT EXISTS conversation_turn_profiles (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
+    model           TEXT NOT NULL,
+    effort          TEXT NOT NULL,
+    served_model    TEXT
+);
 
 -- One eval run of a skill (pris.core.skill_evals): queued by the admin panel, the skill_eval_run tool or
 -- reflection, run one at a time by skill_evals.eval_loop. result is the run's JSON (cases, totals).
@@ -370,6 +378,32 @@ def set_conversation_model(conversation_id: str, model: str) -> None:
 
 def clear_conversation_model(conversation_id: str) -> None:
     _conn.execute("DELETE FROM conversation_models WHERE conversation_id = ?", (conversation_id,))
+
+
+def turn_profile(conversation_id: str) -> dict | None:
+    """{model, effort, served_model} of the conversation's last or running turn, or None when it has had none."""
+    row = _conn.execute(
+        "SELECT model, effort, served_model FROM conversation_turn_profiles WHERE conversation_id = ?",
+        (conversation_id,),
+    ).fetchone()
+    return None if row is None else dict(row)
+
+
+def set_turn_profile(conversation_id: str, model: str, effort: str) -> None:
+    """Records the model and effort a turn starts on."""
+    _conn.execute(
+        "INSERT OR REPLACE INTO conversation_turn_profiles (conversation_id, model, effort) VALUES (?, ?, ?)",
+        (conversation_id, model, effort),
+    )
+
+
+def update_turn_profile(conversation_id: str, **columns: str | None) -> None:
+    """Changes columns of the running turn's profile (model, effort, served_model)."""
+    assignments = ", ".join(f"{name} = ?" for name in columns)
+    _conn.execute(
+        f"UPDATE conversation_turn_profiles SET {assignments} WHERE conversation_id = ?",
+        (*columns.values(), conversation_id),
+    )
 
 
 def list_conversations(

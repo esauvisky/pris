@@ -264,6 +264,13 @@ def _options(
                 raise
         return {}
 
+    async def record_effort(hook_input, tool_use_id, context):
+        # A skill's frontmatter changes the effort inside the CLI, so only the hooks see what the turn runs on. They
+        # carry it only for a model that takes an effort; a subagent's (agent_id) is its own.
+        if "agent_id" not in hook_input and "effort" in hook_input:
+            db.update_turn_profile(conversation_id, effort=hook_input["effort"]["level"])
+        return {}
+
     async def post_tool_use_failure(hook_input, tool_use_id, context):
         db.audit(
             conversation_id,
@@ -425,8 +432,10 @@ def _options(
 
     hooks = {
         "PreToolUse": [HookMatcher(matcher="Bash", hooks=[guard_brain_git])],
-        "PostToolUse": [HookMatcher(hooks=[post_tool_use])],
+        "PostToolUse": [HookMatcher(hooks=[post_tool_use, record_effort])],
         "PostToolUseFailure": [HookMatcher(hooks=[post_tool_use_failure])],
+        # A skill that only answers calls no tool after it: the turn's end still reports its effort.
+        "Stop": [HookMatcher(hooks=[record_effort])],
     }
     if channel == "voice":
         hooks["PreToolUse"].append(HookMatcher(hooks=[pre_tool_use], timeout=cfg.voice.confirm_seconds + 30))
@@ -876,6 +885,7 @@ class Turn:
         await self.client.set_model(model)
         self.profile = replace(self.profile, model=model, sampling=None)
         db.set_conversation_model(self.conversation_id, model)
+        db.update_turn_profile(self.conversation_id, model=model, served_model=None)
         db.touch_conversation(self.conversation_id, model)
 
     async def events(self) -> AsyncIterator[dict]:
@@ -965,6 +975,11 @@ class Turn:
                                             "MCP server %s is %s in conversation %s: %s",
                                             server["name"], server["status"], self.conversation_id, server.get("error"),
                                         )
+                        # The gateway can serve a model under another name than the one asked for. "<synthetic>"
+                        # marks the CLI's own error rows, which no model wrote.
+                        if (isinstance(message, AssistantMessage) and message.parent_tool_use_id is None
+                                and message.model != "<synthetic>"):
+                            db.update_turn_profile(self.conversation_id, served_model=message.model)
                         events = _browser_events(message, self.conversation)
                         if not isinstance(message, ResultMessage):
                             for event in events:

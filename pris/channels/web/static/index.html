@@ -15,11 +15,15 @@
 <script src="/app.js" defer></script>
 </head>
 <body class="empty">
-<header id="topbar">
+<header id="topbar" class="chatbar">
   <button id="menu-btn" type="button" aria-label="Conversations" aria-expanded="false" aria-controls="sidebar">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
   </button>
   <span class="topbar-brand"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg><span class="brand-name">Pris</span></span>
+  <button id="model-line" type="button" hidden>
+    <span id="model-used"></span>
+    <span id="model-next"></span>
+  </button>
 </header>
 
 <div id="nav-scrim"></div>

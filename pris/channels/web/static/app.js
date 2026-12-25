@@ -312,6 +312,7 @@ class Turn {
     this.outFiles = [];            // out/ files of an out_files event not yet listed under the answer
     this.shown = new Set();        // out/ files the agent already showed with show_image
     this.stopping = false;
+    this.modelSeen = false;        // the model line was reloaded for this turn's output
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
     this.pendingSeq = null;        // its event seq; null when it cannot be edited
     this.answerParts = [];         // markdown of every answer shown, for Copy answer
@@ -1071,10 +1072,23 @@ class Turn {
     box.hidden = box.children.length === 0;
   }
 
+  // The model line follows a live turn: the API names its model with the first output (again after a skill,
+  // which can switch it), and the end of a turn or a command's reply can change what the next one runs on.
+  followModel(ev) {
+    if (ev.agent) return;
+    const output = ev.type === "thinking" || ev.type === "text" || ev.type === "tool_use";
+    const skillLoaded = ev.type === "tool_result" && this.steps.get(ev.tool_use_id).dataset.tool === "Skill";
+    if (skillLoaded) this.modelSeen = false;
+    else if (output && !this.modelSeen) this.modelSeen = true;
+    else if (ev.type !== "result" && ev.type !== "error") return;
+    loadModelLine();
+  }
+
   // One event that cannot be drawn becomes a note in its turn; the rest of the conversation still renders.
   render(ev) {
     try {
       this.event(ev);
+      if (this.live) this.followModel(ev);
     } catch (err) {
       console.error(err, ev);
       this.addNote("Render error", `${ev.type}: ${err.message}`);
@@ -1407,6 +1421,7 @@ function setConversation(id) {
   if (location.pathname !== path) history.pushState(null, "", path);
   // The rail lists the conversations: a new one appears in it and the open one is marked.
   loadHistory();
+  loadModelLine();
 }
 
 // Stops feeding the running turn from its response; the turn itself keeps running on the server.
@@ -2184,7 +2199,7 @@ function railRow(c) {
 }
 
 // Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page is in view.
-setInterval(() => { if (!document.hidden && me !== null && me.linked) loadHistory(); }, 15000);
+setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadHistory(); loadModelLine(); } }, 15000);
 
 // On a narrow screen the rail slides in over the page; on a wide one it is always there.
 function closeNav() {
@@ -2499,6 +2514,62 @@ pickerSearch.onkeydown = (e) => {
 document.getElementById("picker-close").onclick = () => pickerDialog.close();
 pickerDialog.addEventListener("close", () => input.focus());
 
+// ---------- model line ----------
+
+// The top bar says what the conversation's last or running turn used, and what the next one runs on when that
+// differs. Everybody reads it; for an admin it opens the picker.
+const modelLine = document.getElementById("model-line");
+const modelUsed = document.getElementById("model-used");
+const modelNext = document.getElementById("model-next");
+let modelRequest = 0; // tells the answer of an earlier load apart
+
+// The API's own Claude ids read as names ("claude-opus-5-6" is "Opus 5.6"); any other id stays as it is.
+function modelName(id) {
+  const claude = /^claude-([a-z])([a-z]*)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
+  if (claude === null) return id;
+  const [, initial, rest, major, minor] = claude;
+  return `${initial.toUpperCase()}${rest} ${major}${minor === undefined ? "" : `.${minor}`}`;
+}
+
+// One "model · effort" of the line, the effort apart so that a long model id is cut before it.
+function drawModel(el, prefix, m) {
+  el.hidden = m === null;
+  if (m === null) return;
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = prefix + modelName(m.model);
+  const effort = document.createElement("span");
+  effort.className = "effort";
+  // A null effort is one the decision model picks from the message.
+  effort.textContent = ` · ${m.effort === null ? "auto" : m.effort}`;
+  el.replaceChildren(name, effort);
+}
+
+async function loadModelLine() {
+  // A browser that is not linked to an account has no chat to describe.
+  if (me === null || !me.linked) return;
+  const request = ++modelRequest;
+  const id = current;
+  const r = await call(`/api/active-model${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
+  if (request !== modelRequest) return;
+  if (!r.ok) throw new Error(`active model: HTTP ${r.status} ${await errorDetail(r)}`);
+  const { used, next, running } = await r.json();
+  // An empty chat has only what its first turn will run on: that is its model, not a change to come.
+  const shown = id === null ? next : used;
+  const upcoming = id === null ? null : next;
+  drawModel(modelUsed, "", shown);
+  drawModel(modelNext, "Next: ", upcoming);
+  const full = (m) => `${m.model} · ${m.effort === null ? "effort picked from the message" : m.effort}`;
+  const lines = [];
+  if (used !== null) lines.push(`${running ? "Running" : "Last"} turn: ${full(used)}`);
+  if (next !== null) lines.push(`Next turn: ${full(next)}`);
+  if (me.admin) lines.push("Change model and effort");
+  modelLine.title = lines.join("\n");
+  modelLine.hidden = false;
+}
+
+modelLine.onclick = () => openPicker("model");
+
 // ---------- keyboard shortcuts ----------
 
 const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
@@ -2627,6 +2698,9 @@ function applyMe(data) {
   browserBtn.hidden = !me.browser;
   adminBtn.hidden = !me.admin;
   pickerBtn.hidden = !me.admin;
+  modelLine.disabled = !me.admin;
+  if (me.admin) modelLine.setAttribute("aria-haspopup", "dialog");
+  else modelLine.removeAttribute("aria-haspopup");
   for (const row of document.querySelectorAll("#keys-list [data-admin]")) row.hidden = !me.admin;
 }
 
@@ -2637,6 +2711,7 @@ function start(data) {
   if (!me.linked) { linkBtn.click(); return; }
   loadCommands();
   loadHistory();
+  loadModelLine();
   route();
   input.focus();
 }

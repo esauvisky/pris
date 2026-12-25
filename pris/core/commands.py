@@ -156,6 +156,32 @@ async def model_choices(cfg: Config, *, source: str, chat_key: str, conversation
     }
 
 
+async def active_model(cfg: Config, *, source: str, chat_key: str, conversation_id: str | None) -> dict:
+    """What the web chat's header shows. used: the model and effort of the conversation's last or running turn (None:
+    it has had none). next: what a new turn would run on, None when that is what `used` ran on; its effort is None
+    while the decision model picks it from the message."""
+    st = db.get_chat_state(chat_key)
+    model = None if st is None else st["model"]
+    effort = None if st is None else st["effort"]
+    if model is None:
+        model = _default_model(cfg, source, conversation_id)
+    accepted = accepted_efforts(await model_efforts(cfg), model)
+    if effort is None:
+        effort = _default_effort(cfg, source, conversation_id, accepted)
+    if effort is not None:
+        effort = snap_effort(effort, accepted)
+    upcoming = {"model": model, "effort": effort}
+    running = conversation_id is not None and is_running(conversation_id)
+    last = None if conversation_id is None else db.turn_profile(conversation_id)
+    if last is None:
+        return {"used": None, "next": upcoming, "running": running}
+    # Compared by what was asked for: the API's name for it (served_model) can differ from the one set.
+    if model == last["model"] and effort in (None, last["effort"]):
+        upcoming = None
+    served = last["model"] if last["served_model"] is None else last["served_model"]
+    return {"used": {"model": served, "effort": last["effort"]}, "next": upcoming, "running": running}
+
+
 async def execute_command(
     cfg: Config,
     cmd: str,
