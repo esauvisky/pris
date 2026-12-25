@@ -1,11 +1,14 @@
 """What the web composer sends: attachments and their tokens. No agent turn: runtime.Turn is replaced."""
+import asyncio
 import base64
 import time
+import uuid
 
 import pytest
 
 from conftest import _client
 from pris.core import db, runtime, users
+from pris.core.config import load_config
 
 IMAGE = {"media_type": "image/png", "data": base64.b64encode(b"png").decode(), "number": 2}
 
@@ -86,3 +89,68 @@ def test_an_edit_still_names_the_images(turns, client):
     assert response.status_code == 200, response.text
     assert turns[1].prompt.startswith("look closer") and "[Image #2]" in turns[1].prompt
     assert asked(cid)["image_numbers"] == [2]
+
+
+class BusyTurn:
+    """Runs until stopped, and never takes what is steered into it."""
+
+    def __init__(self, **kwargs):
+        vars(self).update(kwargs)
+        self.finished, self.failed, self.stopping, self.interrupting = False, None, False, False
+        self.started_at = time.time()
+        self.pending = []
+        self.gate = asyncio.Event()
+
+    async def events(self):
+        await self.gate.wait()
+        self.finished = True
+        yield {
+            "type": "result", "subtype": "interrupted", "is_error": False, "errors": None, "result": "", "duration_ms": 1,
+            "num_turns": 0, "usage": None, "total_cost_usd": None, "interrupted": True, "waiting": False,
+        }
+
+    async def steer(self, prompt, images, user_event):
+        self.pending.append((prompt, images, user_event))
+
+    async def stop(self):
+        self.pending = []
+        self.stopping = True
+        self.gate.set()
+
+
+@pytest.mark.parametrize("source,held", [("web", ["also this"]), ("telegram", [])])
+def test_a_stop_keeps_a_web_message_the_turn_had_not_taken(monkeypatch, admin, source, held):
+    monkeypatch.setattr(runtime, "Turn", BusyTurn)
+    cid = str(uuid.uuid4())
+    db.create_conversation(cid, "web", admin.id, "busy", "m")
+    actor = users.actor_for_user(admin)
+
+    async def say(text, source):
+        return await runtime.start_or_steer(
+            load_config(), cid, source=source, actor=actor, prompt=text, images=[],
+            user_event={"type": "user", "text": text, "images": [], "files": [], "at": time.time()},
+            model=None, effort="high",
+        )
+
+    async def play():
+        await say("first", "web")
+        assert (await say("also this", source)).steered
+        seen = []
+
+        async def watch():
+            async for event in runtime.follow(cid, 0, queue=True):
+                seen.append(event)
+
+        watcher = asyncio.create_task(watch())
+        await asyncio.sleep(0.05)
+        assert await runtime.stop_turn(cid)
+        await asyncio.wait_for(watcher, 10)
+        return seen
+
+    seen = asyncio.run(play())
+    waiting = db.queued_messages(cid)
+    assert [(q["user_event"]["text"], bool(q["held"])) for q in waiting] == [(text, True) for text in held]
+    # The page that followed the turn was told before its stream ended.
+    lists = [[q["text"] for q in event["items"]] for event in seen if event["type"] == "queue"]
+    assert lists == ([held] if held else [])
+    db._conn.execute("DELETE FROM queued_messages")

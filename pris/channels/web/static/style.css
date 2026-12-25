@@ -236,6 +236,10 @@ body:not(.empty) #dock {
 }
 #queued li { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); }
 .queued-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* a message sent into the running turn, not taken yet: dashed like what waits in the queue */
+.steering { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); }
+.steering p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.steering span { display: block; text-align: right; font-size: .8125rem; font-style: italic; color: var(--muted); }
 .queued-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 14px; font-size: .8125rem; font-style: italic; color: var(--muted); }
 .queued-meta span { margin-right: auto; }
 .queued-meta button { border: 0; background: none; padding: 2px 0; color: var(--ink); font-size: .8125rem; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; }

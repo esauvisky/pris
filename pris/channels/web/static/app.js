@@ -386,10 +386,12 @@ async function errorDetail(r) {
 }
 
 // Every request of a visitor who has a session. A 401 means the session is gone (an admin signed this
-// device out): the page starts over at the name prompt, and the caller never resumes.
-async function call(url, options) {
+// device out): the page starts over at the name prompt, and the caller never resumes. A send says with giveBack
+// how its message returns to the composer first.
+async function call(url, options, giveBack = () => {}) {
   const r = await fetch(url, options);
   if (r.status === 401) {
+    await giveBack();
     location.reload();
     return new Promise(() => {});
   }
@@ -1767,6 +1769,12 @@ function adoptDraft(id) {
   changeTray(to, () => moved);
 }
 
+// A message the server did not take goes back to the draft it left, ahead of what was written there since.
+async function takeBack(key, text, items) {
+  editDraft(key, (now) => [text, now].filter((part) => part !== "").join("\n"));
+  await changeTray(key, (held) => [...items, ...held]);
+}
+
 // There is something to send and all of it is here: the conversation loaded, its tray read, no file still on its way.
 function canSend() {
   return opening === null && trayKey === draftKey() && ![...attaching].some((batch) => batch.key === trayKey)
@@ -1926,15 +1934,23 @@ async function editQueued(item) {
 }
 
 // Holds a message on the server for when the running turn ends.
-async function queueMessage(question, images, files) {
+async function queueMessage(question, images, files, giveBack) {
   const turn = stream.turn;
   const conversationId = current;
-  const r = await callAfterEffort("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: conversationId, message: question, images, files, queue: true }),
-  });
+  let r;
+  try {
+    r = await callAfterEffort("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: conversationId, message: question, images, files, queue: true }),
+    }, giveBack);
+  } catch (err) {
+    giveBack();
+    turn.fail("Request failed", String(err));
+    throw err;
+  }
   if (!r.ok) {
+    giveBack();
     turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
     return;
   }
@@ -1967,7 +1983,12 @@ async function follow(r, mine) {
       const ev = JSON.parse(buffer.slice(0, i).replace(/^data: /, ""));
       buffer = buffer.slice(i + 2);
       if (ev.type === "ping") continue;
-      if (ev.type === "queue") { renderQueue(ev.items); continue; }
+      if (ev.type === "queue") {
+        renderQueue(ev.items);
+        // A stop before the turn took a steered message holds it in the queue.
+        for (const item of ev.items) if (item.held) dropSteering(item.text);
+        continue;
+      }
       if (ev.type === "conversation") {
         // A command moved this chat to another conversation (/new, /resume): the thread still holds the
         // previous one's turns, whose seqs mean nothing there. Show the new one instead of this response.
@@ -1990,6 +2011,7 @@ async function follow(r, mine) {
         continue;
       }
       if (ev.type === "user" && mine.turn.asked) {
+        dropSteering(ev.text);
         mine.turn.abandon();
         collapseAll();
         mine.turn = new Turn(ev.text, ev.at * 1000);
@@ -2013,7 +2035,7 @@ function visible() {
 
 // The turn runs on the server whether or not this page is connected: when the stream ends early,
 // reload the conversation once the page is visible again and pick the turn up where it is.
-async function watch(r, turn, controller) {
+async function watch(r, turn, controller, giveBack = () => {}) {
   const mine = { controller, turn };
   stream = mine;
   setStopEscalated(turn.stopping);
@@ -2023,11 +2045,17 @@ async function watch(r, turn, controller) {
   stream = null;
   syncComposer();
   turn = mine.turn;
-  if (turn.done) { setBusy(false); return; }
+  if (turn.done) {
+    // What the turn neither took nor left in the queue is in its history, or gone with its failure's note.
+    for (const card of thread.querySelectorAll(".steering")) card.remove();
+    setBusy(false);
+    return;
+  }
   if (current === null) {
     turn.finish(Date.now() - turn.started);
     turn.fail("Connection lost", "Try again.");
     setBusy(false);
+    giveBack();
     return;
   }
   turn.status("Reconnecting");
@@ -2043,7 +2071,8 @@ async function watch(r, turn, controller) {
   }
 }
 
-async function ask(question, images, files) {
+async function ask(question, images, files, giveBack = () => {}) {
+  const conversationId = current;
   setBusy(true);
   if (body.classList.contains("empty")) transition(() => setEmpty(false));
   collapseAll();
@@ -2056,38 +2085,79 @@ async function ask(question, images, files) {
     r = await callAfterEffort("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ conversation_id: current, message: question, images, files }),
+      body: JSON.stringify({ conversation_id: conversationId, message: question, images, files }),
       signal: controller.signal,
-    });
+    }, giveBack);
   } catch (err) {
+    giveBack();
     turn.finish(Date.now() - turn.started);
     turn.fail("Request failed", String(err));
-    setBusy(false);
+    if (turn.el.isConnected) setBusy(false);
     throw err;
   }
   if (!r.ok) {
+    giveBack();
     turn.finish(Date.now() - turn.started);
     turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
-    setBusy(false);
+    if (turn.el.isConnected) setBusy(false);
     return;
   }
-  await watch(r, turn, controller);
+  // The page moved on while the message was on its way: it was taken, and shows where it was sent.
+  if (!turn.el.isConnected) {
+    turn.finish(0);
+    controller.abort();
+    if (conversationId !== null && current === conversationId) await openConversation(current);
+    return;
+  }
+  await watch(r, turn, controller, giveBack);
+}
+
+// A message sent into the running turn is in the thread at once, dashed until the turn takes it.
+function showSteering(text, images, files) {
+  const card = document.createElement("div");
+  card.className = "steering";
+  card.dataset.text = text; // what its user event, or its row in the queue, will say
+  const words = document.createElement("p");
+  words.textContent = said(text, images.length, files);
+  const note = document.createElement("span");
+  note.textContent = "Goes into this turn";
+  card.append(words, note);
+  thread.append(card);
+  scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+  return card;
+}
+
+function dropSteering(text) {
+  const card = [...thread.querySelectorAll(".steering")].find((c) => c.dataset.text === text);
+  if (card !== undefined) card.remove();
 }
 
 // The running turn's stream shows the message as its own turn once the agent takes it. The answer to a
 // steer is the conversation frame alone. Anything after that frame means the turn had already ended when
 // the message arrived and the server started a new one: it is loaded like any running conversation.
-async function steer(question, images, files) {
+async function steer(question, images, files, giveBack) {
   const turn = stream.turn;
+  const conversationId = current;
   turn.status("Steering");
+  const card = showSteering(question, images, files);
   const controller = new AbortController();
-  const r = await callAfterEffort("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: current, message: question, images, files }),
-    signal: controller.signal,
-  });
+  let r;
+  try {
+    r = await callAfterEffort("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: conversationId, message: question, images, files }),
+      signal: controller.signal,
+    }, giveBack);
+  } catch (err) {
+    card.remove();
+    giveBack();
+    turn.fail("Request failed", String(err));
+    throw err;
+  }
   if (!r.ok) {
+    card.remove();
+    giveBack();
     turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
     return;
   }
@@ -2101,6 +2171,7 @@ async function steer(question, images, files) {
     if (end >= 0 && end + 2 < received.length) break;
   }
   controller.abort();
+  if (current !== conversationId) return;
   // Detach the finished stream before reloading so its watch() does not also trigger openConversation.
   detach();
   await openConversation(current);
@@ -2109,7 +2180,7 @@ async function steer(question, images, files) {
 // A slash command sent while a turn runs is answered beside it, as a turn of its own: the running turn's
 // stream and the busy state stay as they are. Command replies are not stored, so steer()'s reload would
 // lose the reply.
-async function command(question, images = [], files = []) {
+async function command(question, images = [], files = [], giveBack = () => {}) {
   const turn = new Turn(question, Date.now());
   if (COMMAND_RE.test(question)) turn.el.dataset.command = "1";
   turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -2119,22 +2190,30 @@ async function command(question, images = [], files = []) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_id: current, message: question, images, files }),
-    });
+    }, giveBack);
   } catch (err) {
+    giveBack();
     turn.finish(Date.now() - turn.started);
     turn.fail("Request failed", String(err));
     throw err;
   }
   if (!r.ok) {
+    giveBack();
     turn.finish(Date.now() - turn.started);
     turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
+    return;
+  }
+  // The page moved on: what a reply says belongs to the conversation that was left.
+  if (!turn.el.isConnected) {
+    turn.finish(0);
+    await r.body.cancel();
     return;
   }
   await follow(r, { turn });
   turn.abandon(); // does nothing after a result: only a reply cut short is marked
 }
 
-async function submitQuestionAnswer(qid, rawAnswer, turn) {
+async function submitQuestionAnswer(qid, rawAnswer, turn, giveBack = () => {}) {
   const answer = rawAnswer.trim();
   if (!answer) return;
   turn.setQuestionControlsDisabled(qid, true);
@@ -2145,13 +2224,15 @@ async function submitQuestionAnswer(qid, rawAnswer, turn) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ answer }),
-    });
+    }, giveBack);
   } catch (err) {
+    giveBack();
     turn.setQuestionControlsDisabled(qid, false);
     turn.setQuestionError(qid, String(err));
     throw err;
   }
   if (!r.ok) {
+    giveBack();
     const detail = await errorDetail(r);
     if (r.status !== 409) turn.setQuestionControlsDisabled(qid, false);
     turn.setQuestionError(qid, detail || `HTTP ${r.status}`);
@@ -2811,6 +2892,9 @@ async function loadCommands() {
   commands = await r.json();
   syncMenu();
 }
+
+// The server's COMMAND_RE for /retry, which takes no attachments of its own.
+const RETRY_RE = /^\/retry(?:@\S+)?(?:\s|$)/i;
 
 // The server's COMMAND_RE for /fork, which takes attachments along to the copy.
 const FORK_RE = /^\/fork(?:@\S+)?(?:\s|$)/i;
@@ -3611,6 +3695,10 @@ form.onsubmit = (e) => {
     return;
   }
   if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
+  if (attachments.length > 0 && RETRY_RE.test(q)) {
+    pasteNote("/retry keeps the attachments of your last prompt. Remove the new ones.");
+    return;
+  }
   const key = draftKey();
   const sent = attachments;
   localStorage.removeItem(key);
@@ -3624,11 +3712,12 @@ form.onsubmit = (e) => {
   renderTray();
   const isCommand = images.length === 0 && files.length === 0 && COMMAND_RE.test(q);
   const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
-  if (!busy || stream === null) ask(q, images, files);
-  else if (isCommand || FORK_RE.test(q)) command(q, images, files); // /fork never steers the running turn
-  else if (e.submitter === queueBtn) queueMessage(q, images, files);
-  else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn);
-  else steer(q, images, files);
+  const giveBack = () => takeBack(key, q, sent);
+  if (!busy || stream === null) ask(q, images, files, giveBack);
+  else if (isCommand || FORK_RE.test(q)) command(q, images, files, giveBack); // /fork never steers the running turn
+  else if (e.submitter === queueBtn) queueMessage(q, images, files, giveBack);
+  else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn, giveBack);
+  else steer(q, images, files, giveBack);
   focusPrompt();
 };
 stopBtn.onclick = stopTurn;
@@ -3932,9 +4021,9 @@ function cycleEffort() {
 
 // For what runs or shows a model or an effort: it follows the Alt+T presses and picks made before it. The options, and the conversation
 // they name, are those of the moment of the call.
-async function callAfterEffort(url, options) {
+async function callAfterEffort(url, options, giveBack) {
   await effortSet;
-  return call(url, options);
+  return call(url, options, giveBack);
 }
 
 // A pick changes what the next turn runs on and nothing else: the command's reply is not drawn. The picker stays

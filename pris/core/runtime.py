@@ -61,6 +61,9 @@ class Run:
         self.active_tasks: dict[str, dict] = {}
         # Live text deltas for a consumer that speaks the reply while it is generated. Never stored.
         self.delta_queues: list[asyncio.Queue] = []
+        # User events of the messages steered in from the web chat, and what a stop found the turn had not taken.
+        self.web_steered: list[dict] = []
+        self.dropped: list[tuple[str, list[dict], dict]] = []
         # The delivery of the queued message that goes after this turn, and this turn's last event seq. Both are
         # set when the turn ends with such a message waiting: followers must not read into the next turn.
         self.next: asyncio.Task | None = None
@@ -305,6 +308,8 @@ async def stop_turn(conversation_id: str) -> bool:
         run.cancel()
         await asyncio.wait({run.task}, timeout=2.0)
         return True
+    # stop() empties it; _hold_untaken gets what was there.
+    run.dropped = list(run.turn.pending)
     try:
         await asyncio.wait_for(run.turn.stop(), timeout=1.0)
     except Exception as e:
@@ -726,6 +731,24 @@ def _log_failure(task: asyncio.Task) -> None:
         log.error("Turn crashed", exc_info=exc)
 
 
+def _hold_untaken(conversation_id: str, run: Run) -> None:
+    """A stopped turn drops what was steered into it and not taken yet. The web chat emptied its composer of it, so
+    it waits like any message a stop holds. Telegram still shows what was typed there."""
+    # pending too: a message steered in while the turn was starting reaches it after the stop.
+    untaken = [
+        (prompt, user_event) for prompt, _, user_event in run.dropped + run.turn.pending
+        if any(user_event is typed for typed in run.web_steered)
+    ]
+    for prompt, user_event in untaken:
+        db.add_queued(
+            conversation_id, user_id=run.turn.actor.user_id, source="web", chat_key=f"web:{run.turn.actor.user_id}",
+            own_chat=run.turn.own_chat, prompt=prompt, user_event=user_event,
+        )
+    if untaken:
+        run.dropped, run.web_steered = [], []
+        db.hold_queue(conversation_id)
+
+
 def _store_failure(conversation_id: str, run: Run, message: str) -> None:
     # Messages steered into the turn that it never took are part of the history too.
     for _, _, user_event in run.turn.pending:
@@ -817,6 +840,9 @@ async def _drive(conversation_id: str, run: Run) -> None:
                     if new_files:
                         db.append_event(conversation_id, {"type": "out_files", "files": [n for n, _ in new_files]})
                 seq = db.append_event(conversation_id, event)
+                # Before the followers hear of the result: they read the queue then.
+                if etype == "result" and run.stop_requested:
+                    _hold_untaken(conversation_id, run)
                 if etype == "tool_use" and event["name"] in _WATCHED_TOOLS:
                     active_ask_user.add(event["id"])
                     if question_watcher is None or question_watcher.done():
@@ -896,6 +922,9 @@ async def _drive(conversation_id: str, run: Run) -> None:
             for queue in run.delta_queues:
                 queue.put_nowait(None)
             db.cancel_pending_questions_for_conversation(conversation_id)
+            # A stopped turn that was cancelled or failed had no result to do this at.
+            if run.stop_requested:
+                _hold_untaken(conversation_id, run)
             # Followers run only after this task ends, so they see the entry gone either way. Notifying first
             # wakes them even when the delete raises, which it does if two runs were registered under one id.
             run.notify()
@@ -1035,6 +1064,8 @@ async def start_or_steer(
         if db.cancel_pending_questions_for_conversation(conversation_id):
             run.notify()
         # The user event is stored when the agent takes the message.
+        if source == "web":
+            run.web_steered.append(stored_user)
         await run.turn.steer(prompt, images, stored_user)
         return Started(conversation_id, after, True, out_before, run.turn.profile.model, run.turn.profile.effort)
 
