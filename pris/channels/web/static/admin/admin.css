@@ -1023,7 +1023,7 @@ body.wide .save-bar { right: 24px; }
 .tx-foot { font-size: .8125rem; font-style: italic; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .tx-question { padding: 10px 12px; border-radius: var(--r-ctl); background: var(--d1); display: grid; gap: 8px; }
 .tx-question-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.tx-question-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tx-question-text { overflow-wrap: anywhere; }
 .tx-question-answer { font-weight: 600; overflow-wrap: anywhere; }
 .admin-body .answer { font-size: .9375rem; }
 

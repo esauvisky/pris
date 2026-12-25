@@ -49,8 +49,8 @@ const RASTER = /^image\/(png|jpeg|webp|gif)$/;
 // The server's own test for a slash command: pris.core.commands.COMMAND_RE (with no attachments).
 const COMMAND_RE = /^\/[A-Za-z0-9_]+(?:@\S+)?(?:\s|$)/;
 
-function markdown(text) {
-  const html = DOMPurify.sanitize(marked.parse(text));
+function markdown(text, options) {
+  const html = DOMPurify.sanitize(marked.parse(text, options));
   const holder = document.createElement("div");
   holder.innerHTML = html;
   for (const table of holder.querySelectorAll("table")) {
@@ -105,6 +105,22 @@ function markdown(text) {
     (host !== null ? host : a).after(frame);
   }
   return holder.innerHTML;
+}
+
+// A question card's text is mostly plain: a line break is kept, and <name> (a placeholder) and __DEV__ (a name)
+// show as typed.
+const QUESTION_MD = {
+  breaks: true,
+  walkTokens(token) {
+    if (token.type === "html" || (token.type === "strong" && token.raw.startsWith("__"))) {
+      Object.assign(token, { type: "text", text: token.raw.trimEnd(), tokens: undefined });
+    }
+  },
+};
+
+// An option label: only what fits inside a line, and no links, since it names the option's button.
+function inlineMarkdown(text) {
+  return DOMPurify.sanitize(marked.parseInline(text.replace(/\s+/g, " "), QUESTION_MD), { ALLOWED_TAGS: ["strong", "em", "del", "code"], ALLOWED_ATTR: [] });
 }
 
 // kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
@@ -807,9 +823,9 @@ class Turn {
     statusEl.className = "question-status";
     head.append(badgeEl, statusEl);
 
-    const textEl = document.createElement("p");
-    textEl.className = "question-text";
-    textEl.textContent = ev.question;
+    const textEl = document.createElement("div");
+    textEl.className = "question-text question-md";
+    textEl.innerHTML = markdown(ev.question, QUESTION_MD);
     card.append(head, textEl);
 
     const interactive = this.live && !this.done;
@@ -822,28 +838,37 @@ class Turn {
       optionsWrap.classList.toggle("multi", multi);
       const sendPicked = document.createElement("button");
       const pickedLabels = () => [...optionsWrap.querySelectorAll(".choice.picked")].map((b) => b.dataset.label);
-      for (const raw of ev.options) {
+      for (const [i, raw] of ev.options.entries()) {
         // ...and list their options as plain labels.
         const opt = typeof raw === "string" ? { label: raw, description: "" } : raw;
+        // The button holds the label and is stretched over the whole choice; the description is its sibling,
+        // so that a link in it is followed without picking the option.
+        const choice = document.createElement("div");
+        choice.className = "choice";
+        choice.dataset.label = opt.label;
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "choice";
-        btn.dataset.label = opt.label;
+        btn.className = "choice-pick";
         const name = document.createElement("span");
         name.className = "choice-label";
-        name.textContent = opt.label;
+        name.innerHTML = inlineMarkdown(opt.label);
         btn.append(name);
+        choice.append(btn);
         if (opt.description) {
-          const desc = document.createElement("span");
-          desc.className = "choice-desc";
-          desc.textContent = opt.description;
-          btn.append(desc);
+          const desc = document.createElement("div");
+          desc.className = "choice-desc question-md";
+          desc.id = `choice-desc-${ev.id}-${i}`;
+          desc.innerHTML = markdown(opt.description, QUESTION_MD);
+          // No chart frame inside a choice: a linked chart opens from its link.
+          for (const frame of desc.querySelectorAll(".embed")) frame.remove();
+          btn.setAttribute("aria-describedby", desc.id);
+          choice.append(desc);
         }
         btn.disabled = !interactive;
         if (multi) {
           btn.setAttribute("aria-pressed", "false");
           btn.onclick = () => {
-            btn.setAttribute("aria-pressed", String(btn.classList.toggle("picked")));
+            btn.setAttribute("aria-pressed", String(choice.classList.toggle("picked")));
             const n = pickedLabels().length;
             sendPicked.disabled = n === 0;
             sendPicked.textContent = n === 0 ? "Send" : `Send (${n})`;
@@ -851,7 +876,7 @@ class Turn {
         } else {
           btn.onclick = () => submitQuestionAnswer(ev.id, opt.label, this);
         }
-        optionsWrap.append(btn);
+        optionsWrap.append(choice);
       }
       if (multi) {
         sendPicked.type = "button";
@@ -892,6 +917,8 @@ class Turn {
     errEl.hidden = true;
 
     card.append(customForm, answerEl, errEl);
+    // Following a link must not leave the question behind.
+    for (const a of card.querySelectorAll("a[href]")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
     box.append(card);
     box.hidden = false;
 
@@ -919,7 +946,7 @@ class Turn {
     const rec = this.questions.get(qid);
     if (rec === undefined) throw new Error(`unknown question ${qid}`);
     if (rec.optionsWrap !== null) {
-      for (const b of rec.optionsWrap.querySelectorAll("button")) b.disabled = disabled;
+      for (const b of rec.optionsWrap.querySelectorAll(".choice-pick, .picked-send")) b.disabled = disabled;
     }
     rec.inputEl.disabled = disabled;
     rec.sendBtn.disabled = disabled;
@@ -950,7 +977,11 @@ class Turn {
         for (const b of rec.optionsWrap.querySelectorAll(".picked-send")) b.hidden = true;
       }
       if (answer !== null) {
-        rec.answerEl.textContent = answer;
+        // Picked labels show as on their buttons; a typed answer shows as typed.
+        const labels = [...rec.card.querySelectorAll(".choice")].map((c) => c.dataset.label);
+        const parts = answer.split("; ");
+        if (parts.every((part) => labels.includes(part))) rec.answerEl.innerHTML = parts.map(inlineMarkdown).join("; ");
+        else rec.answerEl.textContent = answer;
         rec.answerEl.hidden = false;
       }
     } else if (status === "cancelled") {

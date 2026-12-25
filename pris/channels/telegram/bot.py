@@ -21,6 +21,7 @@ from aiogram.methods import (
     SendDocument,
     SendMessage,
     SendPhoto,
+    SendRichMessage,
     SendVoice,
     SetMySettings,
     TelegramMethod,
@@ -32,6 +33,7 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputRichMessage,
     LinkPreviewOptions,
     Message,
     ReplyParameters,
@@ -41,7 +43,9 @@ from aiogram.utils.chat_action import ChatActionSender
 
 from pris.channels.telegram.format import (
     MAX_TG_LEN,
+    answer_markdown,
     clip,
+    one_line,
     pieces,
     reply_plain,
     send_answer,
@@ -169,6 +173,11 @@ async def _open_topic(bot: Bot, cfg: Config, msg: Message, title_source: str) ->
     return tid, title
 
 
+def _formatted(text: str) -> str:
+    """Text of a question as Telegram Rich Markdown, formatted like an answer."""
+    return "\n\n".join(answer_markdown(text))
+
+
 async def _send_question_msg(
     bot: Bot,
     chat_id: int,
@@ -184,9 +193,10 @@ async def _send_question_msg(
     if options:
         # Buttons cut long labels: every option is written out numbered, and its button is its number.
         markup = _question_markup(qid, len(options), multi, set())
-        listing = "\n".join(
-            f"<b>{idx + 1}.</b> {html.escape(opt['label'], quote=False)}"
-            + (f"\n<i>{html.escape(opt['description'], quote=False)}</i>" if opt["description"] else "")
+        # Two spaces before a line break keep it in Markdown.
+        listing = "  \n".join(
+            f"**{idx + 1}.** {_formatted(one_line(opt['label']))}"
+            + (f"  \n<i>{_formatted(one_line(opt['description']))}</i>" if opt["description"] else "")
             for idx, opt in enumerate(options)
         )
         listing += "\n\n"
@@ -197,15 +207,14 @@ async def _send_question_msg(
         )
     else:
         footer = "<i>Reply with your answer.</i>"
-    text = f"<b>Question</b>\n{html.escape(clip(question, MAX_TG_LEN - 1000), quote=False)}\n\n{listing}{footer}"
+    text = f"**Question**\n\n{_formatted(clip(question, MAX_TG_LEN - 1000))}\n\n{listing}{footer}"
     try:
         sent = await send_api(
             bot,
-            SendMessage(
+            SendRichMessage(
                 chat_id=chat_id,
                 message_thread_id=topic_id,
-                text=text,
-                parse_mode="HTML",
+                rich_message=InputRichMessage(markdown=text, skip_entity_detection=True),
                 reply_markup=markup,
             ),
         )
@@ -246,21 +255,19 @@ async def _edit_question_msg(bot: Bot, qid: str, status: str, answer: str | None
     if info is None:
         return
     chat_id, message_id, question = info
-    q_text = html.escape(clip(question, MAX_TG_LEN - 600), quote=False)
+    q_text = _formatted(clip(question, MAX_TG_LEN - 600))
     if status == "answered":
-        ans_text = html.escape(clip(answer, 500), quote=False)
-        text = f"<b>Question</b>\n{q_text}\n\n→ {ans_text}"
+        text = f"**Question**\n\n{q_text}\n\n→ {_formatted(clip(answer, 500))}"
     else:
         label = "(timed out)" if status == "timeout" else "(cancelled)"
-        text = f"<b>Question</b>\n{q_text}\n\n<i>{label}</i>"
+        text = f"**Question**\n\n{q_text}\n\n<i>{label}</i>"
     try:
         await send_api(
             bot,
             EditMessageText(
                 chat_id=chat_id,
                 message_id=message_id,
-                text=text,
-                parse_mode="HTML",
+                rich_message=InputRichMessage(markdown=text, skip_entity_detection=True),
                 reply_markup=None,
             ),
         )

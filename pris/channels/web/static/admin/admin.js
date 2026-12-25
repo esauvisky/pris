@@ -208,8 +208,25 @@ function renderDiffPre(diffText) {
   return pre;
 }
 
-function renderMarkdown(text, convId) {
-  const html = DOMPurify.sanitize(marked.parse(text));
+// A question's text is mostly plain: a line break is kept, and <name> and __DEV__ show as typed, as in the chat.
+const QUESTION_MD = {
+  breaks: true,
+  walkTokens(token) {
+    if (token.type === "html" || (token.type === "strong" && token.raw.startsWith("__"))) {
+      Object.assign(token, { type: "text", text: token.raw.trimEnd(), tokens: undefined });
+    }
+  },
+};
+
+// The chip of a question's option: its label with inline formatting only.
+function optionChip(label, title) {
+  const chip = el("span", { className: "choice", "data-label": label, title });
+  chip.innerHTML = DOMPurify.sanitize(marked.parseInline(label.replace(/\s+/g, " "), QUESTION_MD), { ALLOWED_TAGS: ["strong", "em", "del", "code"], ALLOWED_ATTR: [] });
+  return chip;
+}
+
+function renderMarkdown(text, convId, options) {
+  const html = DOMPurify.sanitize(marked.parse(text, options));
   const holder = document.createElement("div");
   holder.innerHTML = html;
   // Code blocks get a copy button. The clipboard API exists only in a secure context (https or localhost).
@@ -4657,16 +4674,18 @@ function buildTranscript(convId, events) {
           const optionsWrap = ev.options !== null && ev.options.length > 0
             // Question events stored before options had descriptions list plain labels.
             ? el("div", { className: "choices" }, ev.options.map((opt) => typeof opt === "string"
-              ? el("span", { className: "choice", textContent: opt })
-              : el("span", { className: "choice", title: opt.description, textContent: opt.label })))
+              ? optionChip(opt)
+              : optionChip(opt.label, opt.description)))
             : null;
           const multiNote = "multi" in ev && ev.multi ? el("div", { className: "muted", style: "font-size:.78rem", textContent: "Several may be picked." }) : null;
           const answerEl = el("div", { className: "tx-question-answer", hidden: true });
+          const textEl = el("div", { className: "tx-question-text question-md" });
+          textEl.innerHTML = renderMarkdown(ev.question, convId, QUESTION_MD);
           const card = el(
             "div",
             { className: "tx-question" },
             el("div", { className: "tx-question-head" }, badge("Question", "accent"), statusEl),
-            el("div", { className: "tx-question-text", textContent: ev.question }),
+            textEl,
             optionsWrap,
             multiNote,
             answerEl,
@@ -4699,10 +4718,14 @@ function buildTranscript(convId, events) {
             if (rec.optionsWrap !== null) {
               for (const chip of rec.optionsWrap.children) {
                 // A multi-select answer is its labels joined with "; ".
-                chip.classList.toggle("active", ev.answer.split("; ").includes(chip.textContent));
+                chip.classList.toggle("active", ev.answer.split("; ").includes(chip.dataset.label));
               }
             }
-            rec.answerEl.textContent = ev.answer;
+            // Picked labels show as on their chips; a typed answer shows as typed.
+            const chips = rec.optionsWrap === null ? [] : [...rec.optionsWrap.children];
+            const picked = ev.answer.split("; ").map((part) => chips.find((chip) => chip.dataset.label === part));
+            if (picked.every((chip) => chip !== undefined)) rec.answerEl.innerHTML = picked.map((chip) => chip.innerHTML).join("; ");
+            else rec.answerEl.textContent = ev.answer;
             rec.answerEl.hidden = false;
           }
           break;

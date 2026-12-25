@@ -270,16 +270,43 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .questions { display: grid; gap: 10px; margin: 10px 0 12px; }
 .question-card { padding: 12px 14px; border-radius: var(--r-panel); background: var(--d1); border: 1px solid var(--d1-line); display: grid; gap: 10px; }
 .question-card[data-state="pending"] { background: var(--white); border: 1.5px solid var(--magenta); }
-.question-options .choice { display: inline-flex; flex-direction: column; align-items: flex-start; text-align: left; }
+.question-options .choice { position: relative; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+/* the button is the label, stretched over the whole choice; a link in the description lies above it */
+.choice-pick { padding: 0; border: 0; background: none; text-align: left; }
+.choice-pick::after { content: ""; position: absolute; inset: 0; }
+.choice-pick:disabled { cursor: default; }
+.choice-pick:focus-visible { outline: none; }
+.choice:has(> .choice-pick:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice-desc a { position: relative; z-index: 1; }
+.choice-desc .copy-btn { z-index: 1; }
+.choice-desc pre { white-space: pre-wrap; }
 .question-options .choice-desc { font-size: .75rem; font-weight: 400; line-height: 1.35; color: var(--muted); max-width: 22rem; white-space: normal; }
 .question-options .choice.picked .choice-desc { color: inherit; opacity: .85; }
-.question-options.multi .choice[aria-pressed="true"] .choice-label::before { content: "✓ "; }
+.question-options.multi .choice-pick[aria-pressed="true"] .choice-label::before { content: "✓ "; }
 .question-options .picked-send { align-self: center; }
 .question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .question-badge { font-size: .8125rem; font-weight: 700; color: var(--ink-soft); }
 .question-card[data-state="pending"] .question-badge { color: var(--magenta); }
 .question-status { font-size: .8125rem; font-style: italic; color: var(--ink-soft); }
-.question-text { margin: 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-text { line-height: 1.5; overflow-wrap: anywhere; }
+/* markdown of a question and of an option's description */
+.question-md { min-width: 0; max-width: 100%; }
+/* pre-wrap keeps the line breaks of HTML that shows as typed */
+.question-md p { margin: 0 0 .6em; white-space: pre-wrap; }
+.question-md :is(ul, ol, blockquote, pre, .code-wrap, .table-scroll) { margin: 0 0 .6em; }
+.question-md :is(ul, ol) { padding-left: 1.35em; }
+.question-md :is(h1, h2, h3, h4, h5, h6) { margin: .6em 0 .3em; font-size: 1em; font-weight: 700; }
+.question-md a { color: inherit; font-weight: 600; text-decoration-color: var(--ctl-line); }
+.question-md blockquote { padding-left: 1em; border-left: 1px solid var(--ctl-line); font-style: italic; }
+.question-md code, .choice-label code, .question-answer code { font-family: var(--mono); font-size: .84em; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); padding: .08em .35em; }
+.question-md pre { padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--code-bg); overflow-x: auto; }
+.question-md .code-wrap > pre { margin: 0; }
+.question-md pre code { background: none; border: 0; padding: 0; }
+.question-md table { border-collapse: collapse; min-width: 100%; }
+.question-md :is(th, td) { padding: 4px 8px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+.question-md img { max-width: 100%; height: auto; border-radius: var(--r-ctl); }
+.question-md > :first-child { margin-top: 0; }
+.question-md > :last-child { margin-bottom: 0; }
 .question-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .question-custom { display: flex; gap: 8px; align-items: center; }
 .question-input, .sheet input {
@@ -395,7 +422,7 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .answer td + td, .answer th + th { border-left: 1px solid var(--rule); }
 .answer blockquote { margin: 0 0 1em; padding: .1em 0 .1em 1em; border-left: 1px solid var(--ctl-line); font-style: italic; color: var(--ink-soft); }
 .answer hr { border: 0; border-top: 1px solid var(--rule); margin: 1.4em 0; }
-.answer .embed { display: block; width: 100%; height: min(70vh, 560px); margin: 0 0 1em; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--white); }
+.answer .embed, .question-md .embed { display: block; width: 100%; height: min(70vh, 560px); margin: 0 0 1em; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--white); }
 .answer img { max-width: 100%; height: auto; border-radius: var(--r-ctl); box-shadow: 0 0 0 1px var(--rule); }
 .tool-shots, .outputs { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
 .tool-shots img { width: 72px; height: 72px; object-fit: cover; border-radius: var(--r-ctl); box-shadow: 0 0 0 1px var(--rule); }
@@ -422,7 +449,7 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
   transition: border-color .15s var(--ease-out), background-color .15s var(--ease-out), opacity .15s;
 }
 .choice.active, .choice.picked { border-color: var(--ink); background: var(--d2); font-weight: 600; }
-.choice:disabled { opacity: .55; cursor: default; }
+.choice:disabled, .choice:has(> .choice-pick:disabled) { opacity: .55; cursor: default; }
 
 /* brain diff */
 .notice { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--r-ctl); border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--warn-ink); font-size: .875rem; white-space: pre-line; }
@@ -542,7 +569,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
 @media (hover: hover) {
   #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
   #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover { background: var(--hover); }
-  .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
+  .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
   #attach:hover:not(:disabled), #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
   .edit-btn { opacity: 0; }
