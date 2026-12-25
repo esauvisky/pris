@@ -1902,13 +1902,32 @@ function setEmpty(empty) {
   measureDock();
 }
 
+// Scrolls to a new turn. The page is often too short for it to reach the top at first: the scroll goes on as the turn
+// and the composer (Stop, Queue) grow, until it does or the person takes over.
+let scrollingTo = null;
+function scrollToTurn(turn) {
+  scrollingTo = turn.el;
+  goOnScrolling();
+}
+function goOnScrolling() {
+  if (scrollingTo === null) return;
+  const page = document.documentElement;
+  const top = scrollY + scrollingTo.getBoundingClientRect().top - parseFloat(getComputedStyle(scrollingTo).scrollMarginTop);
+  scrollingTo.scrollIntoView({ block: "start", behavior: "smooth" });
+  if (top <= page.scrollHeight - innerHeight) scrollingTo = null;
+}
+for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+  window.addEventListener(type, () => { scrollingTo = null; }, { passive: true, capture: true });
+}
+
 function measureDock() {
   if (dock.offsetHeight === dockHeight) return;
   const page = document.documentElement;
   const following = page.scrollHeight - scrollY - innerHeight < FOLLOW_PX; // asked before the padding changes
   dockHeight = dock.offsetHeight;
   page.style.setProperty("--dock-h", `${dockHeight}px`);
-  if (following) scrollTo({ top: page.scrollHeight, behavior: "instant" });
+  if (scrollingTo !== null) goOnScrolling();
+  else if (following) scrollTo({ top: page.scrollHeight, behavior: "instant" });
 }
 
 function fitInput() {
@@ -2325,7 +2344,7 @@ async function follow(r, mine) {
         mine.turn = new Turn(ev.text, ev.at * 1000);
         setStopEscalated(false);
         syncComposer();
-        if (show) mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+        if (show) scrollToTurn(mine.turn);
       }
       if (ev.type === "result") restedAt = endOnScreen() ? window.scrollY : null;
       mine.turn.render(ev);
@@ -2389,7 +2408,7 @@ async function ask(question, images, files, giveBack = () => {}) {
   collapseAll();
   const turn = new Turn(question === "" ? said("", images.length, files) : question, Date.now());
   if (images.length === 0 && files.length === 0 && COMMAND_RE.test(question)) turn.el.dataset.command = "1";
-  turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+  scrollToTurn(turn);
   const controller = new AbortController();
   let r;
   try {
@@ -2495,7 +2514,7 @@ async function steer(question, images, files, giveBack) {
 async function command(question, images = [], files = [], giveBack = () => {}) {
   const turn = new Turn(question, Date.now());
   if (COMMAND_RE.test(question)) turn.el.dataset.command = "1";
-  turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+  scrollToTurn(turn);
   let r;
   try {
     r = await callAfterEffort("/api/chat", {
@@ -2620,7 +2639,7 @@ async function editTurn(turn, message) {
   stopBtn.hidden = false;
   collapseAll();
   const nextTurn = new Turn(message, Date.now());
-  nextTurn.el.scrollIntoView({ block: "start", behavior: "smooth" });
+  scrollToTurn(nextTurn);
   await watch(r, nextTurn, controller);
 }
 
@@ -5099,6 +5118,7 @@ function noteThreadEnd() {
 }
 window.addEventListener("scroll", noteThreadEnd, { passive: true });
 new ResizeObserver(noteThreadEnd).observe(thread, { box: "border-box" });
+new ResizeObserver(goOnScrolling).observe(thread, { box: "border-box" });
 let viewHeight = window.innerHeight;
 window.addEventListener("resize", () => {
   const before = viewHeight;
