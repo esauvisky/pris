@@ -4177,8 +4177,7 @@ function railRow(c, old) {
   const openTab = () => window.open(`/c/${c.id}`, "_blank");
   b.onclick = (e) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey) { openTab(); return; }
-    // The open conversation, with a turn followed live or an editor open, would lose them by being read again.
-    if (c.id === current && opening === null && (busy || editingTurn !== null)) { closeNav(); return; }
+    if (c.id === current) closeNav(); // reading it again leaves the drawer alone
     openConversation(c.id);
   };
   b.onauxclick = (e) => { if (e.button === 1) openTab(); };
