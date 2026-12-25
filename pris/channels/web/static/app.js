@@ -2256,6 +2256,7 @@ async function queueMessage(question, images, files, giveBack) {
 async function follow(r, mine) {
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
+  let restedAt = null; // where a reader at the end stood as the turn answered, which put the end below the screen
   for (;;) {
     let chunk;
     try {
@@ -2303,14 +2304,17 @@ async function follow(r, mine) {
         dropSteering(ev.text);
         mine.turn.abandon();
         // Sent from this page, or from elsewhere to a reader at the end with no editor open: the view goes to it.
-        // Anybody else stays where they read, and the new turn waits below.
-        const show = sentHere.delete(ev.text) || (editingTurn === null && endOnScreen());
-        if (show) collapseAll();
+        // Anybody else stays where they read, and the new turn waits below. Only a message of this page folds the
+        // turns before it, as sending one does.
+        const sent = sentHere.delete(ev.text);
+        const show = sent || (editingTurn === null && (endOnScreen() || window.scrollY === restedAt));
+        if (sent) collapseAll();
         mine.turn = new Turn(ev.text, ev.at * 1000);
         setStopEscalated(false);
         syncComposer();
         if (show) mine.turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
       }
+      if (ev.type === "result") restedAt = endOnScreen() ? window.scrollY : null;
       mine.turn.render(ev);
     }
   }
@@ -5074,9 +5078,6 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   shortcut.run(e);
 });
-// Whatever changes the composer's height: what it holds, or the buttons a running turn brings. A frame later, or the thread's observers would be
-// resized from within this one's round.
-new ResizeObserver(() => requestAnimationFrame(measureDock)).observe(dock, { box: "border-box" });
 // The phone keyboard (index.html has it resize the page) and a smaller window would cover the end of the thread: a
 // view that stands there stays there. Noted as the view or the thread changes, so that a resize knows where it was.
 let atThreadEnd = true;
@@ -5102,8 +5103,8 @@ window.addEventListener("resize", () => {
 window.addEventListener("resize", watchRead);
 window.addEventListener("scroll", watchRead, { passive: true });
 document.addEventListener("visibilitychange", watchRead);
-// The dock grows with a running turn's buttons too, which on a phone take a row of their own.
-// (A frame later: the thread it pads is watched too.)
+// Whatever changes the composer's height: what it holds, or the buttons a running turn brings, which on a phone take
+// a row of their own. A frame later, or the thread's observers would be resized from within this one's round.
 new ResizeObserver(() => requestAnimationFrame(measureDock)).observe(dock, { box: "border-box" });
 // Answers, images and opened steps change the thread's height; the composer changes its padding.
 new ResizeObserver(watchRead).observe(thread, { box: "border-box" });

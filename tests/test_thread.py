@@ -3,6 +3,7 @@ import time
 import uuid
 
 from pris.core import db, runtime
+from pris.core.config import load_prompt
 from test_fork import conversation as cli_conversation, fork, sse, turns  # noqa: F401 (a fixture)
 
 
@@ -109,3 +110,31 @@ def test_an_answer_is_stored_with_the_time_it_arrived(monkeypatch, admin, admin_
     stored = db.conversation_events(sse(response)[0]["id"])
     subagent, answer = [e for e in stored if e["type"] == "text"]
     assert "at" not in subagent and before <= answer["at"] <= time.time()
+
+
+def test_a_prompt_built_anew_wraps_files_images_fork_and_unanswered_in_that_order(turns, admin, admin_client):
+    cid = conversation(admin)  # stopped before the model said anything
+    uploads = runtime.ensure_conv_dirs(cid) / "uploads"
+    (uploads / "x.png").write_bytes(b"png")
+    (uploads / "a.txt").write_text("hose", encoding="utf-8")
+    db.append_event(cid, {
+        "type": "user", "text": "south bed", "images": ["x.png"], "image_numbers": [3], "fork": True,
+        "files": [{"name": "a.txt", "stored": "a.txt"}], "at": time.time(),
+    })
+
+    def built(text: str) -> str:
+        files = load_prompt("attached-file", path=str(uploads / "a.txt"), name="a.txt")
+        prompt = load_prompt("attached-files", text=text, files=files)
+        prompt = load_prompt("attached-images", text=prompt, labels="[Image #3]")
+        prompt = load_prompt("fork", text=prompt)
+        return load_prompt("unanswered", earlier="plan", text=prompt)
+
+    seq = db.conversation_events_with_seq(cid)[-1][0]
+    response = admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": seq, "message": "north bed"})
+    assert response.status_code == 200, response.text
+    assert turns[-1].prompt == built("north bed")
+    # Sent again as stored, then with new words.
+    for command, text in (("/retry", "north bed"), ("/retry east bed", "east bed")):
+        response = admin_client.post("/api/chat", json={"conversation_id": cid, "message": command})
+        assert response.status_code == 200, response.text
+        assert turns[-1].prompt == built(text)
