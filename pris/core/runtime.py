@@ -11,7 +11,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pris.core import brain, db, naming, restart, skills
-from pris.core.agent import Turn, cli_session_exists, close_warm_clients, fork_cli_session, side_query
+from pris.core.agent import (
+    Turn,
+    cli_session_exists,
+    close_warm_client,
+    close_warm_clients,
+    fork_cli_session,
+    rewritten_cli_reply,
+    side_query,
+)
 from pris.core.config import (
     BRAIN_DIR,
     CONVERSATIONS_DIR,
@@ -381,6 +389,38 @@ def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> Re
     turns_word = "turns" if removed_turns > 1 else "turn"
     note = f"note: what the removed {turns_word} did was not undone ({', '.join(side_effects)})" if side_effects else ""
     return RewoundTurn(from_seq=from_seq, user_event=undone_user, note=note, is_first_turn=not kept)
+
+
+async def edit_answer(conversation_id: str, seq: int, text: str) -> None:
+    """Rewrites one of the assistant's answers in place, in the stored events and in the CLI session, so the model
+    reads the new text from then on. Raises KeyError for an unknown event, ValueError for one that is no answer and
+    RuntimeError while a turn runs or when the session is not as expected. Nothing is changed then."""
+    while True:
+        if is_running(conversation_id):
+            raise RuntimeError("cannot edit while a turn is running")
+        run = RUNS.get(conversation_id)
+        if run is not None:
+            # The turn has answered and its CLI is still closing.
+            await asyncio.wait({run.task})
+        elif not await close_warm_client(conversation_id):
+            break
+    # No await from here on: no turn can start between these checks and the writes.
+    events = dict(db.conversation_events_with_seq(conversation_id))
+    if seq not in events:
+        raise KeyError(f"event {seq} not found")
+    event = events[seq]
+    # Without a msg_id (a /fork of a message the CLI had not saved yet) there is nothing to find in the session.
+    if event["type"] != "text" or event["agent"] is not None or "msg_id" not in event:
+        raise ValueError(f"event {seq} is not an answer that can be edited")
+    # A message with several text blocks is stored as one event each.
+    blocks = [n for n, ev in events.items() if ev["type"] == "text" and "msg_id" in ev and ev["msg_id"] == event["msg_id"]]
+    session_id = db.get_conversation(conversation_id)["session_id"]
+    try:
+        with rewritten_cli_reply(session_id, event["msg_id"], [events[n]["text"] for n in blocks], blocks.index(seq), text):
+            db.replace_answer_text(conversation_id, seq, text)
+    except RuntimeError:
+        log.exception("Answer %s of conversation %s was not rewritten", seq, conversation_id)
+        raise
 
 
 async def fork_conversation(conversation_id: str, *, source: str, actor: Actor, prompt: str, rename: bool) -> str:

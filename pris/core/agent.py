@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -10,7 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -112,6 +113,63 @@ def fork_cli_session(session_id: str, resume_at: str | None, moved: dict[str, st
     path.write_text(text, encoding="utf-8")
     entries = map(json.loads, text.strip().split("\n"))
     return fork_id, {e["forkedFrom"]["messageUuid"]: e["uuid"] for e in entries if "forkedFrom" in e}
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """Puts data in place of the file's content in one step: a reader sees the old content or the new."""
+    new = path.with_name(f"{path.name}.new")
+    new.touch(mode=0o600)
+    new.write_bytes(data)
+    new.replace(path)
+
+
+def _reply_row(lines: list[str], msg_id: str, texts: list[str]) -> tuple[int, dict]:
+    """The line number and entry of the assistant message `msg_id`, when its text blocks are `texts` and the model
+    still reads it. RuntimeError when not."""
+    rows = {number: json.loads(line) for number, line in enumerate(lines) if line}
+    found = [number for number, row in rows.items() if "uuid" in row and row["uuid"] == msg_id]
+    if len(found) != 1:
+        raise RuntimeError(f"cannot edit: the saved session has {len(found)} messages with this answer's id")
+    row = rows[found[0]]
+    # The CLI's own report of a failed API call reads like an answer and is never sent back to the model.
+    if row["type"] != "assistant" or ("isApiErrorMessage" in row and row["isApiErrorMessage"]):
+        raise RuntimeError("cannot edit: this is not an answer the model reads")
+    if [block["text"] for block in row["message"]["content"] if block["type"] == "text"] != texts:
+        raise RuntimeError("cannot edit: the saved session holds a different text for this answer")
+    boundaries = [n for n, r in rows.items() if r["type"] == "system" and r["subtype"] == "compact_boundary"]
+    if boundaries and boundaries[-1] > found[0]:
+        # A summary stands for what came before a compaction, except the messages it names as kept.
+        compaction = rows[boundaries[-1]]["compactMetadata"]
+        if "preservedMessages" not in compaction or msg_id not in compaction["preservedMessages"]["uuids"]:
+            raise RuntimeError("cannot edit: the conversation was compacted and the model no longer reads this answer")
+    return found[0], row
+
+
+@contextlib.contextmanager
+def rewritten_cli_reply(session_id: str, msg_id: str, texts: list[str], index: int, text: str) -> Iterator[None]:
+    """Gives text block `index` of an assistant message in a CLI session a new text, every other line untouched.
+    The session is put back when the block raises. `texts` are the message's text blocks as they are known here:
+    RuntimeError, with nothing written, when the session does not hold exactly them or the model no longer reads
+    the message. No CLI may hold the session open."""
+    if not cli_session_exists(session_id):
+        raise RuntimeError("cannot edit: this conversation has no saved session")
+    path = _transcript(session_id)
+    original = path.read_bytes()
+    try:
+        # Not splitlines(): a message can hold U+2028 unescaped.
+        lines = original.decode("utf-8").split("\n")
+        number, row = _reply_row(lines, msg_id, texts)
+    except (ValueError, KeyError, TypeError) as e:
+        # A layout this does not know (a half-written line, a field gone) is a refusal, not a bad request.
+        raise RuntimeError("cannot edit: the saved session is not in the expected format") from e
+    [block for block in row["message"]["content"] if block["type"] == "text"][index]["text"] = text
+    lines[number] = json.dumps(row, separators=(",", ":"))
+    _replace_file(path, "\n".join(lines).encode("utf-8"))
+    try:
+        yield
+    except BaseException:
+        _replace_file(path, original)
+        raise
 
 
 def _saved_cost(session_id: str) -> float:
@@ -742,6 +800,15 @@ async def _park_warm(slot: _WarmClient) -> None:
     while len(_warm_clients) > WARM_MAX_CLIENTS:
         oldest_id = next(iter(_warm_clients))
         await _disconnect_slot(_warm_clients.pop(oldest_id))
+
+
+async def close_warm_client(conversation_id: str) -> bool:
+    """Closes the idle CLI client kept for a conversation, which holds its history in memory. False: none was."""
+    slot = _warm_clients.pop(conversation_id, None)
+    if slot is None:
+        return False
+    await _disconnect_slot(slot)
+    return True
 
 
 async def close_warm_clients() -> None:

@@ -13,6 +13,7 @@ const historyFilters = document.getElementById("history-filters");
 const historySearch = document.getElementById("history-search");
 const menuBtn = document.getElementById("menu-btn");
 const tpl = document.getElementById("turn-tpl");
+const answerEditTpl = document.getElementById("answer-edit-tpl");
 const shareBtn = document.getElementById("share-btn");
 const who = document.getElementById("who");
 const nameDialog = document.getElementById("name-dialog");
@@ -28,7 +29,7 @@ const adminBtn = document.getElementById("admin-btn");
 let current = null;   // conversation id
 let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
-let editingTurn = null; // Turn whose inline prompt editor is open; null otherwise
+let editingTurn = null; // Turn whose inline prompt or answer editor is open; null otherwise
 let attachments = []; // waiting in the composer: {kind: "image", media_type, data (base64), url} or {kind: "file", name, data}
 let commands = [];    // slash commands, {name, description}; empty until /api/commands has answered
 let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
@@ -311,7 +312,10 @@ class Turn {
     this.shown = new Set();        // out/ files the agent already showed with show_image
     this.stopping = false;
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
+    this.pendingSeq = null;        // its event seq; null when it cannot be edited
     this.answerParts = [];         // markdown of every answer shown, for Copy answer
+    this.lastAnswer = null;        // {seq, part, nodes} of the newest answer when it can be edited
+    this.answerEdit = null;        // {form, answer} while an answer's editor is open
     this.started = started;
     this.text = question;
     this.seq = null;               // event seq of this turn's stored user event; null for commands/unsent
@@ -319,6 +323,7 @@ class Turn {
     this.done = false;
     this.$(".steps-toggle").onclick = () => this.toggleSteps();
     this.$(".copy-answer").onclick = (e) => copyText(e.currentTarget, this.answerParts.join("\n\n"));
+    this.$(".turn-foot .edit-answer").onclick = () => this.startAnswerEdit(this.lastAnswer);
     const editBtn = this.$(".edit-btn");
     const editForm = this.$(".edit-form");
     const editInput = this.$(".edit-input");
@@ -395,7 +400,7 @@ class Turn {
 
   startEdit() {
     if (this.seq === null || current === null) return;
-    if (editingTurn !== null && editingTurn !== this) editingTurn.cancelEdit();
+    if (editingTurn !== null) editingTurn.cancelEdit();
     editingTurn = this;
     this.el.open = true;
     this.el.classList.add("editing");
@@ -422,7 +427,54 @@ class Turn {
     const err = this.$(".edit-err");
     err.textContent = "";
     err.hidden = true;
+    this.closeAnswerEdit();
     if (editingTurn === this) editingTurn = null;
+  }
+
+  // The editor takes the place of the answer's own nodes until it closes.
+  startAnswerEdit(answer) {
+    if (editingTurn !== null) editingTurn.cancelEdit();
+    editingTurn = this;
+    const form = answerEditTpl.content.firstElementChild.cloneNode(true);
+    const ta = form.querySelector(".edit-input");
+    const save = form.querySelector(".edit-save");
+    ta.value = this.answerParts[answer.part];
+    const fit = () => {
+      ta.style.height = "auto";
+      ta.style.height = `${ta.scrollHeight + 2}px`;
+    };
+    const cancel = () => {
+      this.cancelEdit();
+      this.$(".turn-foot .edit-answer").focus();
+    };
+    ta.oninput = () => { fit(); save.disabled = !ta.value.trim(); };
+    // Enter is a new line here: an answer is markdown of many lines.
+    ta.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); cancel(); }
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); }
+    };
+    form.querySelector(".edit-cancel").onclick = cancel;
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const next = ta.value.trim();
+      if (next) saveAnswer(this, answer, form, next);
+    };
+    answer.nodes[0].before(form);
+    for (const node of answer.nodes) node.remove();
+    this.answerEdit = { form, answer };
+    this.el.classList.add("editing-answer");
+    fit();
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(0, 0);
+    form.scrollIntoView({ block: "nearest" });
+  }
+
+  closeAnswerEdit() {
+    if (this.answerEdit === null) return;
+    const { form, answer } = this.answerEdit;
+    form.replaceWith(...answer.nodes);
+    this.answerEdit = null;
+    this.el.classList.remove("editing-answer");
   }
 
   setWhen(ts) {
@@ -955,11 +1007,25 @@ class Turn {
   showAnswer() {
     if (this.pendingText === null) return;
     const a = this.$(".answer");
+    // The foot edits the newest answer: one that another follows gets a button of its own.
+    if (this.lastAnswer !== null) {
+      const earlier = this.lastAnswer;
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "edit-answer"; btn.textContent = "Edit answer";
+      btn.onclick = () => this.startAnswerEdit(earlier);
+      a.append(btn);
+    }
     if (!a.hidden) a.append(document.createElement("hr"));
+    // The comment keeps the answer's place even when its markdown draws nothing.
+    const from = a.childNodes.length;
+    a.append(document.createComment("answer"));
     a.insertAdjacentHTML("beforeend", markdown(this.pendingText));
     a.hidden = false;
+    this.lastAnswer = this.pendingSeq === null ? null
+      : { seq: this.pendingSeq, part: this.answerParts.length, nodes: [...a.childNodes].slice(from) };
     this.answerParts.push(this.pendingText);
     this.$(".copy-answer").hidden = !window.isSecureContext;
+    this.$(".turn-foot .edit-answer").hidden = this.lastAnswer === null;
     this.pendingText = null;
   }
 
@@ -1046,6 +1112,9 @@ class Turn {
         if (ev.agent) { this.addNote(who, ev.text); this.status(`Subagent: ${ev.text.split("\n")[0]}`); return; }
         this.flushText();
         this.pendingText = ev.text;
+        // Only a stored message of the model can be rewritten. A command's reply has no seq, and /resume's
+        // search shows the events of another conversation.
+        this.pendingSeq = "seq" in ev && "msg_id" in ev && !("command" in this.el.dataset) ? ev.seq : null;
         this.status(ev.text.split("\n")[0]);
         return;
       case "choices":
@@ -1170,6 +1239,8 @@ class Turn {
           this.status("Working in the background");
           return;
         }
+        // The text of a failed request is the CLI's report of the error, which the model never reads.
+        if (ev.is_error && !ev.interrupted) this.pendingSeq = null;
         this.finish(this.resultMs + ev.duration_ms);
         if (ev.interrupted) this.fail("Stopped", "");
         // ResultMessage.errors is optional (null when the error detail is in ev.result instead).
@@ -1298,6 +1369,7 @@ function syncComposer() {
 
 function setBusy(b) {
   busy = b;
+  body.classList.toggle("busy", b); // no answer is rewritten while a turn runs
   if (!b) {
     stopBtn.hidden = true;
     setStopEscalated(false);
@@ -1622,6 +1694,49 @@ async function editTurn(turn, message) {
   const nextTurn = new Turn(message, Date.now());
   nextTurn.el.scrollIntoView({ block: "start", behavior: "smooth" });
   await watch(r, nextTurn, controller);
+}
+
+async function saveAnswer(turn, answer, form, message) {
+  const ta = form.querySelector(".edit-input");
+  const save = form.querySelector(".edit-save");
+  const cancel = form.querySelector(".edit-cancel");
+  const err = form.querySelector(".edit-err");
+  ta.disabled = true;
+  save.disabled = true;
+  cancel.disabled = true;
+  err.hidden = true;
+  const restore = (text) => {
+    ta.disabled = false;
+    save.disabled = false;
+    cancel.disabled = false;
+    err.textContent = text;
+    err.hidden = false;
+  };
+  let r;
+  try {
+    r = await call(`/api/conversations/${encodeURIComponent(current)}/edit-answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seq: answer.seq, message }),
+    });
+  } catch (e) {
+    restore(String(e));
+    throw e;
+  }
+  if (!r.ok) {
+    restore(await errorDetail(r));
+    return;
+  }
+  // The thread was redrawn or left meanwhile: what shows now was read from the server.
+  if (!turn.el.isConnected) return;
+  if (turn.answerEdit !== null && turn.answerEdit.form === form) turn.cancelEdit();
+  turn.answerParts[answer.part] = message;
+  const drawn = document.createElement("template");
+  drawn.innerHTML = markdown(message);
+  const nodes = [document.createComment("answer"), ...drawn.content.childNodes];
+  answer.nodes[0].before(...nodes);
+  for (const node of answer.nodes) node.remove();
+  answer.nodes = nodes;
 }
 
 async function openConversation(id) {

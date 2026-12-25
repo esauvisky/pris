@@ -23,6 +23,7 @@ from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     can_ask_aside,
     check_rewind,
+    edit_answer,
     ensure_conv_dirs,
     follow,
     fork_conversation,
@@ -391,6 +392,26 @@ async def edit_message(
             yield event
 
     return _sse(events())
+
+
+@web_app.post("/api/conversations/{conversation_id}/edit-answer", status_code=204)
+async def rewrite_answer(
+    conversation_id: str,
+    body: EditIn,
+    ident: WebIdentity = Depends(require_session),
+) -> None:
+    _owned(conversation_id, ident)
+    new_text = body.message.strip()
+    if not new_text:
+        raise HTTPException(400, "message must not be empty")
+    try:
+        await edit_answer(conversation_id, body.seq, new_text)
+    except KeyError as e:
+        raise HTTPException(404, e.args[0]) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @web_app.post("/api/questions/{question_id}/answer")

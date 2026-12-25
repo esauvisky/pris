@@ -551,6 +551,47 @@ def delete_events_from(conversation_id: str, from_seq: int) -> None:
         raise
 
 
+def replace_answer_text(conversation_id: str, seq: int, text: str) -> None:
+    """Gives the assistant's text event at `seq` a new text: in the event, in its search row and in the result
+    that repeats it. All of it or nothing."""
+    # sqlite cannot bind a lone surrogate: see append_event.
+    def indexed(value: str) -> str:
+        return value.encode("utf-8", "replace").decode("utf-8")
+
+    def store(at: int, event: dict) -> None:
+        _conn.execute(
+            "UPDATE events SET event = ? WHERE conversation_id = ? AND seq = ?",
+            (json.dumps(event), conversation_id, at),
+        )
+
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        events = conversation_events_with_seq(conversation_id, seq - 1)
+        event = events[0][1]
+        old = event["text"]
+        # Search rows carry no seq: of equal texts it does not matter which one changes.
+        cur = _conn.execute(
+            "UPDATE events_fts SET text = ? WHERE rowid = (SELECT rowid FROM events_fts "
+            "WHERE conversation_id = ? AND role = 'assistant' AND text = ? LIMIT 1)",
+            (indexed(text), conversation_id, indexed(old)),
+        )
+        if cur.rowcount != 1:
+            raise LookupError(f"event {seq} of conversation {conversation_id} has no search row")
+        store(seq, event | {"text": text})
+        # The result of a turn repeats the text of its last message: one with no tool call after it.
+        for at, later in events[1:]:
+            if later["type"] in ("tool_use", "user"):
+                break
+            if later["type"] == "result":
+                if later["result"] is not None:
+                    store(at, later | {"result": later["result"].replace(old, text, 1)})
+                break
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
 def copy_conversation(
     source_id: str,
     conversation_id: str,
