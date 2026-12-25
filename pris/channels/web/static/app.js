@@ -2921,25 +2921,29 @@ const FAVORITE_CYCLE = [
   { id: "bulb", name: "Light bulb", icon: "💡" },
 ];
 const RETIRED_MARKERS = new Set(["check", "rocket", "eyes", "bug", "target"]);
+let lastFavoriteClick = null;
 
 function favoriteStep(id) {
   const saved = favorites.has(id) ? favorites.get(id) : null;
   const marker = RETIRED_MARKERS.has(saved) ? "star" : saved;
   const at = FAVORITE_CYCLE.findIndex((option) => option.id === marker);
-  return { selected: FAVORITE_CYCLE[at], next: FAVORITE_CYCLE[(at + 1) % FAVORITE_CYCLE.length] };
+  const next = at === FAVORITE_CYCLE.length - 1 ? 1 : at + 1; // wrap to star, not off
+  return { selected: FAVORITE_CYCLE[at], next: FAVORITE_CYCLE[next].id, toggle: marker === null ? "star" : null };
 }
 
 function markStar(star, id, label) {
-  const { selected, next } = favoriteStep(id);
-  const { id: marker, name, icon } = selected;
-  const action = next.id === null ? "Remove from favorites" : `Next: ${next.name}`;
+  const { id: marker, name, icon } = favoriteStep(id).selected;
+  const action = "Repeat within 2 seconds to cycle markers. Otherwise toggle on or off.";
   star.replaceChildren(marker === null || marker === "star" ? historyFavoritesBtn.firstElementChild.cloneNode(true) : icon);
   star.setAttribute("aria-pressed", String(marker !== null));
   star.setAttribute("aria-label", `${label}: ${name}. ${action}`);
   star.title = `Favorite: ${name}. ${action}`;
   star.onclick = async () => {
+    const now = performance.now();
+    const repeat = lastFavoriteClick !== null && lastFavoriteClick.id === id && now - lastFavoriteClick.at < 2000;
+    lastFavoriteClick = { id, at: now };
     const keyboardRow = star.hasAttribute("data-id") && star.matches(":focus-visible");
-    await changeFavorite(id, ({ next }) => next.id);
+    await changeFavorite(id, ({ next, toggle }) => repeat ? next : toggle);
     if (!keyboardRow) return;
     // The row is gone when the favorites filter is on and it just stopped being one.
     const drawn = historyList.querySelector(`.star[data-id="${id}"]`);
@@ -3698,7 +3702,10 @@ const SHORTCUTS = [
   {
     keys: ["Alt", "S"], label: "Add to or remove from favorites",
     match: (e) => current !== null && altMatch(e, "s", "KeyS"),
-    run: () => changeFavorite(current, ({ selected }) => selected.id === null ? "star" : null),
+    run: () => {
+      lastFavoriteClick = null;
+      return changeFavorite(current, ({ toggle }) => toggle);
+    },
   },
   {
     keys: [MOD, "B"], label: "Show or hide conversations (narrow window)",
