@@ -40,6 +40,7 @@ const pushNote = document.getElementById("push-note");
 const shareDialog = document.getElementById("share-dialog");
 const shareItems = document.getElementById("share-items");
 const shareError = document.getElementById("share-error");
+const shareStatus = document.getElementById("share-status");
 const shareTargets = document.getElementById("share-targets");
 const shareList = document.getElementById("share-list");
 const touch = matchMedia("(pointer: coarse)");
@@ -78,6 +79,7 @@ let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when w
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
 let unreported = null; // seq of the newest answer in the thread the server was not told was read; null: none
 let readTimer = null; // runs while that answer's end is on screen
+let dockHeight = 0;    // what the thread was last padded by, to stand clear of the composer
 
 // An answer counts as read once the end of the open conversation has been on screen, in a visible page, this long.
 const READ_MS = 3000;
@@ -89,6 +91,7 @@ const MAX_FILES = 10;
 // The server takes 64 MB per message (max_body_size in app.py), files base64-encoded in it; the rest is for the text.
 const MAX_UPLOAD = 63 * 1024 * 1024;
 const SHARE_TARGETS = 20; // recent conversations a share can go to
+const FOLLOW_PX = 120; // this near the bottom the view follows the end, and keeps to it when the composer grows
 // What the browser can redraw and the model can see; any other file goes to the agent as a file.
 const RASTER = /^image\/(png|jpeg|webp|gif)$/;
 // The server's own test for a slash command: pris.core.commands.COMMAND_RE (with no attachments).
@@ -1624,7 +1627,12 @@ function setEmpty(empty) {
 }
 
 function measureDock() {
-  document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+  if (dock.offsetHeight === dockHeight) return;
+  const page = document.documentElement;
+  const following = page.scrollHeight - scrollY - innerHeight < FOLLOW_PX; // asked before the padding changes
+  dockHeight = dock.offsetHeight;
+  page.style.setProperty("--dock-h", `${dockHeight}px`);
+  if (following) scrollTo({ top: page.scrollHeight, behavior: "instant" });
 }
 
 function fitInput() {
@@ -2394,6 +2402,7 @@ async function pickShared(id, shared) {
   const buttons = shareTargets.querySelectorAll("button");
   for (const b of buttons) b.disabled = true;
   shareError.hidden = true;
+  shareStatus.hidden = false;
   try {
     await addShared(id, shared);
   } catch (err) {
@@ -2401,6 +2410,7 @@ async function pickShared(id, shared) {
     throw err;
   } finally {
     for (const b of buttons) b.disabled = false;
+    shareStatus.hidden = true;
   }
 }
 
@@ -2418,24 +2428,37 @@ function shareRow(c, shared) {
 }
 
 async function openShare() {
-  const shared = await readShared();
-  if (shared === null) {
+  // Without what was shared there is nothing to add anywhere.
+  const failRead = (message) => {
     shareTargets.hidden = true;
-    failShare("Nothing is waiting to be shared.");
+    failShare(message);
     shareDialog.showModal();
+  };
+  const shared = await readShared().catch((err) => {
+    failRead(`Cannot read what was shared. ${err}`);
+    throw err;
+  });
+  if (shared === null) {
+    failRead("Nothing is waiting to be shared.");
     return;
   }
-  const r = await call("/api/conversations");
-  if (!r.ok) throw new Error(`share: HTTP ${r.status}`);
-  const recent = (await r.json()).slice(0, SHARE_TARGETS);
   for (const line of [...shared.files.map((f) => f.name), shared.text].filter((line) => line !== "")) {
     const li = document.createElement("li");
     li.textContent = line;
     shareItems.append(li);
   }
   document.getElementById("share-new").onclick = () => pickShared(null, shared);
-  shareList.replaceChildren(...recent.map((c) => shareRow(c, shared)));
-  shareDialog.showModal();
+  // A list that cannot be read still leaves the new chat to share into.
+  try {
+    const r = await call("/api/conversations");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    shareList.replaceChildren(...(await r.json()).slice(0, SHARE_TARGETS).map((c) => shareRow(c, shared)));
+  } catch (err) {
+    failShare(`Cannot list the conversations. ${err}`);
+    throw err;
+  } finally {
+    shareDialog.showModal();
+  }
 }
 
 document.getElementById("share-cancel").onclick = () => shareDialog.close();
@@ -3982,7 +4005,8 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   shortcut.run(e);
 });
-window.addEventListener("resize", measureDock);
+// Whatever changes the composer's height: what it holds, or the buttons a running turn brings.
+new ResizeObserver(measureDock).observe(dock, { box: "border-box" });
 window.addEventListener("resize", watchRead);
 window.addEventListener("scroll", watchRead, { passive: true });
 document.addEventListener("visibilitychange", watchRead);
