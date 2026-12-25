@@ -6,6 +6,7 @@ const input = document.getElementById("input");
 const tray = document.getElementById("tray");
 const menuBox = document.getElementById("commands");
 const attachBtn = document.getElementById("attach");
+const pasteBtn = document.getElementById("paste");
 const stopBtn = document.getElementById("stop");
 const queueBtn = document.getElementById("queue-btn");
 const queueList = document.getElementById("queued");
@@ -2120,6 +2121,39 @@ async function attach(files) {
   renderTray(images.length > imageRoom || others.length > fileRoom);
 }
 
+async function readClipboard() {
+  try {
+    return await navigator.clipboard.read();
+  } catch (e) {
+    // Chrome's first-use permission prompt still has the focus when the read it allowed runs, which fails that read.
+    if (document.hasFocus()) throw e;
+    await new Promise((focused) => window.addEventListener("focus", focused, { once: true }));
+    return navigator.clipboard.read();
+  }
+}
+
+// A phone keyboard may refuse to insert an image in a web page, so a touch screen has a button that reads the clipboard.
+async function pasteImages() {
+  const images = [];
+  for (const item of await readClipboard()) {
+    const type = item.types.find((t) => RASTER.test(t));
+    if (type !== undefined) images.push(await item.getType(type));
+  }
+  if (images.length === 0) pasteNote("No image on the clipboard.");
+  else await attach(images);
+}
+
+function pasteNote(text) {
+  renderTray(false);
+  const note = document.createElement("span");
+  note.className = "tray-note";
+  note.setAttribute("role", "alert");
+  note.textContent = text;
+  tray.append(note);
+  tray.hidden = false;
+  measureDock();
+}
+
 function renderTray(overflow) {
   tray.replaceChildren();
   attachments.forEach((a, i) => {
@@ -2803,6 +2837,14 @@ input.onpaste = (e) => {
 };
 attachBtn.onclick = () => filesInput.click();
 filesInput.onchange = () => { attach([...filesInput.files]); filesInput.value = ""; };
+// The clipboard can be read only in a secure context; style.css shows the button on touch screens alone.
+pasteBtn.hidden = !window.isSecureContext;
+pasteBtn.onmousedown = (e) => e.preventDefault(); // the press would take focus, and a phone's keyboard, from the input
+pasteBtn.onclick = () => pasteImages().catch((e) => {
+  if (e.name === "NotAllowedError") return pasteNote("Clipboard access denied.");
+  pasteNote("Cannot paste the image.");
+  throw e;
+});
 form.ondragover = (e) => {
   if (!e.dataTransfer.types.includes("Files")) return;
   e.preventDefault();

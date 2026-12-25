@@ -185,13 +185,15 @@ body:not(.empty) #dock {
 #commands li[aria-selected="true"] { background: var(--d2); }
 #commands .name { flex: none; font-weight: 700; }
 #commands .desc { min-width: 0; font-size: .875rem; font-style: italic; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#attach, #picker-btn, #send, #stop {
+#attach, #paste, #picker-btn, #send, #stop {
   flex: none; width: 2.375rem; height: 2.375rem; border-radius: var(--r-ctl); display: grid; place-items: center;
   transition: background-color .15s var(--ease-out), color .15s var(--ease-out), opacity .2s;
 }
-#attach, #picker-btn { border: 0; background: transparent; color: var(--ink-soft); }
+#attach, #paste, #picker-btn { border: 0; background: transparent; color: var(--ink-soft); }
 #attach:disabled { opacity: .35; cursor: default; }
-#attach svg, #picker-btn svg { width: 21px; height: 21px; }
+#attach svg, #paste svg, #picker-btn svg { width: 21px; height: 21px; }
+/* only for a touch screen: a keyboard pastes with its own shortcut */
+#paste { display: none; }
 #input {
   flex: 1; min-height: 28px; max-height: 40vh; resize: none; border: 0; outline: none; background: transparent;
   font: 400 1rem/1.5 var(--sans); color: var(--ink); padding: 7px 0 7px 2px;
@@ -656,7 +658,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   #history .rail-answer button:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)), #deep-search-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
-  #attach:hover:not(:disabled), #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
+  #attach:hover:not(:disabled), #paste:hover, #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
   .edit-btn { opacity: 0; }
   #history .star[aria-pressed="false"] { opacity: 0; }
   #history .history-row:hover .star, #history .history-row:has(:focus-visible) .star { opacity: 1; }
@@ -671,6 +673,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
 
 @media (max-width: 860px) {
   body { padding-left: 0; }
+  #picker-btn { display: none; } /* the model line of the top bar opens the same picker */
   body:not(.empty) #dock { left: 0; }
   #examples { width: calc(100vw - 1.5rem); }
   #thread { padding-top: 20px; }
@@ -691,7 +694,8 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
 }
 @media (pointer: coarse) {
   #keys-btn { display: none; } /* no keyboard to advertise shortcuts for */
-  #attach, #picker-btn, #send, #stop { width: 44px; height: 44px; }
+  #attach, #paste, #picker-btn, #send, #stop { width: 44px; height: 44px; }
+  #paste { display: grid; }
   #model-line { min-height: 44px; margin-block: -2px; justify-content: center; align-content: center; } /* the bar keeps its height */
   #picker-tabs button, #picker-list li { min-height: 44px; }
   #new-btn, #history button, #deep-search-btn { min-height: 44px; }
