@@ -3821,6 +3821,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function route() {
+  pickerDialog.close(); // it says what the conversation being left runs on
   const m = location.pathname.match(/^\/c\/([0-9a-f-]+)$/);
   if (m) openConversation(m[1]);
   else if (current !== null) reset();
