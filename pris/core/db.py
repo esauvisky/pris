@@ -223,9 +223,13 @@ CREATE TABLE IF NOT EXISTS conversation_turn_profiles (
     effort          TEXT NOT NULL,
     served_model    TEXT
 );
--- Conversations their owner starred in the web chat.
+-- Favorites in the owner's web chat. A favorite without a custom marker is a star.
 CREATE TABLE IF NOT EXISTS conversation_favorites (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id)
+);
+CREATE TABLE IF NOT EXISTS conversation_favorite_markers (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversation_favorites (conversation_id) ON DELETE CASCADE,
+    marker          TEXT NOT NULL
 );
 -- Conversations with an answer their owner has not read; seq is the event of the newest one. No row: read.
 CREATE TABLE IF NOT EXISTS conversation_unread (
@@ -453,21 +457,34 @@ def update_turn_profile(conversation_id: str, **columns: str | None) -> None:
     )
 
 
-def add_favorite(conversation_id: str) -> None:
-    _conn.execute("INSERT OR IGNORE INTO conversation_favorites (conversation_id) VALUES (?)", (conversation_id,))
+def set_favorite(conversation_id: str, marker: str) -> None:
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Replacing a favorite cascades the removal of its previous marker.
+        _conn.execute("INSERT OR REPLACE INTO conversation_favorites (conversation_id) VALUES (?)", (conversation_id,))
+        if marker != "star":
+            _conn.execute(
+                "INSERT INTO conversation_favorite_markers (conversation_id, marker) VALUES (?, ?)",
+                (conversation_id, marker),
+            )
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
 
 
 def remove_favorite(conversation_id: str) -> None:
     _conn.execute("DELETE FROM conversation_favorites WHERE conversation_id = ?", (conversation_id,))
 
 
-def favorite_ids(user_id: str) -> list[str]:
-    """The conversations of `user_id` that are favorites."""
+def favorite_markers(user_id: str) -> dict[str, str]:
     rows = _conn.execute(
-        "SELECT c.id FROM conversation_favorites f JOIN conversations c ON c.id = f.conversation_id WHERE c.user_id = ?",
+        "SELECT c.id, COALESCE(m.marker, 'star') FROM conversation_favorites f "
+        "JOIN conversations c ON c.id = f.conversation_id "
+        "LEFT JOIN conversation_favorite_markers m ON m.conversation_id = f.conversation_id WHERE c.user_id = ?",
         (user_id,),
-    ).fetchall()
-    return [r["id"] for r in rows]
+    )
+    return dict(rows)
 
 
 def mark_unread(conversation_id: str, seq: int) -> None:

@@ -342,14 +342,19 @@ async def search_deeply(body: DeepSearchIn, ident: WebIdentity = Depends(require
 
 
 @web_app.get("/api/favorites")
-def favorites(ident: WebIdentity = Depends(require_session)) -> list[str]:
-    return db.favorite_ids(ident.actor.user_id)
+def favorites(markers: bool = False, ident: WebIdentity = Depends(require_session)) -> list[str] | dict[str, str]:
+    saved = db.favorite_markers(ident.actor.user_id)
+    return saved if markers else list(saved)
 
 
 @web_app.put("/api/conversations/{conversation_id}/favorite", status_code=204)
-def add_favorite(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> None:
+def set_favorite(
+    conversation_id: str,
+    marker: Literal["star", "heart", "fire", "pin", "check", "bulb", "rocket", "eyes", "bug", "target"] = "star",
+    ident: WebIdentity = Depends(require_session),
+) -> None:
     _owned(conversation_id, ident)
-    db.add_favorite(conversation_id)
+    db.set_favorite(conversation_id, marker)
 
 
 @web_app.delete("/api/conversations/{conversation_id}/favorite", status_code=204)

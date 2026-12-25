@@ -61,7 +61,7 @@ let deepOn = false;           // deep search is configured, from /api/meta
 // The deep search of the words in the search box: null, or {status: "running"}, {status: "done", description, rows}
 // (the list shows rows) or {status: "failed", message}.
 let deep = null;
-let favorites = new Set();    // ids of the favorite conversations, as of the last loadHistory
+let favorites = new Map();    // conversation id to favorite marker, as of the last loadHistory
 let historyLoad = 0;          // number of the newest loadHistory; an older response is dropped
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
@@ -2793,14 +2793,14 @@ async function loadHistory() {
   const params = found === null ? { source: historySource, q: query } : {};
   const [r, f] = await Promise.all([
     call(`/api/conversations?${new URLSearchParams(params)}`),
-    call("/api/favorites"),
+    call("/api/favorites?markers=true"),
   ]);
   if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
   if (!f.ok) throw new Error(`favorites: HTTP ${f.status}`);
   const all = await r.json();
-  const ids = await f.json();
+  const markers = await f.json();
   if (load !== historyLoad) return; // a newer filter, search or favorite superseded this response
-  favorites = new Set(ids);
+  favorites = new Map(Object.entries(markers));
   syncFavorite();
   // A finger is dragging a row: drawing the list again would take it away. A later reload draws.
   if (historyList.querySelector(".dragging") !== null) return;
@@ -2887,22 +2887,53 @@ async function deepSearch() {
   historyList.scrollTop = 0;
 }
 
-function markStar(star, on) {
-  star.setAttribute("aria-pressed", String(on));
-  star.title = on ? "Remove from favorites" : "Add to favorites";
+const FAVORITE_CYCLE = [
+  { id: null, name: "Off" },
+  { id: "star", name: "Star" },
+  { id: "heart", name: "Heart", icon: "❤️" },
+  { id: "fire", name: "Fire", icon: "🔥" },
+  { id: "pin", name: "Pin", icon: "📌" },
+  { id: "check", name: "Check mark", icon: "✅" },
+  { id: "bulb", name: "Light bulb", icon: "💡" },
+  { id: "rocket", name: "Rocket", icon: "🚀" },
+  { id: "eyes", name: "Eyes", icon: "👀" },
+  { id: "bug", name: "Bug", icon: "🐛" },
+  { id: "target", name: "Target", icon: "🎯" },
+];
+
+function markStar(star, id, label) {
+  const marker = favorites.has(id) ? favorites.get(id) : null;
+  const at = FAVORITE_CYCLE.findIndex((option) => option.id === marker);
+  const { name, icon } = FAVORITE_CYCLE[at];
+  const next = FAVORITE_CYCLE[(at + 1) % FAVORITE_CYCLE.length];
+  const action = next.id === null ? "Remove from favorites" : `Next: ${next.name}`;
+  star.replaceChildren(marker === null || marker === "star" ? historyFavoritesBtn.firstElementChild.cloneNode(true) : icon);
+  star.setAttribute("aria-pressed", String(marker !== null));
+  star.setAttribute("aria-label", `${label}: ${name}. ${action}`);
+  star.title = `Favorite: ${name}. ${action}`;
+  star.onclick = async () => {
+    const keyboardRow = star.hasAttribute("data-id") && star.matches(":focus-visible");
+    await setFavorite(id, next.id);
+    if (!keyboardRow) return;
+    // The row is gone when the favorites filter is on and it just stopped being one.
+    const drawn = historyList.querySelector(`.star[data-id="${id}"]`);
+    if (drawn !== null) drawn.focus();
+  };
 }
 
-// The open conversation's two controls: the rail's foot link and, on a narrow screen, the star in the top bar.
 function syncFavorite() {
-  const on = favorites.has(current);
-  favoriteBtn.hidden = current === null;
-  favoriteBtn.textContent = on ? "Unfavorite" : "Favorite";
-  topbarStar.hidden = current === null;
-  markStar(topbarStar, on);
+  favoriteBtn.hidden = topbarStar.hidden = current === null;
+  if (current === null) return;
+  markStar(topbarStar, current, "Favorite");
+  markStar(favoriteBtn, current, "Favorite");
+  favoriteBtn.append(" Favorite");
 }
 
-async function toggleFavorite(id) {
-  const r = await call(`/api/conversations/${id}/favorite`, { method: favorites.has(id) ? "DELETE" : "PUT" });
+async function setFavorite(id, marker) {
+  const url = `/api/conversations/${id}/favorite`;
+  const r = marker === null
+    ? await call(url, { method: "DELETE" })
+    : await call(`${url}?marker=${marker}`, { method: "PUT" });
   if (!r.ok) throw new Error(`favorite: HTTP ${r.status} ${await errorDetail(r)}`);
   await loadHistory();
 }
@@ -3005,17 +3036,7 @@ function railRow(c) {
   star.type = "button";
   star.className = "star";
   star.dataset.id = c.id;
-  star.setAttribute("aria-label", `Favorite ${c.title}`);
-  markStar(star, favorites.has(c.id));
-  star.innerHTML = topbarStar.innerHTML;
-  star.onclick = async () => {
-    const keyboard = star.matches(":focus-visible");
-    await toggleFavorite(c.id);
-    if (!keyboard) return;
-    // The list was drawn again. The row is gone when the favorites filter is on and it just stopped being one.
-    const drawn = historyList.querySelector(`.star[data-id="${c.id}"]`);
-    if (drawn !== null) drawn.focus();
-  };
+  markStar(star, c.id, `Favorite ${c.title}`);
   li.append(b, star);
   if (c.question !== null) li.append(railAnswer(c));
   // A row with a question to answer holds buttons of its own, which a swipe would drag along.
@@ -3246,8 +3267,6 @@ historyUnreadBtn.onclick = () => {
   dropDeep();
   loadHistory();
 };
-favoriteBtn.onclick = () => toggleFavorite(current);
-topbarStar.onclick = () => toggleFavorite(current);
 let searchTimer = null;
 historySearch.oninput = () => {
   dropDeep();
@@ -3571,7 +3590,7 @@ const SHORTCUTS = [
   },
   {
     keys: ["Alt", "S"], label: "Add to or remove from favorites",
-    match: (e) => current !== null && altMatch(e, "s", "KeyS"), run: () => toggleFavorite(current),
+    match: (e) => current !== null && altMatch(e, "s", "KeyS"), run: () => setFavorite(current, favorites.has(current) ? null : "star"),
   },
   {
     keys: [MOD, "B"], label: "Show or hide conversations (narrow window)",

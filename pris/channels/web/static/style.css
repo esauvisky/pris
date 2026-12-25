@@ -58,11 +58,12 @@
 .rail-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .75rem; font-weight: 400; color: var(--muted); }
 .rail-answer code { font-family: var(--mono); font-size: .9em; }
 .history-empty { padding: 4px 8px; font-style: italic; color: var(--coast-ink); }
-/* favorites: a star on each row, filled once it is one; the filter by the search; the open conversation's in the top bar */
+/* favorites: a marker on each row and for the open conversation; the filter stays a star */
+#favorite-btn { display: inline-flex; align-items: center; gap: 4px; }
 .star svg { width: 16px; height: 16px; }
 .star[aria-pressed="true"] svg { fill: currentColor; }
 #history-favorites, #history-unread { flex: none; width: 1.75rem; padding: 0; display: grid; place-items: center; }
-#topbar-star { margin-left: auto; width: 2.5rem; height: 2.5rem; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--ink); }
+#topbar-star { margin-left: auto; width: 2.5rem; height: 2.5rem; font-size: 1.25rem; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--ink); }
 #topbar-star svg { width: 20px; height: 20px; }
 #history .history-row { position: relative; }
 #history .history-row > button:first-child { padding-right: 32px; }
