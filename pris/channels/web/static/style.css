@@ -69,6 +69,17 @@
 .unread-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
 #history button[aria-current="true"] .unread-dot, #history-unread[aria-pressed="true"] .unread-dot { background: currentColor; }
 #history-unread .unread-dot { margin: 0; }
+/* deep search: right under the plain results, and still in view when they fill the rail */
+#history:has(+ #deep-search:not([hidden])) { flex: 0 1 auto; }
+#deep-search { padding: 0 16px 10px; }
+#deep-search:not([hidden]) + .sidebar-foot { margin-top: auto; }
+#deep-search-btn {
+  width: 100%; min-height: 2.125rem; border: 1px solid var(--ctl-line); border-radius: var(--r-ctl);
+  background: var(--white); color: var(--ink); font-size: .875rem; font-weight: 600;
+  transition: background-color .15s var(--ease-out), border-color .15s var(--ease-out);
+}
+#deep-search-btn:disabled { opacity: .45; cursor: default; }
+#deep-search-error { max-height: 6rem; overflow-y: auto; margin: 6px 0 0; font-size: .8125rem; color: var(--err-ink); overflow-wrap: anywhere; }
 /* touch: a row with a new reply is dragged to either side, off "Mark as read" */
 #history .swipe { overflow: clip; overflow-clip-margin: 4px; border-radius: var(--r-ctl); touch-action: pan-y; }
 #history .swipe > button { z-index: 1; translate: var(--dx, 0px); transition: translate .2s var(--ease-out), background-color .15s var(--ease-out); }
@@ -623,7 +634,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
   #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover { background: var(--hover); }
   #history .rail-answer button:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
-  .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)) { background: var(--d1); border-color: var(--ink); }
+  .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)), #deep-search-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
   #attach:hover:not(:disabled), #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
   .edit-btn { opacity: 0; }
@@ -658,7 +669,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   #attach, #picker-btn, #send, #stop { width: 44px; height: 44px; }
   #model-line { min-height: 44px; margin-block: -2px; justify-content: center; align-content: center; } /* the bar keeps its height */
   #picker-tabs button, #picker-list li { min-height: 44px; }
-  #new-btn, #history button { min-height: 44px; }
+  #new-btn, #history button, #deep-search-btn { min-height: 44px; }
   .edit-btn { width: 38px; height: 38px; opacity: .75; }
   #topbar-star { width: 44px; height: 44px; }
   #history .star { width: 44px; height: 44px; }

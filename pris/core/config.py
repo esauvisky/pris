@@ -103,6 +103,11 @@ class TitlesConfig:
 
 
 @dataclass(frozen=True)
+class DeepSearchConfig:
+    role: str  # the role that finds a conversation from a description of it
+
+
+@dataclass(frozen=True)
 class SessionResetConfig:
     at_hour: int
     idle_minutes: int
@@ -251,6 +256,7 @@ _KNOWN_SECTIONS = frozenset(
         "channels",
         "session_reset",
         "titles",
+        "deep_search",
         "web",
         "telegram",
         "voice",
@@ -327,6 +333,7 @@ class Config:
     channels: dict[str, ChannelConfig]
     session_reset: SessionResetConfig
     titles: TitlesConfig | None
+    deep_search: DeepSearchConfig | None
     web: WebConfig | None
     telegram: TelegramConfig | None
     voice: VoiceConfig | None
@@ -778,6 +785,14 @@ def _parse_titles(raw_titles, models: dict[str, Role], has_decision: bool) -> Ti
     return TitlesConfig(role=role, keep_probability=_require_probability(keep, "titles.keep_probability"))
 
 
+def _parse_deep_search(raw_deep, models: dict[str, Role]) -> DeepSearchConfig:
+    if not isinstance(raw_deep, dict) or set(raw_deep) != {"role"}:
+        raise ValueError("deep_search must be an object with role")
+    if raw_deep["role"] not in models:
+        raise ValueError(f"deep_search.role names {raw_deep['role']!r}, which models does not set")
+    return DeepSearchConfig(role=raw_deep["role"])
+
+
 def _parse_reflection(raw_refl) -> ReflectionConfig:
     if not isinstance(raw_refl, dict):
         raise ValueError("reflection must be an object")
@@ -836,6 +851,8 @@ def _parse_config(raw: dict) -> Config:
     raw_decision = raw["decision"] if "decision" in raw else None
     # titles is optional by design: without it (or null) a conversation keeps its first message as its title.
     raw_titles = raw["titles"] if "titles" in raw else None
+    # deep_search is optional by design: without it (or null) no model searches the conversations.
+    raw_deep = raw["deep_search"] if "deep_search" in raw else None
     raw_mcp = raw["mcp_servers"] if "mcp_servers" in raw else None
 
     web = None if raw_web is None else _parse_web(raw_web)
@@ -871,6 +888,7 @@ def _parse_config(raw: dict) -> Config:
         channels=_parse_channels(raw["channels"], models, raw_decision is not None),
         session_reset=session_reset,
         titles=None if raw_titles is None else _parse_titles(raw_titles, models, raw_decision is not None),
+        deep_search=None if raw_deep is None else _parse_deep_search(raw_deep, models),
         web=web,
         telegram=telegram,
         voice=None if raw_voice is None else _parse_voice(raw_voice),
@@ -1141,6 +1159,7 @@ def masked_config_view(cfg: Config) -> dict:
         "titles": (
             None if cfg.titles is None else {"role": cfg.titles.role, "keep_probability": cfg.titles.keep_probability}
         ),
+        "deep_search": None if cfg.deep_search is None else {"role": cfg.deep_search.role},
         "llm": {
             "base_url": cfg.llm.base_url,
             "api_key": SECRET_MASK,
@@ -1165,7 +1184,7 @@ def masked_config_view(cfg: Config) -> dict:
 
 _PATCHABLE_SECTIONS = frozenset(
     {
-        "timezone", "session_reset", "titles", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection",
+        "timezone", "session_reset", "titles", "deep_search", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection",
         "speech", "decision", "mcp_servers", "models", "channels",
     }
 )
@@ -1230,7 +1249,7 @@ def _resolve_voice_webhook(hook, old: VoiceAnnounceConfig | None, path: str) -> 
 
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
-    {'timezone', 'session_reset', 'titles', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers', 'models', 'channels'}
+    {'timezone', 'session_reset', 'titles', 'deep_search', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers', 'models', 'channels'}
     to a copy of cfg.raw, preserves unknown sidecar sections, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config.
     'models' replaces every role; 'channels' replaces the channels it names and keeps the others, so one admin
@@ -1282,6 +1301,13 @@ def _update_config_sections(patch: dict) -> Config:
             raw.pop("titles", None)
         else:
             raw["titles"] = patch["titles"]
+
+    if "deep_search" in patch:
+        # Validated with the rest of the config by save_config.
+        if patch["deep_search"] is None:
+            raw.pop("deep_search", None)
+        else:
+            raw["deep_search"] = patch["deep_search"]
 
     if "llm" in patch:
         llm = patch["llm"]

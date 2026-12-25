@@ -92,6 +92,11 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Optional `config.json["titles"]` (`{role, keep_probability}`; null or absent: off), Admin `#system` "Conversation titles". A conversation created by `start_or_steer` without a `title` of its own (web, Telegram chats outside topics) while titles is on gets a `conversation_titles` row; topics, cron jobs, webhooks, reflection and voice pass their own title and are never renamed, nor are conversations from before titles was on.
 - `naming.on_message` counts every message of such a conversation and at its 1st, 3rd, 9th, 27th... (`naming.due`) writes the title in the background (`prompts/conversation-title.md`, the role's model through `llm`, from the newest 6 user messages), keeping the current one when the model returns it. With `keep_probability` (needs the `decision` section) a due rename first asks the decision model (`title-route`, `title-keep`, `title-rename`) and keeps the title at that KEEP probability or above. A failed call is logged and the title stays.
 
+## Deep Search
+
+- Optional `config.json["deep_search"]` (`{role}`; null or absent: off), Admin `#system` "Deep search". `POST /api/deep-search {description}` sends the role's model the title, channel, first and last 3 messages of the caller's 400 newest conversations (`pris/core/deep_search.py`, `prompts/deep-search.md`) and answers their rail rows, most likely first.
+- Web only, on the Deep search button under the rail's search results (plain search never calls a model): Telegram and voice have no conversation list.
+
 ## Models and Channels
 
 - `config.json["models"]` sets each model once, by role: `{role: {model, sampling}}`. `main` and `fast` are required (`config.REQUIRED_ROLES`); `abliterated` and any other name (letters, digits, `-`, `_`) are optional. Admin `#models`, which also holds the gateway (`llm`) and the decision model's connection.

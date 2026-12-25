@@ -18,7 +18,7 @@ from pris.channels.web.admin import install_admin_routes
 from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
 from pris.channels.web.pages import STATIC, page
-from pris.core import db, decision, status, workflows
+from pris.core import db, decision, deep_search, status, workflows
 from pris.core.commands import RESUME_EFFORT, active_model, commands_for, execute_command, model_choices, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
@@ -81,6 +81,10 @@ class BtwIn(BaseModel):
 
 class ReadIn(BaseModel):
     seq: int = Field(ge=1)
+
+
+class DeepSearchIn(BaseModel):
+    description: str = Field(pattern=r"\S")
 
 
 def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
@@ -153,6 +157,7 @@ def meta() -> dict:
         "title": cfg.web.title,
         "examples": list(cfg.web.examples),
         "admin_url": cfg.web.url,
+        "deep_search": cfg.deep_search is not None,
     }
 
 
@@ -209,6 +214,17 @@ def conversations(source: str | None = None, q: str = "", ident: WebIdentity = D
     ordered = sorted(rows.values(), key=lambda row: row["last_activity_at"], reverse=True)
     # "unread" is the seq to report as read; None (no entry) when nothing in the conversation is new.
     return _with_state([row | {"unread": unread.get(row["id"])} for row in ordered])
+
+
+@web_app.post("/api/deep-search")
+async def search_deeply(body: DeepSearchIn, ident: WebIdentity = Depends(require_session)) -> list[dict]:
+    """The caller's conversations a model finds for the description, the most likely first."""
+    cfg = load_config()
+    if cfg.deep_search is None:
+        raise HTTPException(409, "Deep search is off.")
+    found = await deep_search.search(cfg, ident.actor.user_id, body.description.strip())
+    unread = db.unread_seqs(ident.actor.user_id)
+    return _with_state([row | {"unread": unread.get(row["id"])} for row in found])
 
 
 @web_app.get("/api/favorites")

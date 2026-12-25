@@ -348,6 +348,19 @@ def recent_user_texts(conversation_id: str, limit: int) -> list[str]:
     return [r["text"] for r in reversed(rows)]
 
 
+def user_texts(conversation_ids: Sequence[str]) -> dict[str, list[str]]:
+    """Text of the user events of each conversation, oldest first, read from the search index."""
+    texts: dict[str, list[str]] = {conversation_id: [] for conversation_id in conversation_ids}
+    # The index is written in event order, a rewind included, so rowid order is event order.
+    for row in _conn.execute(
+        "SELECT conversation_id, text FROM events_fts WHERE role = 'user' "
+        f"AND conversation_id IN ({', '.join('?' * len(texts))}) ORDER BY rowid",
+        list(texts),
+    ):
+        texts[row["conversation_id"]].append(row["text"])
+    return texts
+
+
 def conversation_effort(conversation_id: str) -> str | None:
     """Effort frozen for `conversation_id` on turn 1, or None when none is stored."""
     row = _conn.execute(

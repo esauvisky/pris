@@ -2360,6 +2360,9 @@ async function renderSystem(seq) {
   titleRole.value = titles !== null ? titles.role : "fast";
   const keepOn = el("input", { type: "checkbox", checked: titles !== null && titles.keep_probability !== null, disabled: !roles.decision_on && (titles === null || titles.keep_probability === null) });
   const keepProb = el("input", { type: "number", step: "0.01", min: "0.01", max: "1", value: String(titles !== null && titles.keep_probability !== null ? titles.keep_probability : 0.6) });
+  const deepOn = el("input", { type: "checkbox", checked: cfg.deep_search !== null });
+  const deepRole = el("select", { "aria-label": "Deep search role" }, Object.keys(roles.models).map((r) => el("option", { value: r, textContent: `${r} · ${roles.models[r].model}` })));
+  deepRole.value = cfg.deep_search !== null ? cfg.deep_search.role : "fast";
   const form = settingsForm(
     [
       panel(
@@ -2395,6 +2398,16 @@ async function renderSystem(seq) {
           ],
         ),
       ),
+      panel(
+        "Deep search",
+        { depth: 2, intro: "Finds a conversation in the web rail from a description of it; off, the rail searches titles and message text only." },
+        optionRow(
+          deepOn,
+          "Let a model find conversations",
+          "Adds Deep search under the results of the rail's search. Each use is one call that sends the role below the description and, for the person's 400 newest conversations, the title, channel, first message and last three messages. Off: no model is asked.",
+          [field("Role", deepRole, { help: "A fast role is enough, if its context holds a long list." })],
+        ),
+      ),
     ],
     async () => {
       await api("/api/admin/config", {
@@ -2403,6 +2416,7 @@ async function renderSystem(seq) {
           timezone: tzInput.value.trim(),
           session_reset: { at_hour: Number(resetHour.value), idle_minutes: Number(resetIdle.value) },
           titles: titlesOn.checked ? { role: titleRole.value, keep_probability: keepOn.checked ? Number(keepProb.value) : null } : null,
+          deep_search: deepOn.checked ? { role: deepRole.value } : null,
         },
       });
     },

@@ -13,6 +13,9 @@ const historyFilters = document.getElementById("history-filters");
 const historySearch = document.getElementById("history-search");
 const historyFavoritesBtn = document.getElementById("history-favorites");
 const historyUnreadBtn = document.getElementById("history-unread");
+const deepBox = document.getElementById("deep-search");
+const deepBtn = document.getElementById("deep-search-btn");
+const deepError = document.getElementById("deep-search-error");
 const favoriteBtn = document.getElementById("favorite-btn");
 const topbarStar = document.getElementById("topbar-star");
 const menuBtn = document.getElementById("menu-btn");
@@ -44,6 +47,10 @@ let historySource = ""; // selected channel filter of the conversation list; "" 
 let historyQuery = "";  // words searched in titles and messages; "" = the plain list
 let historyFavorites = false; // the conversation list shows favorites only
 let historyUnread = false;    // the conversation list shows new replies only
+let deepOn = false;           // deep search is configured, from /api/meta
+// The deep search of the words in the search box: null, or {status: "running"}, {status: "done", description, rows}
+// (the list shows rows) or {status: "failed", message}.
+let deep = null;
 let favorites = new Set();    // ids of the favorite conversations, as of the last loadHistory
 let historyLoad = 0;          // number of the newest loadHistory; an older response is dropped
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
@@ -2284,8 +2291,11 @@ function when(ts) {
 async function loadHistory() {
   const load = ++historyLoad;
   const query = historyQuery;
+  const found = deep !== null && deep.status === "done" ? deep : null;
+  // What deep search found is shown whatever the filters say: its rows are brought up to date from the whole list.
+  const params = found === null ? { source: historySource, q: query } : {};
   const [r, f] = await Promise.all([
-    call(`/api/conversations?${new URLSearchParams({ source: historySource, q: query })}`),
+    call(`/api/conversations?${new URLSearchParams(params)}`),
     call("/api/favorites"),
   ]);
   if (!r.ok) throw new Error(`history: HTTP ${r.status}`);
@@ -2297,6 +2307,7 @@ async function loadHistory() {
   syncFavorite();
   // A finger is dragging a row: drawing the list again would take it away. A later reload draws.
   if (historyList.querySelector(".dragging") !== null) return;
+  if (found !== null) { drawFound(found, all); return; }
   const items = all.filter((c) => (!historyFavorites || favorites.has(c.id)) && (!historyUnread || c.unread !== null));
   historyList.replaceChildren();
   if (items.length === 0) {
@@ -2318,6 +2329,65 @@ async function loadHistory() {
   if (starred.length > 0) historyList.append(railLabel("Favorites"), ...starred.map(railRow));
   if (rest.length > 0 && rest.length < items.length) historyList.append(railLabel("Recent"));
   historyList.append(...rest.map(railRow));
+}
+
+// The conversations deep search found, in the model's order. `all` is the unfiltered list.
+function drawFound({ description, rows }, all) {
+  const fresh = new Map(all.map((c) => [c.id, c]));
+  // The list holds every unread conversation, so one it lacks (older than its newest rows) has nothing new.
+  const items = rows.map((c) => fresh.has(c.id) ? fresh.get(c.id) : { ...c, unread: null });
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "history-empty";
+    li.textContent = `No conversation fits “${description}”.`;
+    historyList.replaceChildren(li);
+    return;
+  }
+  const count = `${items.length} ${items.length === 1 ? "match" : "matches"}`;
+  historyList.replaceChildren(railLabel(`Deep search · ${count}, most likely first`), ...items.map(railRow));
+}
+
+// The button under the plain results: it asks for a deep search, then leads back from what was found.
+function syncDeep() {
+  deepBox.hidden = !deepOn || historySearch.value.trim() === "";
+  const status = deep === null ? "idle" : deep.status;
+  deepBtn.textContent = { idle: "Deep search", running: "Searching…", done: "Back to all conversations", failed: "Deep search" }[status];
+  deepBtn.disabled = status === "running";
+  deepError.hidden = status !== "failed";
+  deepError.textContent = status === "failed" ? deep.message : "";
+}
+
+// The words or a filter changed: the list is the plain one again.
+function dropDeep() {
+  deep = null;
+  syncDeep();
+}
+
+async function deepSearch() {
+  const description = historySearch.value.trim();
+  const asked = { status: "running" };
+  deep = asked;
+  syncDeep();
+  let outcome;
+  try {
+    const r = await call("/api/deep-search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ description }),
+    });
+    outcome = r.ok
+      ? { status: "done", description, rows: await r.json() }
+      : { status: "failed", message: `Deep search failed (HTTP ${r.status}): ${await errorDetail(r)}` };
+  } catch (err) {
+    if (deep === asked) { deep = { status: "failed", message: `Deep search failed: ${err}` }; syncDeep(); }
+    throw err;
+  }
+  if (deep !== asked) return; // the words or a filter changed while the model was reading
+  deep = outcome;
+  syncDeep();
+  if (deep.status !== "done") return;
+  await loadHistory();
+  historyList.scrollTop = 0;
 }
 
 function markStar(star, on) {
@@ -2547,6 +2617,9 @@ async function loadMeta() {
   document.getElementById("intro-title").textContent = meta.title;
   for (const name of document.querySelectorAll(".brand-name")) name.textContent = meta.title;
   inboxUrl = meta.admin_url !== null ? `${meta.admin_url.replace(/\/+$/, "")}/admin#inbox` : null;
+  deepOn = meta.deep_search;
+  if (deepOn) historySearch.placeholder = "Search or describe";
+  syncDeep();
   const examples = document.getElementById("examples");
   examples.replaceChildren();
   if (meta.examples.length === 0) {
@@ -2645,23 +2718,27 @@ for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
     for (const c of historyFilters.querySelectorAll(".filter-chip")) {
       c.setAttribute("aria-pressed", String(c === chip));
     }
+    dropDeep();
     loadHistory();
   };
 }
 historyFavoritesBtn.onclick = () => {
   historyFavorites = !historyFavorites;
   historyFavoritesBtn.setAttribute("aria-pressed", String(historyFavorites));
+  dropDeep();
   loadHistory();
 };
 historyUnreadBtn.onclick = () => {
   historyUnread = !historyUnread;
   historyUnreadBtn.setAttribute("aria-pressed", String(historyUnread));
+  dropDeep();
   loadHistory();
 };
 favoriteBtn.onclick = () => toggleFavorite(current);
 topbarStar.onclick = () => toggleFavorite(current);
 let searchTimer = null;
 historySearch.oninput = () => {
+  dropDeep();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { historyQuery = historySearch.value.trim(); loadHistory(); }, 250);
 };
@@ -2677,6 +2754,14 @@ historySearch.onkeydown = (e) => {
   }
   historySearch.blur();
   input.focus();
+};
+deepBtn.onclick = () => {
+  if (deep === null || deep.status !== "done") { deepSearch(); return; }
+  clearTimeout(searchTimer);
+  historySearch.value = "";
+  historyQuery = "";
+  dropDeep();
+  loadHistory();
 };
 document.getElementById("nav-scrim").onclick = closeNav;
 document.getElementById("new-btn").onclick = reset;
