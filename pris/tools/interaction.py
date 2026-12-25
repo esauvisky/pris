@@ -19,6 +19,8 @@ QUESTION_TIMEOUT_SECONDS = 600.0
 MAX_OPTIONS = 6
 MAX_OPTION_LEN = 60
 MAX_DESCRIPTION_LEN = 200
+# Six previews this long, with the question and its options, fit in one Telegram rich message.
+MAX_PREVIEW_LEN = 1200
 MAX_QUESTIONS = 4
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
@@ -26,6 +28,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 class Option(BaseModel):
     label: str
     description: str = ""
+    preview: str = ""
 
 
 class Question(BaseModel):
@@ -74,7 +77,16 @@ def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
                     raise ToolError(f"question {n}, option {idx} exceeds {MAX_OPTION_LEN} characters")
                 if len(opt.description) > MAX_DESCRIPTION_LEN:
                     raise ToolError(f"question {n}, option {idx}: description exceeds {MAX_DESCRIPTION_LEN} characters")
-                options.append({"label": label, "description": opt.description.strip()})
+                option = {"label": label, "description": opt.description.strip()}
+                # Leading spaces belong to a sketch: only the blank lines around a preview go.
+                preview = opt.preview.strip("\n").rstrip()
+                if preview:
+                    if item.multi:
+                        raise ToolError(f"question {n}, option {idx}: previews are only for single-select questions")
+                    if len(preview) > MAX_PREVIEW_LEN:
+                        raise ToolError(f"question {n}, option {idx}: preview exceeds {MAX_PREVIEW_LEN} characters")
+                    option["preview"] = preview
+                options.append(option)
             if item.multi and not options:
                 raise ToolError(f"question {n}: multi needs options")
             clean.append((q, options if options else None, item.multi))

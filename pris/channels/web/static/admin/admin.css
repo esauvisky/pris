@@ -1024,6 +1024,7 @@ body.wide .save-bar { right: 24px; }
 .tx-question { padding: 10px 12px; border-radius: var(--r-ctl); background: var(--d1); display: grid; gap: 8px; }
 .tx-question-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .tx-question-text { overflow-wrap: anywhere; }
+.tx-preview { min-width: 0; margin: 0; font-size: .8125rem; }
 .tx-question-answer { font-weight: 600; overflow-wrap: anywhere; }
 .admin-body .answer { font-size: .9375rem; }
 

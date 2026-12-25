@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS pending_questions (
     id              TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations (id),
     question        TEXT NOT NULL,
-    options         TEXT,           -- JSON {"multi": bool, "items": [{label, description}]} or NULL (free text)
+    options         TEXT,           -- JSON {"multi": bool, "items": [{label, description, preview?}]} or NULL (free text)
     answer          TEXT,
     status          TEXT NOT NULL,  -- 'pending' | 'answered' | 'cancelled' | 'timeout'
     created_at      REAL NOT NULL,
@@ -1123,7 +1123,7 @@ def _decode_question(row: sqlite3.Row) -> dict:
 
 
 def create_pending_question(conversation_id: str, question: str, options: list[dict] | None, multi: bool) -> dict:
-    """options: [{label, description}], None for a free-text question; multi: several options may be picked."""
+    """options: [{label, description, preview (absent without one)}], None for a free-text question; multi: several options may be picked."""
     _conn.execute("BEGIN IMMEDIATE")
     try:
         qid = uuid.uuid4().hex[:12]

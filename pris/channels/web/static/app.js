@@ -123,6 +123,17 @@ function inlineMarkdown(text) {
   return DOMPurify.sanitize(marked.parseInline(text.replace(/\s+/g, " "), QUESTION_MD), { ALLOWED_TAGS: ["strong", "em", "del", "code"], ALLOWED_ATTR: [] });
 }
 
+// The pane of a question with previews holds them all, as tall as the tallest, and shows one.
+function showPreview(optionsWrap, index) {
+  optionsWrap.querySelectorAll(".question-figure").forEach((figure, i) => figure.toggleAttribute("data-shown", i === index));
+}
+
+// The preview of the picked option, or of the first one while none is.
+function showPickedPreview(optionsWrap) {
+  const picked = [...optionsWrap.querySelectorAll(".choice")].findIndex((c) => c.classList.contains("picked"));
+  showPreview(optionsWrap, Math.max(picked, 0));
+}
+
 // kind is "uploads" (what the user attached) or "out" (files the agent made for its answer).
 function fileUrl(kind, name) { return `/api/files/${current}/${kind}/${encodeURIComponent(name)}`; }
 
@@ -836,6 +847,18 @@ class Turn {
       // Question events stored before multi-select existed have no multi field.
       const multi = "multi" in ev && ev.multi;
       optionsWrap.classList.toggle("multi", multi);
+      // With previews to compare, a tap picks the option and Send answers.
+      const previewed = !multi && ev.options.some((o) => o.preview !== undefined);
+      optionsWrap.classList.toggle("previewed", previewed);
+      let choices = optionsWrap;
+      let previews = null;
+      if (previewed) {
+        choices = document.createElement("div");
+        choices.className = "choice-list";
+        previews = document.createElement("div");
+        previews.className = "question-previews";
+        optionsWrap.append(choices, previews);
+      }
       const sendPicked = document.createElement("button");
       const pickedLabels = () => [...optionsWrap.querySelectorAll(".choice.picked")].map((b) => b.dataset.label);
       for (const [i, raw] of ev.options.entries()) {
@@ -864,6 +887,23 @@ class Turn {
           btn.setAttribute("aria-describedby", desc.id);
           choice.append(desc);
         }
+        if (previewed) {
+          const figure = document.createElement("figure");
+          figure.className = "question-figure";
+          const caption = document.createElement("figcaption");
+          caption.innerHTML = inlineMarkdown(opt.label);
+          const box = document.createElement("div");
+          box.className = "question-preview question-md";
+          if (opt.preview === undefined) {
+            box.textContent = "No preview.";
+          } else {
+            box.innerHTML = markdown(opt.preview, QUESTION_MD);
+            for (const frame of box.querySelectorAll(".embed")) frame.remove();
+          }
+          figure.append(caption, box);
+          previews.append(figure);
+          choice.addEventListener("focusin", () => showPreview(optionsWrap, i));
+        }
         btn.disabled = !interactive;
         if (multi) {
           btn.setAttribute("aria-pressed", "false");
@@ -873,12 +913,27 @@ class Turn {
             sendPicked.disabled = n === 0;
             sendPicked.textContent = n === 0 ? "Send" : `Send (${n})`;
           };
+        } else if (previewed) {
+          btn.setAttribute("aria-pressed", "false");
+          btn.onclick = () => {
+            for (const other of choices.children) {
+              other.classList.toggle("picked", other === choice);
+              other.querySelector(".choice-pick").setAttribute("aria-pressed", String(other === choice));
+            }
+            showPreview(optionsWrap, i);
+            sendPicked.disabled = false;
+          };
         } else {
           btn.onclick = () => submitQuestionAnswer(ev.id, opt.label, this);
         }
-        optionsWrap.append(choice);
+        choices.append(choice);
       }
-      if (multi) {
+      if (previewed) {
+        showPreview(optionsWrap, 0);
+        // On its way to Send, the pane goes back to what Send sends.
+        sendPicked.onfocus = () => showPickedPreview(optionsWrap);
+      }
+      if (multi || previewed) {
         sendPicked.type = "button";
         sendPicked.className = "question-send picked-send";
         sendPicked.textContent = "Send";
@@ -975,6 +1030,7 @@ class Turn {
         const picked = new Set(answer === null ? [] : answer.split("; "));
         for (const b of rec.optionsWrap.querySelectorAll(".choice")) b.classList.toggle("picked", picked.has(b.dataset.label));
         for (const b of rec.optionsWrap.querySelectorAll(".picked-send")) b.hidden = true;
+        showPickedPreview(rec.optionsWrap);
       }
       if (answer !== null) {
         // Picked labels show as on their buttons; a typed answer shows as typed.

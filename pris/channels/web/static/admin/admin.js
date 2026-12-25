@@ -4678,6 +4678,14 @@ function buildTranscript(convId, events) {
               : optionChip(opt.label, opt.description)))
             : null;
           const multiNote = "multi" in ev && ev.multi ? el("div", { className: "muted", style: "font-size:.78rem", textContent: "Several may be picked." }) : null;
+          // A transcript has nothing to focus: every preview shows, under its option's label.
+          const previews = ev.options === null ? [] : ev.options.filter((opt) => opt.preview !== undefined).map((opt) => {
+            const caption = el("figcaption");
+            caption.innerHTML = optionChip(opt.label).innerHTML;
+            const box = el("div", { className: "question-preview question-md" });
+            box.innerHTML = renderMarkdown(opt.preview, convId, QUESTION_MD);
+            return el("figure", { className: "tx-preview" }, caption, box);
+          });
           const answerEl = el("div", { className: "tx-question-answer", hidden: true });
           const textEl = el("div", { className: "tx-question-text question-md" });
           textEl.innerHTML = renderMarkdown(ev.question, convId, QUESTION_MD);
@@ -4687,6 +4695,7 @@ function buildTranscript(convId, events) {
             el("div", { className: "tx-question-head" }, badge("Question", "accent"), statusEl),
             textEl,
             optionsWrap,
+            previews,
             multiNote,
             answerEl,
           );

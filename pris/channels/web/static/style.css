@@ -284,6 +284,19 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .question-options .choice.picked .choice-desc { color: inherit; opacity: .85; }
 .question-options.multi .choice-pick[aria-pressed="true"] .choice-label::before { content: "✓ "; }
 .question-options .picked-send { align-self: center; }
+/* a single-select question with previews: its options, and the focused one's preview beside them (below on a phone) */
+.question-options.previewed { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.choice-list { display: flex; flex-direction: column; gap: 8px; }
+.question-options.previewed .picked-send { justify-self: start; align-self: start; }
+/* every preview in one cell, so showing another moves nothing */
+.question-previews { display: grid; grid-template-columns: minmax(0, 1fr); }
+.question-figure { grid-area: 1 / 1; min-width: 0; margin: 0; visibility: hidden; }
+.question-figure[data-shown] { visibility: visible; }
+.question-figure figcaption { margin-bottom: 4px; font-size: .75rem; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+@media (min-width: 601px) {
+  .question-options.previewed { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr; }
+  .question-previews { grid-column: 2; grid-row: 1 / span 2; }
+}
 .question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .question-badge { font-size: .8125rem; font-weight: 700; color: var(--ink-soft); }
 .question-card[data-state="pending"] .question-badge { color: var(--magenta); }
@@ -307,6 +320,13 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .question-md img { max-width: 100%; height: auto; border-radius: var(--r-ctl); }
 .question-md > :first-child { margin-top: 0; }
 .question-md > :last-child { margin-bottom: 0; }
+/* a preview is a monospace box; its lines are a sketch's or code's, so they scroll and never wrap */
+.question-preview { max-height: 24rem; overflow: auto; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--code-bg); font: .78rem/1.45 var(--mono); }
+.question-preview p { white-space: pre; }
+.question-preview pre { padding: 0; border: 0; background: none; font: inherit; }
+.question-preview pre code { font: inherit; }
+/* a Copy button would lie over the first line of a box this small */
+.question-preview .copy-btn { display: none; }
 .question-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .question-custom { display: flex; gap: 8px; align-items: center; }
 .question-input, .sheet input {

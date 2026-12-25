@@ -173,6 +173,10 @@ async def _open_topic(bot: Bot, cfg: Config, msg: Message, title_source: str) ->
     return tid, title
 
 
+# The fence lines of an option's preview, which would close the code block that holds it.
+_FENCE_LINE = re.compile(r"^[ \t]*`{3,}[^`\n]*(?:\n|\Z)", re.MULTILINE)
+
+
 def _formatted(text: str) -> str:
     """Text of a question as Telegram Rich Markdown, formatted like an answer."""
     return "\n\n".join(answer_markdown(text))
@@ -193,12 +197,17 @@ async def _send_question_msg(
     if options:
         # Buttons cut long labels: every option is written out numbered, and its button is its number.
         markup = _question_markup(qid, len(options), multi, set())
-        # Two spaces before a line break keep it in Markdown.
-        listing = "  \n".join(
-            f"**{idx + 1}.** {_formatted(one_line(opt['label']))}"
-            + (f"  \n<i>{_formatted(one_line(opt['description']))}</i>" if opt["description"] else "")
-            for idx, opt in enumerate(options)
-        )
+        items = []
+        for idx, opt in enumerate(options):
+            item = f"**{idx + 1}.** {_formatted(one_line(opt['label']))}"
+            if opt["description"]:
+                item += f"  \n<i>{_formatted(one_line(opt['description']))}</i>"
+            if "preview" in opt:
+                code = _FENCE_LINE.sub("", opt["preview"]).rstrip()
+                item += f"\n\n```\n{code}\n```"
+            items.append(item)
+        # Two spaces before a line break keep it in Markdown; after a code block a blank line is needed.
+        listing = ("\n\n" if any("preview" in opt for opt in options) else "  \n").join(items)
         listing += "\n\n"
         footer = (
             "<i>Tap every number that applies, then Send, or reply with your own answer.</i>"
