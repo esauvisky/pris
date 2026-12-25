@@ -3369,7 +3369,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNav()
 
 // ---------- model and effort picker ----------
 
-// Admins pick what /model and /effort set: the pick is sent as that command, so its reply shows in the thread.
+// Admins pick what /model and /effort set: the pick is sent as that command, with nothing added to the thread.
 const pickerBtn = document.getElementById("picker-btn");
 const pickerDialog = document.getElementById("picker-dialog");
 const pickerTabs = document.querySelectorAll("#picker-tabs button");
@@ -3485,7 +3485,17 @@ async function openPicker(mode) {
   closeNav();
   pickerDialog.showModal();
   const id = opening !== null ? opening : current;
-  const r = await callAfterEffort(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
+  let r;
+  try {
+    r = await callAfterEffort(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
+  } catch (err) {
+    if (request === pickerRequest) {
+      pickerError.textContent = `Cannot load the model list. ${err}`;
+      pickerError.hidden = false;
+      drawPicker(atCurrent);
+    }
+    throw err;
+  }
   if (request !== pickerRequest) return;
   if (r.ok) {
     pickerData = await r.json();
@@ -3512,7 +3522,7 @@ function focusPicker(e) {
 
 // Alt+T: the level after the chat's own, set at once as /effort would be, for all the person's web chats like a pick.
 // The command's reply is not drawn and not stored: the top bar says the effort.
-let effortSet = Promise.resolve(); // settles once the server has answered every Alt+T so far
+let effortSet = Promise.resolve(); // settles once the server has answered every Alt+T and pick so far
 
 function cycleEffort() {
   const id = opening !== null ? opening : current;
@@ -3530,19 +3540,36 @@ function cycleEffort() {
   }).catch(reportError);
 }
 
-// For what runs or shows an effort: it follows the Alt+T presses made before it. The options, and the conversation
+// For what runs or shows a model or an effort: it follows the Alt+T presses and picks made before it. The options, and the conversation
 // they name, are those of the moment of the call.
 async function callAfterEffort(url, options) {
   await effortSet;
   return call(url, options);
 }
 
+// A pick changes what the next turn runs on and nothing else: the command's reply is not drawn. The picker stays
+// until the server has taken it, and says why when it has not.
 function pick(row) {
-  pickerDialog.close();
-  if (row.current) return;
-  const line = `/${pickerMode} ${row.value}`;
-  if (busy) command(line);
-  else ask(line, [], []);
+  if (row.current) { pickerDialog.close(); return; }
+  const id = opening !== null ? opening : current;
+  const setting = pickerMode;
+  const request = pickerRequest;
+  pickerError.hidden = true;
+  effortSet = effortSet.then(async () => {
+    const r = await call("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: id, message: `/${setting} ${row.value}` }),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${await errorDetail(r)}`);
+    await r.text();
+    if (request === pickerRequest) pickerDialog.close();
+    loadModelLine();
+  }).catch((err) => {
+    pickerError.textContent = `Cannot set the ${setting}. ${err.message}`;
+    pickerError.hidden = false;
+    reportError(err);
+  });
 }
 
 pickerBtn.onclick = (e) => { openPicker("model"); focusPicker(e); };
