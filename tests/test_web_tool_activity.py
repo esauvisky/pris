@@ -64,9 +64,48 @@ PROBE = r'''
 '''
 
 
+THREAD = r'''
+(async () => {
+  me = {admin: false};
+  loadHistory = loadModelLine = restoreDraft = () => {};
+  setConversation = id => { current = id; };
+  transition = change => change();
+  const check = (expected, reason) => {
+    const actual = [...thread.children].map(t => Number(t.open)).join('');
+    if (actual !== expected) throw Error(`${reason}: ${actual}`);
+  };
+  let seq = 0;
+  const turn = text => [
+    {type:'user', text, images:[], files:[], at:Date.now()/1000, seq:++seq},
+    {type:'text', text:'Reply', seq:++seq},
+    {type:'result', duration_ms:500, interrupted:false, waiting:false, is_error:false, seq:++seq},
+  ];
+  const historyEvents = [...turn('first'), ...turn('second'), ...turn('third')];
+  call = async () => Response.json({events:historyEvents, queued:[], running:false, starting:false, fork:false, fork_of:null, forks:[]});
+  await openConversation('sample');
+  check('111', 'history');
+  thread.children[1].open = false;
+  const reply = events => new Response(events.map(ev => `data: ${JSON.stringify(ev)}\n\n`).join(''));
+  callAfterEffort = async () => reply(turn('fourth'));
+  await ask('fourth', [], []);
+  check('1011', 'send');
+  sentHere.add('queued');
+  await follow(reply(turn('queued')), {turn:thread.lastElementChild.turn});
+  check('10111', 'queue');
+  callAfterEffort = async () => reply(turn('edited'));
+  await editTurn(thread.lastElementChild.turn, 'edited');
+  check('10111', 'edit');
+  await follow(reply(turn('remote')), {turn:thread.lastElementChild.turn});
+  check('101111', 'remote');
+  document.title = 'PASS';
+})().catch(err => { document.title = 'FAIL ' + err.message; });
+'''
+
+
 @pytest.mark.skipif(not shutil.which('chromium'), reason='needs Chromium')
 @pytest.mark.parametrize('width', [390, 1280])
-def test_tools_visible_until_answer(tmp_path, width):
+@pytest.mark.parametrize('probe', [PROBE, THREAD], ids=['tool-trail', 'turn-folds'])
+def test_chat_visibility(tmp_path, width, probe):
     site = tmp_path / 'site'
     shutil.copytree(STATIC, site)
     html = site / 'index.html'
@@ -74,7 +113,7 @@ def test_tools_visible_until_answer(tmp_path, width):
     script = site / 'app.js'
     source, boot = script.read_text().rsplit('\nfitInput();\nloadMeta();', 1)
     assert 'boot();' in boot
-    script.write_text(source + '\n' + PROBE)
+    script.write_text(source + '\n' + probe)
     # Root cannot launch sandboxed Chromium. Only the local, synthetic page above is loaded.
     flags = ['--no-sandbox'] if os.geteuid() == 0 else []
     run = subprocess.run(['chromium', *flags, '--headless', '--disable-background-networking', '--disable-gpu',

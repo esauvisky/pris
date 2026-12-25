@@ -2007,11 +2007,6 @@ function setBusy(b) {
   syncComposer();
 }
 
-function collapseAll() {
-  // A turn with an open editor stays open: its summary is hidden, so folded it could not be opened again.
-  for (const t of thread.querySelectorAll(".turn:not(.editing, .editing-answer)")) t.open = false;
-}
-
 // Unsent text and attachments are kept per conversation on this device ("new" for the empty chat) until sent: the text
 // in localStorage, the attachments, which do not fit there, in IndexedDB.
 function draftKey(id = current) { return `pris.draft.${id === null ? "new" : id}`; }
@@ -2371,11 +2366,9 @@ async function follow(r, mine) {
         dropSteering(ev.text);
         mine.turn.abandon();
         // Sent from this page, or from elsewhere to a reader at the end with no editor open: the view goes to it.
-        // Anybody else stays where they read, and the new turn waits below. Only a message of this page folds the
-        // turns before it, as sending one does.
+        // Anybody else stays where they read, and the new turn waits below.
         const sent = sentHere.delete(ev.text);
         const show = sent || (editingTurn === null && (endOnScreen() || window.scrollY === restedAt));
-        if (sent) collapseAll();
         mine.turn = new Turn(ev.text, ev.at * 1000);
         setStopEscalated(false);
         syncComposer();
@@ -2448,7 +2441,6 @@ async function ask(question, images, files, giveBack = () => {}) {
   const conversationId = current;
   setBusy(true);
   if (body.classList.contains("empty")) transition(() => setEmpty(false));
-  collapseAll();
   const turn = new Turn(question === "" ? said("", images.length, files) : question, Date.now());
   if (images.length === 0 && files.length === 0 && COMMAND_RE.test(question)) turn.el.dataset.command = "1";
   scrollToTurn(turn);
@@ -2680,7 +2672,6 @@ async function editTurn(turn, message) {
   turn.el.remove();
   setBusy(true);
   stopBtn.hidden = false;
-  collapseAll();
   const nextTurn = new Turn(message, Date.now());
   scrollToTurn(nextTurn);
   await watch(r, nextTurn, controller);
@@ -2931,7 +2922,6 @@ async function openConversation(id, since = null) {
   const { last, added, above } = drawThread(events, running);
   drawnActivity = activity;
   if (switched) {
-    for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
     closeNav();
     // Scrolled in the transition: until it runs, an empty page shows no thread to scroll.
     transition(() => {
