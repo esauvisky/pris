@@ -22,6 +22,8 @@ async def main() -> None:
     )
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    # Its line per request holds the whole address, and Telegram's carry the bot token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     status.install_log_buffer()
     cfg = load_config()
     if cfg.cron_enabled and cfg.telegram is None:
