@@ -140,6 +140,14 @@ def test_a_share_is_left_to_the_worker():
     assert client.post("/share", files={"files": ("a.txt", b"a")}).status_code == 405
 
 
+def test_only_the_chat_applies_the_text_size_before_it_draws(admin_client):
+    chat = admin_client.get("/").text
+    script = re.search(r'<script src="(/assets/text-size\.js\?v=\d+)"></script>', chat)
+    assert script.start() < chat.index("<body")
+    assert admin_client.get(script.group(1)).status_code == 200
+    assert "text-size.js" not in admin_client.get("/admin").text
+
+
 def test_every_channel_has_an_admin_channel_page_entry(admin_client):
     from pris.core.config import CHANNELS
     from pris.core.status import CHANNEL_NAMES

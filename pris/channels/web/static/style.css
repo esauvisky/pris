@@ -92,6 +92,9 @@
 .swipe.armed .swipe-action { background: var(--accent); color: var(--white); }
 #push-note { margin: 0; padding: 0 8px; font-size: .8125rem; font-style: italic; color: var(--coast-ink); overflow-wrap: anywhere; }
 #push-note.failed { color: var(--err-ink); }
+/* the text size, drawn like the theme switch above it */
+#text-size output { flex: 1; display: grid; place-items: center; border-left: 1px solid var(--coast-line); font-size: .8125rem; color: var(--coast-ink); }
+#text-size button:disabled { background: none; opacity: .45; cursor: default; }
 
 /* ---------- layout ---------- */
 body { padding-left: var(--sidebar-w); }
@@ -751,4 +754,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }
   #btw-input { padding-block: 10px; }
+  /* A smaller text size shrinks neither these targets nor, under the 16px iOS zooms into, a field being typed in. */
+  #menu-btn, .foot-link, .theme-switch button { min-width: 40px; min-height: 40px; }
+  #input, .edit-input, #btw-input { font-size: max(16px, 1rem); }
 }

@@ -248,7 +248,7 @@ The panel is a tool for an owner who has forgotten what each option does. It is 
 
 ## The Chat
 
-The chat is the same chart. Its rail holds New chat, the channel filters, the favorites and new replies filters and the conversations, with the open one inked in and a star on each; a new reply is an accent dot, "new reply" and a bold title, and on touch that row swipes to either side off "Mark as read" (accent ground once far enough); the foot has the Auto / Light / Dark switch, the person's name and the links (Copy link, Favorite, Link Telegram, Browser, Admin, and Shortcuts where the pointer is fine). Nothing floats over the page.
+The chat is the same chart. Its rail holds New chat, the channel filters, the favorites and new replies filters and the conversations, with the open one inked in and a star on each; a new reply is an accent dot, "new reply" and a bold title, and on touch that row swipes to either side off "Mark as read" (accent ground once far enough); the foot has the Auto / Light / Dark switch, the text size under it (Smaller / Text 100% / Larger, drawn as a second segmented row), the person's name and the links (Copy link, Favorite, Link Telegram, Browser, Admin, and Shortcuts where the pointer is fine). Nothing floats over the page.
 
 - **Turn:** a 6px panel with a 1px rule. What was asked lies on the shallow tint (`d1`) as the panel's head; the answer is on the surface colour below it.
 - **Answer:** 1rem text at 1.6 line height; paragraphs and lists keep a 72ch measure, tables and code keep the column. Links are ink, semibold, underlined in the control-line colour.
@@ -325,7 +325,7 @@ A printed chart's inks: navy on paper white, a buff land mass, three soundings o
 **Body Font:** Source Sans 3, the same family
 **Label/Mono Font:** the system monospace stack (ui-monospace, SF Mono, JetBrains Mono, Menlo, Consolas) for file names, model ids, tokens, code, diffs and logs
 
-**Character:** One humanist sans does every job. Its upright cut is the voice that names; its true italic is the voice that explains. Figures are tabular everywhere, and the root size is fixed at 16px: a tool is read at one size.
+**Character:** One humanist sans does every job. Its upright cut is the voice that names; its true italic is the voice that explains. Figures are tabular everywhere. The panel's root size is fixed at 16px: a tool is read at one size. The chat's is 16px until the person picks one from 13 to 18px for the device, and every size in rem follows.
 
 ### Hierarchy
 - **Page title** (700, 2.75rem, 1.1, -0.01em; 2.125rem below 860px): the name of the page, once per page, with its state badge on the same line.
