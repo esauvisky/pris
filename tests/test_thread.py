@@ -2,8 +2,8 @@
 import time
 import uuid
 
-from pris.core import db
-from test_fork import conversation as cli_conversation, fork, turns  # noqa: F401 (a fixture)
+from pris.core import db, runtime
+from test_fork import conversation as cli_conversation, fork, sse, turns  # noqa: F401 (a fixture)
 
 
 def conversation(user) -> str:
@@ -83,3 +83,29 @@ def test_edit_and_retry_after_an_unanswered_first_turn(turns, admin, admin_clien
         assert asked()[1]["unanswered"] == "plan"
         response = admin_client.post("/api/chat", json={"conversation_id": cid, "message": "/retry"})
         assert response.status_code == 200, response.text
+
+
+def test_an_answer_is_stored_with_the_time_it_arrived(monkeypatch, admin, admin_client):
+    class Answering:
+        def __init__(self, **kwargs):
+            vars(self).update(kwargs)
+            self.finished, self.failed, self.interrupting = False, None, False
+            self.started_at = time.time()
+
+        async def events(self):
+            yield {"type": "text", "agent": "sub", "text": "a subagent's"}
+            yield {"type": "text", "agent": None, "text": "Water early."}
+            self.finished = True
+            yield {
+                "type": "result", "subtype": "success", "is_error": False, "errors": None, "result": "Water early.",
+                "duration_ms": 1, "num_turns": 1, "usage": None, "total_cost_usd": None,
+                "interrupted": False, "waiting": False,
+            }
+
+    monkeypatch.setattr(runtime, "Turn", Answering)
+    before = time.time()
+    response = admin_client.post("/api/chat", json={"message": "plan"})
+    assert response.status_code == 200, response.text
+    stored = db.conversation_events(sse(response)[0]["id"])
+    subagent, answer = [e for e in stored if e["type"] == "text"]
+    assert "at" not in subagent and before <= answer["at"] <= time.time()

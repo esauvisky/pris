@@ -406,6 +406,24 @@ async function call(url, options, giveBack = () => {}) {
   return r;
 }
 
+// Backticks mark code, as in an answer: every second piece between them is set as code.
+function noteText(text) {
+  const t = document.createElement("span");
+  t.className = "what";
+  text.split("`").forEach((piece, n) => {
+    if (n % 2 === 0) { t.append(piece); return; }
+    const code = document.createElement("code"); code.textContent = piece; t.append(code);
+  });
+  return t;
+}
+
+function stampTime(el, ts) {
+  el.textContent = fmtStamp(ts);
+  el.dateTime = new Date(ts * 1000).toISOString();
+  el.title = fmtFullTime(ts);
+  el.hidden = false;
+}
+
 // One question and its answer. Events stream in; only the latest step is visible until the result.
 // started is when the question was asked (ms since epoch) for a running turn, null for a finished one.
 class Turn {
@@ -430,6 +448,7 @@ class Turn {
     this.modelSeen = false;        // the model line was reloaded for this turn's output
     this.pendingText = null;       // latest main-thread text: the answer if nothing follows it
     this.pendingSeq = null;        // its event seq; null when it cannot be edited
+    this.pendingAt = null;         // when it arrived; null for one stored before answers were stamped
     this.answerParts = [];         // markdown of every answer shown, for Copy answer
     this.lastAnswer = null;        // {seq, part, nodes} of the newest answer when it can be edited
     this.answerEdit = null;        // {form, answer, fit} while an answer's editor is open
@@ -481,6 +500,19 @@ class Turn {
       e.preventDefault();
       if (changed()) editTurn(this, editInput.value.trim()); // Ctrl+Enter submits past a disabled button
     };
+    const copyPrompt = this.$(".copy-prompt");
+    copyPrompt.onclick = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      await navigator.clipboard.writeText(this.text);
+      copyPrompt.classList.add("copied");
+      copyPrompt.setAttribute("aria-label", "Copied");
+      setTimeout(() => {
+        copyPrompt.classList.remove("copied");
+        copyPrompt.setAttribute("aria-label", "Copy your message");
+      }, 1500);
+    };
+    this.offerCopy();
     const thought = this.$(".thought");
     const expand = () => thought.setAttribute("aria-expanded", String(thought.classList.toggle("full")));
     thought.onclick = expand;
@@ -514,6 +546,11 @@ class Turn {
     t.classList.remove("swap");
     void t.offsetWidth;
     t.classList.add("swap");
+  }
+
+  // The clipboard API exists only in a secure context; a message of attachments alone has no text.
+  offerCopy() {
+    this.$(".copy-prompt").hidden = !window.isSecureContext || this.text === "";
   }
 
   fitEditInput() {
@@ -581,8 +618,9 @@ class Turn {
     const form = answerEditTpl.content.firstElementChild.cloneNode(true);
     const ta = form.querySelector(".edit-input");
     const save = form.querySelector(".edit-save");
-    ta.value = this.answerParts[answer.part];
-    const changed = () => !this.stale && !["", this.answerParts[answer.part].trim()].includes(ta.value.trim());
+    const old = answer.part === null ? answer.text : this.answerParts[answer.part];
+    ta.value = old;
+    const changed = () => !this.stale && !["", old.trim()].includes(ta.value.trim());
     save.disabled = true; // until the text changes
     const fit = () => {
       ta.style.height = "auto";
@@ -590,7 +628,7 @@ class Turn {
     };
     const cancel = () => {
       this.cancelEdit();
-      this.$(".turn-foot .edit-answer").focus();
+      (answer.part === null ? answer.button : this.$(".turn-foot .edit-answer")).focus();
     };
     ta.oninput = () => { fit(); save.disabled = !changed(); };
     // Enter is a new line here: an answer is markdown of many lines.
@@ -621,14 +659,9 @@ class Turn {
     this.el.classList.remove("editing-answer");
   }
 
-  // The prompt and the answer both carry the turn's time.
+  // When the message was asked.
   setWhen(ts) {
-    for (const el of this.el.querySelectorAll(".when")) {
-      el.textContent = fmtStamp(ts);
-      el.dateTime = new Date(ts * 1000).toISOString();
-      el.title = fmtFullTime(ts);
-      el.hidden = false;
-    }
+    stampTime(this.$("summary .when"), ts);
   }
 
   // ev is a user event: the turn's own, shown with what was attached to it.
@@ -637,6 +670,7 @@ class Turn {
     this.text = ev.text;
     this.seq = ev.seq;
     this.$(".q").textContent = ev.text === "" ? said("", ev.images.length, ev.files) : ev.text;
+    this.offerCopy();
     this.setWhen(ev.at);
     this.$(".edit-btn").hidden = false;
     delete this.el.dataset.command;
@@ -1191,12 +1225,23 @@ class Turn {
   }
 
   addNote(who, text) {
-    this.$(".steps").append(noteRow(who, text));
+    const li = noteRow(who, text);
+    this.$(".steps").append(li);
+    return li;
   }
 
   flushText() {
     if (this.pendingText === null) return;
-    this.addNote(null, this.pendingText);
+    const li = this.addNote(null, this.pendingText);
+    if (this.pendingSeq !== null) {
+      // A reply between tool calls. part null: it is not among the answers Copy answer takes.
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "edit-answer"; button.textContent = "Edit";
+      button.setAttribute("aria-label", "Edit this reply");
+      const reply = { seq: this.pendingSeq, part: null, text: this.pendingText, nodes: [li.querySelector(".what")], button };
+      button.onclick = () => this.startAnswerEdit(reply);
+      li.append(button);
+    }
     this.pendingText = null;
   }
 
@@ -1223,6 +1268,11 @@ class Turn {
     this.lastAnswer = this.pendingSeq === null ? null
       : { seq: this.pendingSeq, part: this.answerParts.length, nodes: [...a.childNodes].slice(from) };
     this.answerParts.push(this.pendingText);
+    // The newest answer's time: in the foot under a pointer, with the answer's actions on a touch screen.
+    for (const el of this.el.querySelectorAll(".reply .when, .turn-foot .when")) {
+      if (this.pendingAt === null) el.hidden = true;
+      else stampTime(el, this.pendingAt);
+    }
     for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) btn.hidden = this.lastAnswer === null;
     for (const btn of this.el.querySelectorAll(".copy-answer, .copy-reply")) btn.hidden = !window.isSecureContext;
     this.pendingText = null;
@@ -1327,6 +1377,7 @@ class Turn {
         if (ev.agent) { this.addNote(who, ev.text); this.status(`Subagent: ${ev.text.split("\n")[0]}`); return; }
         this.flushText();
         this.pendingText = ev.text;
+        this.pendingAt = "at" in ev ? ev.at : null;
         // Only a stored message of the model can be rewritten. A command's reply has no seq, and /resume's
         // search shows the events of another conversation.
         this.pendingSeq = "seq" in ev && "msg_id" in ev && !("command" in this.el.dataset) ? ev.seq : null;
@@ -1654,9 +1705,21 @@ thread.addEventListener("click", (e) => {
     e.stopPropagation();
     return;
   }
-  if (openRow === null || !openRow.contains(e.target) || e.target.closest(".msg-meta") !== null) return;
-  if (openRow.tagName === "SUMMARY") e.preventDefault();
-  closeSwipe();
+  if (e.target.closest(".msg-meta") !== null) return;
+  const chevron = e.target.closest(".chev") !== null; // folds, whatever else a tap does
+  if (openRow !== null && openRow.contains(e.target)) {
+    if (openRow.tagName === "SUMMARY" && !chevron) e.preventDefault();
+    closeSwipe();
+    return;
+  }
+  // A key's click has no detail: Enter on a prompt folds its turn.
+  const prompt = e.target.closest(".turn > summary");
+  if (!noHover.matches || e.detail === 0 || chevron || prompt === null) return;
+  e.preventDefault();
+  // A long press that selected text is not a tap.
+  if (!window.getSelection().isCollapsed) return;
+  placeMeta(prompt, e.clientY);
+  settleSwipe(prompt, true);
 }, true);
 
 // A keyboard reaches a control that is off the screen: bring it in.
@@ -2409,11 +2472,17 @@ async function saveAnswer(turn, answer, form, message) {
   // The thread was redrawn or left meanwhile: what shows now was read from the server.
   if (!turn.el.isConnected) return;
   if (turn.answerEdit !== null && turn.answerEdit.form === form) turn.cancelEdit();
-  turn.answerParts[answer.part] = message;
   turn.events.find((ev) => ev.seq === answer.seq).text = message; // as stored now, for the next look
-  const drawn = document.createElement("template");
-  drawn.innerHTML = markdown(message);
-  const nodes = [document.createComment("answer"), ...drawn.content.childNodes];
+  let nodes;
+  if (answer.part === null) {
+    answer.text = message;
+    nodes = [noteText(message)];
+  } else {
+    turn.answerParts[answer.part] = message;
+    const drawn = document.createElement("template");
+    drawn.innerHTML = markdown(message);
+    nodes = [document.createComment("answer"), ...drawn.content.childNodes];
+  }
   answer.nodes[0].before(...nodes);
   for (const node of answer.nodes) node.remove();
   answer.nodes = nodes;

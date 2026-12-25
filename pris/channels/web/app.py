@@ -853,7 +853,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> R
             async def cmd_events():
                 if res.reset_conversation:
                     yield {"type": "conversation", "id": None}
-                yield {"type": "text", "agent": None, "text": res.reply}
+                yield {"type": "text", "agent": None, "text": res.reply, "at": time.time()}
                 if res.choices:
                     yield {
                         "type": "choices",

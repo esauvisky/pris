@@ -294,12 +294,15 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .q { flex: 1; min-width: 0; font-weight: 600; font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere; }
 .turn:not([open]) .q { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .when { flex: none; font-size: .78rem; font-weight: 500; letter-spacing: .01em; color: var(--muted); white-space: nowrap; transition: color .15s var(--ease-out); }
-.edit-btn {
+.edit-btn, .copy-prompt {
   flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-ctl);
   display: grid; place-items: center; align-self: center; background: transparent; color: var(--ink-soft);
   transition: opacity .15s var(--ease-out), background-color .15s var(--ease-out);
 }
-.edit-btn svg { width: 15px; height: 15px; }
+.edit-btn svg, .copy-prompt svg { width: 15px; height: 15px; }
+.edit-btn + .copy-prompt { margin-left: -10px; } /* one pair of actions */
+.copy-prompt .done-icon, .copy-prompt.copied .copy-icon { display: none; }
+.copy-prompt.copied .done-icon { display: block; }
 .turn.editing > summary, body.readonly .edit-btn { display: none; }
 /* a message's time and actions: in the prompt's own row, and under no answer until a touch screen drags it */
 .turn > summary > .msg-meta { display: contents; }
@@ -619,6 +622,7 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .turn-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--row-rule); font-size: .8125rem; font-style: italic; color: var(--muted); }
 .copy-answer, .edit-answer, .copy-reply, .edit-reply { border: 0; background: none; padding: 0; color: var(--ink); font-size: .8125rem; font-weight: 600; font-style: normal; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; cursor: pointer; }
 body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .edit-answer, .edit-reply) { display: none; }
+.turn-foot .when { margin-left: auto; font-style: normal; }
 .answer-edit { display: grid; gap: 8px; margin: 4px 0; scroll-margin-bottom: calc(var(--dock-h) + 8px); }
 .answer-edit .edit-input { max-height: 60vh; }
 .code-wrap { position: relative; }
@@ -635,6 +639,9 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 .step .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .step .what code { font-family: var(--mono); font-size: .84em; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); padding: .08em .35em; }
 .step.failed .what { color: var(--err-ink); }
+.step.note > .edit-answer { flex: none; }
+.step.note > .answer-edit { flex: 1; min-width: 0; }
+.step.note:has(.answer-edit) > .edit-answer { display: none; }
 .step pre { margin: 4px 8px 10px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); font: .78rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--ink-soft); }
 .step pre.out { color: var(--ink); }
 .step.reasoning .what { font-style: italic; }
@@ -722,12 +729,14 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #history .rail-answer button:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)), #deep-search-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
-  #attach:hover:not(:disabled), #paste:hover, #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
-  .edit-btn { opacity: 0; }
+  #attach:hover:not(:disabled), #paste:hover, #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .copy-prompt:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
+  .edit-btn, .copy-prompt { opacity: 0; }
   #history .star[aria-pressed="false"] { opacity: 0; }
   #history .history-row:hover .star, #history .history-row:has(:focus-visible) .star { opacity: 1; }
   .turn > summary:hover .when { color: var(--ink-soft); }
-  .turn > summary:hover .edit-btn, .turn > summary:focus-within .edit-btn, .edit-btn:focus-visible { opacity: 1; }
+  .turn-foot .when { opacity: 0; transition: opacity .15s var(--ease-out); }
+  .turn:hover .turn-foot .when { opacity: 1; }
+  .turn > summary:hover :is(.edit-btn, .copy-prompt), .turn > summary:focus-within :is(.edit-btn, .copy-prompt) { opacity: 1; }
   .shots a:hover img { box-shadow: 0 0 0 1px var(--ink); }
   .steps-toggle:hover, .queued-meta button:hover:not(:disabled) { text-decoration-color: var(--ink); }
   #queue-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
@@ -738,6 +747,8 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 @media (hover: none) {
   #thread .turn > summary, #thread .reply { position: relative; overflow-x: clip; touch-action: pan-y pinch-zoom; }
   #thread .reply [data-fits] { touch-action: pan-y pinch-zoom; }
+  /* a tap on the prompt shows its actions, so folding is the chevron's alone, a finger wide */
+  #thread .turn > summary > .chev { width: 40px; height: 40px; padding: 12px; margin: -10px -12px -10px -8px; }
   /* as wide as the card, so what slides leaves and enters at its edge */
   #thread .reply { margin-inline: -18px; padding-inline: 18px; }
   #thread .turn > summary > :is(.q, .chev), #thread .reply > .answer, #thread .msg-meta {
@@ -750,7 +761,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   }
   .msg-meta > .when { order: -1; }
   .copy-reply, .edit-reply { min-width: 44px; height: 40px; }
-  .turn-foot > :is(.copy-answer, .edit-answer) { display: none; }
+  .turn-foot > :is(.copy-answer, .edit-answer, .when) { display: none; }
   @media (max-width: 600px) {
     #thread .reply { margin-inline: -14px; padding-inline: 14px; }
   }
@@ -796,7 +807,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #model-line .name { white-space: normal; overflow-wrap: anywhere; }
   #picker-tabs button, #picker-list li { min-height: 44px; }
   #new-btn, #history button, #deep-search-btn { min-height: 44px; }
-  .edit-btn { width: 38px; height: 38px; opacity: .75; }
+  .edit-btn, .copy-prompt { width: 38px; height: 38px; opacity: .75; }
   #topbar-star { width: 44px; height: 44px; }
   #lineage > * { min-width: 44px; min-height: 44px; }
   #forks-list .choice { min-height: 44px; }
@@ -806,6 +817,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .filter-chip { min-width: 44px; min-height: 40px; }
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
   .steps-toggle, .edit-answer, .btw-turn .copy-answer { padding: 11px 0; }
+  .step.note > .edit-answer { min-width: 44px; }
   #queue-btn { height: 44px; }
   .queued-meta button { min-height: 44px; min-width: 44px; }
   .step > summary { min-height: 44px; align-items: center; }

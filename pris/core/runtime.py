@@ -853,6 +853,8 @@ async def _drive(conversation_id: str, run: Run) -> None:
                     out_seen = out_now
                     if new_files:
                         db.append_event(conversation_id, {"type": "out_files", "files": [n for n, _ in new_files]})
+                if etype == "text" and event["agent"] is None:
+                    event["at"] = time.time()
                 seq = db.append_event(conversation_id, event)
                 # Before the followers hear of the result: they read the queue then.
                 if etype == "result" and run.stop_requested:
