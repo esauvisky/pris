@@ -6,6 +6,11 @@
 }
 
 /* ---------- the rail: new chat, the conversations, who you are ---------- */
+/* its edge, dragged or stepped with the arrow keys to set its width; drawn like the admin workbench's dividers */
+#rail-resize { position: absolute; top: 0; bottom: 0; right: -6px; width: 9px; cursor: col-resize; touch-action: none; outline: none; }
+#rail-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background-color .14s var(--ease-out); }
+@media (hover: hover) { #rail-resize:hover::after { background: var(--ctl-line); } }
+#rail-resize:focus-visible::after, #rail-resize.dragging::after { background: var(--ink); }
 .rail-top { padding: 6px 16px 14px; }
 #new-btn {
   width: 100%; min-height: 2.125rem; display: flex; align-items: center; justify-content: center; gap: 6px;
@@ -93,7 +98,8 @@
 #push-note { margin: 0; padding: 0 8px; font-size: .8125rem; font-style: italic; color: var(--coast-ink); overflow-wrap: anywhere; }
 #push-note.failed { color: var(--err-ink); }
 /* the text size, drawn like the theme switch above it */
-#text-size output { flex: 1; display: grid; place-items: center; border-left: 1px solid var(--coast-line); font-size: .8125rem; color: var(--coast-ink); }
+#text-size output { flex: 1; display: grid; place-items: center; border-left: 1px solid var(--coast-line); font-size: .8125rem; color: var(--coast-ink); white-space: nowrap; }
+#text-size button { padding: 0 2px; }  /* so the row holds one line in the narrowest rail, at every size */
 #text-size button:disabled { background: none; opacity: .45; cursor: default; }
 
 /* ---------- layout ---------- */
@@ -717,6 +723,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #picker-btn { display: none; } /* the model line of the top bar opens the same picker */
   main { padding-left: env(safe-area-inset-left); }
   body:not(.empty) #dock { left: 0; padding-left: env(safe-area-inset-left); }
+  #rail-resize { display: none; }
   #examples { width: calc(100vw - 1.5rem); }
   #thread { padding-top: 20px; }
   #thread .turn { scroll-margin-top: calc(64px + env(safe-area-inset-top)); }
@@ -754,6 +761,8 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }
   #btw-input { padding-block: 10px; }
+  #rail-resize { right: -9px; width: 21px; }
+  #rail-resize::after { left: 11px; }
   /* A smaller text size shrinks neither these targets nor, under the 16px iOS zooms into, a field being typed in. */
   #menu-btn, .foot-link, .theme-switch button { min-width: 40px; min-height: 40px; }
   #input, .edit-input, #btw-input { font-size: max(16px, 1rem); }

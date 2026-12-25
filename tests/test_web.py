@@ -148,6 +148,16 @@ def test_only_the_chat_applies_the_text_size_before_it_draws(admin_client):
     assert "text-size.js" not in admin_client.get("/admin").text
 
 
+def test_only_the_chat_has_a_rail_to_resize_and_applies_its_width_before_it_draws(admin_client):
+    chat = admin_client.get("/").text
+    script = re.search(r'<script src="(/assets/rail-width\.js\?v=\d+)"></script>', chat)
+    assert script.start() < chat.index("<body")
+    assert admin_client.get(script.group(1)).status_code == 200
+    assert 'id="rail-resize" role="separator" tabindex="0"' in chat
+    admin = admin_client.get("/admin").text
+    assert "rail-width.js" not in admin and "rail-resize" not in admin
+
+
 def test_every_channel_has_an_admin_channel_page_entry(admin_client):
     from pris.core.config import CHANNELS
     from pris.core.status import CHANNEL_NAMES

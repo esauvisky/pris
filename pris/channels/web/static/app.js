@@ -3628,10 +3628,12 @@ document.addEventListener("visibilitychange", watchRead);
 // Answers, images and opened steps change the thread's height; the composer changes its padding.
 new ResizeObserver(watchRead).observe(thread, { box: "border-box" });
 // The composer and an open prompt editor have their height set in px from the text they hold.
-window.addEventListener("textsize", () => {
+function refit() {
   fitInput();
   if (editingTurn !== null) editingTurn.fitEditInput();
-});
+}
+window.addEventListener("textsize", refit);
+window.addEventListener("railwidth", refit);
 // A phone that comes back to the page may hold a stream that silently stopped: reload the running turn.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && stream !== null && current !== null) openConversation(current);
