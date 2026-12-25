@@ -2941,7 +2941,8 @@ function sideQuestion(question) {
   if (refusal === null) {
     attached = attachments;
     attachments = [];
-    renderTray(false);
+    changeTray(draftKey(), (items) => items.filter((a) => !attached.some((sent) => sent.id === a.id)));
+    renderTray();
     localStorage.removeItem(draftKey());
     input.value = "";
     syncMenu();
@@ -2997,7 +2998,7 @@ function asideAttachments(attached) {
   for (const a of attached) {
     if (a.kind === "image") {
       images += 1;
-      box.append(heldImage(a.url, `Image ${images}`, `image-${images}.${a.media_type.split("/")[1]}`));
+      box.append(heldImage(`data:${a.media_type};base64,${a.data}`, `Image ${images}`, `image-${images}.${a.media_type.split("/")[1]}`));
     } else {
       const chip = document.createElement("span");
       chip.className = "file-chip";
@@ -3175,8 +3176,8 @@ async function askAside(question) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         question,
-        images: chat.attached.filter((a) => a.kind === "image").map(({ media_type, data }) => ({ media_type, data })),
-        files: chat.attached.filter((a) => a.kind === "file").map(({ name, data }) => ({ name, data })),
+        images: chat.attached.filter((a) => a.kind === "image").map(({ media_type, data, number }) => ({ media_type, data, number })),
+        files: chat.attached.filter((a) => a.kind === "file").map(({ name, data, number }) => ({ name, data, number })),
         earlier: chat.earlier.slice(-20), // the most the server takes
       }),
       signal: controller.signal,

@@ -516,6 +516,8 @@ async def ask_aside(
         raise HTTPException(400, "question must not be empty")
     if not can_ask_aside(conversation_id):
         raise HTTPException(409, "nothing to ask about yet: this conversation has no history")
+    numbers = [image.number for image in body.images if image.number is not None]
+    question = label_images(question, {"image_numbers": numbers} if numbers else {})
     st = db.get_chat_state(f"web:{ident.actor.user_id}")
     # Closing the request stops the query.
     return _sse(side_question(
@@ -526,7 +528,7 @@ async def ask_aside(
         actor=ident.actor,
         question=question,
         earlier=[(e.question, e.answer) for e in body.earlier],
-        images=[image.model_dump() for image in body.images],
+        images=[image.model_dump(exclude={"number"}) for image in body.images],
         files=[(file.name, base64.b64decode(file.data, validate=True)) for file in body.files],
         model=None if st is None else st["model"],
         effort=None if st is None else st["effort"],

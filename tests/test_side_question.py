@@ -288,6 +288,25 @@ def test_attachments_go_with_the_question_and_are_enough_on_their_own(cli, admin
     assert db.event_count(cid) == 1
 
 
+def test_a_numbered_image_is_named_to_the_model(cli, admin, admin_client, monkeypatch):
+    seen = {}
+
+    class Reading(agent.ClaudeSDKClient):
+        async def query(self, prompt):
+            async for message in prompt:
+                *seen["images"], text = message["message"]["content"]
+                self.prompt = seen["text"] = text["text"]
+
+    monkeypatch.setattr(agent, "ClaudeSDKClient", Reading)
+    data = base64.b64encode(b"soil").decode()
+    response = admin_client.post(f"/api/conversations/{conversation(admin)}/btw", json={
+        "question": "[Image #2] what is it?", "images": [{"media_type": "image/png", "data": data, "number": 2}],
+    })
+    assert response.status_code == 200 and sse(response)[-1]["type"] == "done"
+    assert "Attached images, in order: [Image #2]" in seen["text"]
+    assert seen["images"][0]["source"] == {"type": "base64", "media_type": "image/png", "data": data}
+
+
 def test_the_web_side_question_reports_its_steps_and_shows_images(cli, admin, admin_client, monkeypatch):
     png = base64.b64encode(b"png").decode()
 
