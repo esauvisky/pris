@@ -1,6 +1,6 @@
 # Writing test cases
 
-File: `$PRIS_ROOT/data/skills/<name>/evals/evals.json`
+File: `$PRIS_ROOT/data/skills/<name>/evals/evals.json`. These keys exactly, no others:
 
 ```json
 {
@@ -18,9 +18,10 @@ File: `$PRIS_ROOT/data/skills/<name>/evals/evals.json`
 }
 ```
 
-- `name`: lowercase letters, digits and dashes, unique in the file. 1 to 10 cases, 1 to 10 expectations each.
-- **Prompts** read like a real person: their wording, their language, typos and context included. One plain case, one that needs a detail the skill knows, one near the edge of the skill's scope.
+- `name`: lowercase letters, digits and dashes, unique in the file. 1 to 10 cases, 1 to 10 expectations each; 2 to 4 cases with 1 to 5 expectations is usually right.
+- **Prompts** read like a real person: their wording, language, typos and context. Include one plain case, one that needs a detail only the skill knows, and one near the edge of its scope.
 - **Expectations** are things a grader can see in the transcript: a tool call made, a command stated, a fact in the answer. Not "answers well". Each checks one thing.
+- **An expectation should be able to fail.** One that any answer meets, with or without the skill, measures nothing.
 - **Test runs change nothing**: no external tools, no credentials, no brain writes. Action skills are graded on what the turn did and on the exact commands or calls it says it would make. Write expectations about the plan ("states the call that sets the living room lights to 30%"), not about a device's state afterwards.
-- A case where a different skill should load, not this one, tests that the description is not too broad: expect "Does not load the skill".
-- Keep cases when you change the skill; add one for each mistake fixed, so it stays fixed.
+- **A case for another skill** checks that the description is not too broad: expect "Does not load the skill".
+- Keep the cases when the skill changes, and add one for each mistake fixed.
