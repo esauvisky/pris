@@ -3891,7 +3891,6 @@ function createWorkbench(pageKey, listPanel) {
   function divider(key, label, sign) {
     const node = el("div", { className: "wb-divider", role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": label });
     node.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
       node.setPointerCapture(e.pointerId);
       node.classList.add("dragging");
       const startX = e.clientX;

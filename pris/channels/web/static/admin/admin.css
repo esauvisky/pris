@@ -830,7 +830,7 @@ body.wide .save-bar { right: 24px; }
 .wb-hist-toggle[aria-expanded="true"] { background: var(--d2); border-color: var(--d2-line); }
 .wb .list-panel { max-height: none; }
 .wb .list-scroll { flex: 1; min-height: 0; align-content: start; }
-.wb-divider { position: relative; cursor: col-resize; touch-action: none; outline: none; }
+.wb-divider { position: relative; cursor: col-resize; touch-action: none; -webkit-user-select: none; user-select: none; outline: none; }
 .wb-divider::after {
   content: "";
   position: absolute;

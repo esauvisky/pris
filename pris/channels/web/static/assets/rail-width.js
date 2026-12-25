@@ -44,7 +44,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   edge.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    e.preventDefault();  // or the drag selects text
     edge.setPointerCapture(e.pointerId);
     edge.classList.add("dragging");
     const startX = e.clientX;
