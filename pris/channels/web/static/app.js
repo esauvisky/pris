@@ -3393,9 +3393,12 @@ function pickerChoices() {
   const { model, effort, models, efforts } = pickerData;
   if (pickerMode === "model") {
     const from = model.from_skill ? "set by a skill in this chat" : "web default";
+    // Under an id, the name the top bar gives it, where that differs: the filter finds it by either.
+    const readable = (id) => modelName(id) === id ? "" : modelName(id);
+    const standing = [model.default, readable(model.default), from].filter((part) => part !== "").join(" · ");
     return [
-      { value: "default", name: "default", note: `${model.default} · ${from}`, current: model.override === null },
-      ...models.map((id) => ({ value: id, name: id, note: "", current: id === model.override })),
+      { value: "default", name: "default", note: standing, current: model.override === null },
+      ...models.map((id) => ({ value: id, name: id, note: readable(id), current: id === model.override })),
     ];
   }
   const from = effort.frozen ? "kept from this chat's first turn" : "web default";
