@@ -103,6 +103,22 @@
   </div>
 </dialog>
 
+<dialog id="btw-dialog" class="sheet" aria-labelledby="btw-title">
+  <div class="btw-head">
+    <div>
+      <h2 id="btw-title">Side question</h2>
+      <p class="sheet-text">Not saved to the conversation.</p>
+    </div>
+    <button class="edit-cancel" id="btw-close" type="button">Close</button>
+  </div>
+  <div id="btw-log"></div>
+  <form id="btw-form">
+    <textarea id="btw-input" rows="1" aria-label="Side question" required></textarea>
+    <button class="edit-cancel" id="btw-stop" type="button" hidden>Stop</button>
+    <button class="sheet-go" id="btw-ask" type="submit">Ask</button>
+  </form>
+</dialog>
+
 <dialog id="viewer" aria-label="Image">
   <img id="viewer-img" alt="">
   <div class="viewer-bar">

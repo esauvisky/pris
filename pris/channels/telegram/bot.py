@@ -37,12 +37,14 @@ from aiogram.types import (
     ReplyParameters,
     User as TgUser,
 )
+from aiogram.utils.chat_action import ChatActionSender
 
 from pris.channels.telegram.format import (
     MAX_TG_LEN,
     clip,
     pieces,
     reply_plain,
+    send_answer,
     send_api,
     tg_len,
 )
@@ -62,6 +64,7 @@ from pris.core.config import Config, load_config, load_prompt
 from pris.core.users import Actor, User
 from pris.core.runtime import (
     Started,
+    can_ask_aside,
     check_rewind,
     collect_turn_output,
     ensure_conv_dirs,
@@ -69,6 +72,7 @@ from pris.core.runtime import (
     load_event_images,
     notify_conversation,
     rewind_conversation,
+    side_question,
     start_or_steer,
     stop_and_wait,
 )
@@ -129,7 +133,7 @@ def _all_refusal(topics_on: bool, msg: Message, cmd: str) -> str | None:
     no session of its own to stop or retry. None for any other command or place."""
     if not _opens_topic(topics_on, msg):
         return None
-    if cmd in ("stop", "retry"):
+    if cmd in ("stop", "retry", "btw"):
         return f"turns run in topics here: send /{cmd} in the topic."
     return None
 
@@ -600,6 +604,52 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             cur_cfg, cmd, args, source="telegram", chat_key=ck, active_conversation_id=conv_id, actor=actor
         )
 
+    async def _side_question(cur_cfg: Config, msg: Message, user: User, question: str) -> None:
+        """/btw: answers in a reply, beside any running turn, about the session of the replied message or else
+        the chat's. The turn is not steered and the session stays the chat's."""
+        ck = _chat_key(msg)
+        tid = _topic_id(msg)
+        if not question:
+            await reply_plain(bot, msg, "usage: /btw <question>")
+            return
+        st = db.get_chat_state(ck)
+        conversation_id = None if st is None else st["active_conversation_id"]
+        if msg.reply_to_message is not None:
+            replied = db.telegram_message_conversation(ck, msg.reply_to_message.message_id)
+            if replied is not None:
+                conversation_id = replied
+        if conversation_id is None or not can_ask_aside(conversation_id):
+            await reply_plain(bot, msg, "nothing to ask about yet: send a message first.")
+            return
+        model, effort = _overrides(ck)
+        answer = ""
+        error = None
+        async with ChatActionSender.typing(bot=bot, chat_id=msg.chat.id, message_thread_id=tid):
+            async for event in side_question(
+                cur_cfg,
+                conversation_id,
+                source="telegram",
+                actor=users.actor_for_user(user),
+                own_chat=msg.chat.type == "private",
+                question=_wrap_telegram_prompt(msg.chat.type, user, question, [], _quoted(msg)),
+                earlier=[],
+                model=model,
+                effort=effort,
+            ):
+                if event["type"] == "done":
+                    answer = event["text"]
+                elif event["type"] == "error":
+                    error = event["message"]
+        if error is not None:
+            await reply_plain(bot, msg, f"/btw failed: {error}")
+            return
+        if not answer.strip():
+            await reply_plain(bot, msg, "/btw ended with no answer.")
+            return
+        # A reply to the answer, another /btw included, is about the same session.
+        for message_id in await send_answer(bot, msg.chat.id, tid, answer, reply_to=msg.message_id):
+            db.add_telegram_message(ck, message_id, conversation_id)
+
     async def _deliver_turn(
         cur_cfg: Config,
         msg: Message,
@@ -681,6 +731,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         refusal = _all_refusal(topics_on, msg, cmd)
         if refusal is not None:
             await reply_plain(bot, msg, refusal)
+            return
+        if cmd == "btw":
+            await _side_question(cur_cfg, msg, user, args)
             return
         if cmd == "resume":
             actor = users.actor_for_user(user)
@@ -965,6 +1018,12 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             if result.status == "linked":
                 await reply_plain(bot, msg, f"linked: {result.user.name}.")
                 return
+
+        # A /btw under a photo or file would reach the running turn as a message.
+        command = None if msg.caption is None else parse_command(msg.caption)
+        if command is not None and command[0] == "btw":
+            await reply_plain(bot, msg, "/btw takes text only.")
+            return
 
         ck = _chat_key(msg)
         tid = _topic_id(msg)

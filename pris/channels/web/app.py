@@ -21,6 +21,7 @@ from pris.core import db, decision, status, workflows
 from pris.core.commands import RESUME_EFFORT, commands_for, execute_command, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
+    can_ask_aside,
     check_rewind,
     ensure_conv_dirs,
     follow,
@@ -28,6 +29,7 @@ from pris.core.runtime import (
     load_event_images,
     notify_conversation,
     rewind_conversation,
+    side_question,
     start_or_steer,
     stop_and_wait,
     stop_turn,
@@ -61,6 +63,17 @@ class AnswerIn(BaseModel):
 class EditIn(BaseModel):
     seq: int = Field(ge=1)
     message: str
+
+
+class BtwExchange(BaseModel):
+    question: str = Field(max_length=20_000)
+    answer: str = Field(max_length=100_000)
+
+
+class BtwIn(BaseModel):
+    question: str = Field(max_length=20_000)
+    # The exchanges of the dialog so far: the server keeps nothing of a side chat.
+    earlier: list[BtwExchange] = Field(default=[], max_length=20)
 
 
 def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
@@ -260,6 +273,37 @@ async def stop(conversation_id: str, ident: WebIdentity = Depends(require_sessio
     _owned(conversation_id, ident)
     if not await stop_turn(conversation_id):
         raise HTTPException(409, "nothing is running in this conversation")
+
+
+@web_app.post("/api/conversations/{conversation_id}/btw")
+async def ask_aside(
+    conversation_id: str,
+    body: BtwIn,
+    ident: WebIdentity = Depends(require_session),
+) -> StreamingResponse:
+    cfg = load_config()
+    if cfg.web is None:
+        raise RuntimeError("web is not configured")
+    _owned(conversation_id, ident)
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(400, "question must not be empty")
+    if not can_ask_aside(conversation_id):
+        raise HTTPException(409, "nothing to ask about yet: this conversation has no history")
+    st = db.get_chat_state(f"web:{ident.actor.user_id}")
+    # Closing the request stops the query.
+    return _sse(side_question(
+        cfg,
+        conversation_id,
+        source="web",
+        own_chat=True,
+        actor=ident.actor,
+        question=question,
+        earlier=[(e.question, e.answer) for e in body.earlier],
+        model=None if st is None else st["model"],
+        effort=None if st is None else st["effort"],
+        heartbeat=30,
+    ))
 
 
 @web_app.post("/api/conversations/{conversation_id}/edit")

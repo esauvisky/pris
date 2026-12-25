@@ -5,7 +5,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
@@ -19,6 +21,8 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     HookMatcher,
+    PermissionResultAllow,
+    PermissionResultDeny,
     ResultMessage,
     StreamEvent,
     SystemMessage,
@@ -53,6 +57,9 @@ from pris.core.users import Actor
 SRC_DIR = Path(__file__).resolve().parents[2]
 TOOL_IMAGE_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "Agent", "Workflow", "WebSearch", "WebFetch", "Skill"]
+# What a /btw side question may call: tools that only read. A hook and the permission callback refuse every other
+# one, subagents, skills (loading one can run its shell commands) and external MCP servers included.
+SIDE_TOOLS = frozenset({"Read", "Grep", "Glob", "WebSearch", "WebFetch", "mcp__pris__session_search", "mcp__pris__cron_list"})
 
 log = logging.getLogger("pris.agent")
 
@@ -70,11 +77,29 @@ def brain_git_write(command: str) -> bool:
     return _GIT_WRITE_RE.search(command) is not None and any(ref in command for ref in _BRAIN_REFS)
 
 
-def cli_session_exists(session_id: str) -> bool:
-    """Whether the CLI has a transcript for this id, which is what its --resume needs. The directory name is
-    the CLI's own encoding of the working directory."""
+def _transcript(session_id: str) -> Path:
+    """Where the CLI keeps a session. The directory name is its own encoding of the working directory."""
     project = re.sub(r"[^a-zA-Z0-9]", "-", str(WORKSPACE_DIR))
-    return (CLAUDE_CONFIG_DIR / "projects" / project / f"{session_id}.jsonl").is_file()
+    return CLAUDE_CONFIG_DIR / "projects" / project / f"{session_id}.jsonl"
+
+
+def cli_session_exists(session_id: str) -> bool:
+    """Whether the CLI has a transcript for this id, which is what its --resume needs."""
+    return _transcript(session_id).is_file()
+
+
+def _saved_cost(session_id: str) -> float:
+    """What a CLI that resumes the session starts its total_cost_usd at: the total saved in the transcript by
+    the last process that closed it, 0 when none has closed yet."""
+    cost = 0.0
+    with _transcript(session_id).open(encoding="utf-8") as lines:
+        for line in lines:
+            if '"cost-state"' not in line:
+                continue
+            entry = json.loads(line)
+            if entry["type"] == "cost-state":
+                cost = entry["totalCostUSD"]
+    return cost
 
 
 def _tool_result_text(content: str | list[dict] | None) -> str:
@@ -370,6 +395,91 @@ async def _user_message(text: str, images: list[dict]) -> AsyncIterable[dict]:
         # instead of giving the text to the model.
         message["client_composed"] = True
     yield message
+
+
+async def side_query(
+    cfg: Config,
+    conversation_id: str,
+    session_id: str,
+    resume_at: str | None,
+    actor: Actor,
+    channel: str,
+    profile: TurnProfile,
+    prompt: str,
+    conversation: Path,
+    own_chat: bool,
+    stop: asyncio.Event,
+) -> AsyncIterator[dict]:
+    """One read-only query on a fork of the conversation's CLI session that is never saved. Yields the main
+    agent's "delta" events, its "tool_use" events of read-only tools and the "result", whose total_cost_usd is
+    this query's alone. Setting stop interrupts it. The tools, system prompt and history are a turn's, so that
+    the request reads the turn's prompt cache."""
+    refusal = load_prompt("btw-denied", tools=", ".join(sorted(SIDE_TOOLS)))
+
+    async def permit(tool_name, tool_input, context):
+        return PermissionResultAllow() if tool_name in SIDE_TOOLS else PermissionResultDeny(message=refusal)
+
+    # The hook sees every call, the permission callback only one that no permission rule already allows.
+    async def refuse_writes(hook_input, tool_use_id, context):
+        if hook_input["tool_name"] in SIDE_TOOLS:
+            return {}
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": refusal,
+        }}
+
+    async def no_switch(model: str) -> None:
+        raise RuntimeError("a side question loads no skill, so nothing switches its model")
+
+    with tempfile.TemporaryDirectory(prefix="pris-btw-") as scratch_dir:
+        scratch = Path(scratch_dir)
+        (scratch / "tool-images").mkdir()
+        # The frozen system prompt of the conversation's turns. One that has to be rebuilt (another person or
+        # channel asks) is written to the scratch copy, never over the conversation's. A conversation whose turns
+        # have not built one yet has none.
+        for name in ("system_prompt.md", "system_prompt.meta.json"):
+            if (conversation / name).exists():
+                shutil.copy(conversation / name, scratch / name)
+        options = _options(
+            cfg, conversation_id, session_id, resume_at, actor, channel, profile, scratch, no_switch, own_chat
+        )
+        options = replace(
+            options,
+            fork_session=True,
+            permission_mode="default",
+            # No allow rule, the Skill one that skills="all" adds included: every call that is not a plain read
+            # asks the callback. The request lists the same skills either way.
+            allowed_tools=[],
+            skills=None,
+            can_use_tool=permit,
+            hooks=options.hooks | {"PreToolUse": [HookMatcher(hooks=[refuse_writes])]},
+            include_partial_messages=True,
+            extra_args={"no-session-persistence": None},
+        )
+        saved_cost = _saved_cost(session_id)
+        async with ClaudeSDKClient(options) as client:
+            if stop.is_set():
+                return
+            await client.query(_user_message(prompt, []))
+
+            async def interrupt() -> None:
+                await stop.wait()
+                await client.interrupt()
+
+            interrupter = asyncio.create_task(interrupt())
+            try:
+                async for message in client.receive_response():
+                    for event in _browser_events(message, scratch):
+                        if event["type"] == "delta":
+                            yield event
+                        elif event["type"] == "tool_use" and event["agent"] is None and event["name"] in SIDE_TOOLS:
+                            yield event
+                        elif event["type"] == "result":
+                            cost = event["total_cost_usd"]
+                            yield event | {"total_cost_usd": None if cost is None else cost - saved_cost}
+            finally:
+                interrupter.cancel()
 
 
 def _workflow_agents(data: dict) -> list[dict] | None:

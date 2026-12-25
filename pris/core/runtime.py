@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pris.core import brain, db, naming, restart, skills
-from pris.core.agent import Turn, close_warm_clients
+from pris.core.agent import Turn, cli_session_exists, close_warm_clients, side_query
 from pris.core.config import (
     BRAIN_DIR,
     CONVERSATIONS_DIR,
@@ -18,6 +18,7 @@ from pris.core.config import (
     SubagentProfile,
     TurnProfile,
     accepted_efforts,
+    load_prompt,
     model_efforts,
     snap_effort,
 )
@@ -87,6 +88,8 @@ class RewoundTurn:
 
 
 RUNS: dict[str, Run] = {}
+# The /btw side questions being answered, each with the event that stops it. They are no turns: nothing in RUNS.
+_SIDE: dict[asyncio.Task, asyncio.Event] = {}
 
 
 def ensure_conv_dirs(conversation_id: str) -> Path:
@@ -717,6 +720,125 @@ async def start_or_steer(
     run.task = asyncio.create_task(_drive(conversation_id, run))
     run.task.add_done_callback(_log_failure)
     return Started(conversation_id, after, False, out_before, profile.model, profile.effort)
+
+
+def can_ask_aside(conversation_id: str) -> bool:
+    """Whether a /btw has a history to be asked on top of: false before the first turn reached the CLI, and again
+    once every turn was removed."""
+    conv = db.get_conversation(conversation_id)
+    return conv is not None and cli_session_exists(conv["session_id"])
+
+
+async def side_question(
+    cfg: Config,
+    conversation_id: str,
+    *,
+    source: str,
+    actor: Actor,
+    question: str,
+    earlier: list[tuple[str, str]],
+    model: str | None,
+    effort: str | None,
+    own_chat: bool,
+    heartbeat: float | None = None,
+) -> AsyncIterator[dict]:
+    """/btw: a read-only question on top of a conversation that can_ask_aside, answered beside its running turn
+    if it has one. It neither steers that turn nor stores an event; only its usage is recorded. earlier holds the
+    (question, answer) pairs of the same side chat, all that carries over between them. model and effort override
+    as in start_or_steer. Yields "delta" and "tool_use" events (and "ping" as follow does) and ends with
+    {"type": "done", "text"} or {"type": "error", "message"}. Closing the iterator stops the query."""
+    conv = db.get_conversation(conversation_id)
+    run = RUNS.get(conversation_id)
+    if run is not None:
+        # What the running turn runs on is what the prompt cache holds.
+        profile = run.turn.profile
+    else:
+        channel = cfg.channels[source]
+        role = cfg.models[channel.main.role]
+        if model is None:
+            model = db.conversation_model(conversation_id)
+        sampling = None
+        if model is None:
+            model, sampling = role.model, role.sampling
+        if effort is None and channel.efforts is not None:
+            effort = db.conversation_effort(conversation_id)
+        if effort is None:
+            effort = channel.main.effort
+        profile = TurnProfile(
+            model=model,
+            effort=snap_effort(effort, accepted_efforts(await model_efforts(cfg), model)),
+            subagent=SubagentProfile(cfg.models[channel.subagent.role].model, channel.subagent.effort),
+            sampling=sampling,
+        )
+    prompt = load_prompt(
+        "btw",
+        earlier="\n\n".join(load_prompt("btw-earlier", question=q, answer=a) for q, a in earlier),
+        question=question,
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+    stop = asyncio.Event()
+
+    # A task of its own: a consumer that goes away is cancelled, and the query still has to be interrupted,
+    # its usage recorded and its CLI closed.
+    async def drive() -> None:
+        try:
+            async with contextlib.aclosing(side_query(
+                cfg, conversation_id, conv["session_id"], conv["resume_at"], actor, source, profile, prompt,
+                ensure_conv_dirs(conversation_id), own_chat and conv["user_id"] == actor.user_id, stop,
+            )) as events:
+                async for event in events:
+                    if event["type"] != "result":
+                        queue.put_nowait(event)
+                        continue
+                    usage = event["usage"]
+                    if usage is not None:
+                        db.insert_usage(
+                            conversation_id, source, actor.user_id, profile.model,
+                            # The API omits the cache counters when caching is unused.
+                            *(usage[key] if key in usage else 0 for key in (
+                                "input_tokens", "output_tokens",
+                                "cache_read_input_tokens", "cache_creation_input_tokens",
+                            )),
+                            event["total_cost_usd"],
+                        )
+                    if not event["is_error"]:
+                        # ResultMessage.result is optional in the SDK (str | None).
+                        queue.put_nowait({"type": "done", "text": "" if event["result"] is None else event["result"]})
+                    # ResultMessage.errors and .result are both optional in the SDK.
+                    elif event["errors"]:
+                        queue.put_nowait({"type": "error", "message": "; ".join(event["errors"])})
+                    else:
+                        message = event["result"] if event["result"] else event["subtype"]
+                        queue.put_nowait({"type": "error", "message": message})
+        except Exception as e:
+            log.exception("/btw failed in conversation %s", conversation_id)
+            queue.put_nowait({"type": "error", "message": f"{type(e).__name__}: {e}"})
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(drive())
+    _SIDE[task] = stop
+    task.add_done_callback(_SIDE.pop)
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), heartbeat)
+            except TimeoutError:
+                yield {"type": "ping"}
+                continue
+            if event is None:
+                return
+            yield event
+    finally:
+        stop.set()
+
+
+async def stop_side_questions() -> None:
+    """Interrupts every /btw being answered and waits until their CLIs are closed (service shutdown)."""
+    for stop in _SIDE.values():
+        stop.set()
+    if _SIDE:
+        await asyncio.wait(_SIDE)
 
 
 async def follow(conversation_id: str, after: int, heartbeat: float | None = None) -> AsyncIterator[dict]:

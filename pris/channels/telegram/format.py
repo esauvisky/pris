@@ -7,7 +7,14 @@ from collections.abc import Callable, Iterator
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import SendMessage, SendRichMessage, TelegramMethod
-from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, Message
+from aiogram.types import (
+    CopyTextButton,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputRichMessage,
+    Message,
+    ReplyParameters,
+)
 
 from pris.core import users
 
@@ -236,19 +243,29 @@ async def send_copy_messages(bot: Bot, chat_id: int, topic_id: int | None, block
     ]
 
 
-async def send_answer(bot: Bot, chat_id: int, topic_id: int | None, text: str) -> None:
+async def send_answer(
+    bot: Bot, chat_id: int, topic_id: int | None, text: str, reply_to: int | None = None
+) -> list[int]:
     """Sends an answer of the model as Rich Markdown, in as many messages as it needs, with copy buttons
-    under its last message and a plain message after it for every long block to copy."""
+    under its last message and a plain message after it for every long block to copy. reply_to is the message
+    the first one answers. Returns the ids of the messages sent."""
     markup, long = copy_blocks(text)
     messages = answer_markdown(text)
+    sent = []
     for i, markdown in enumerate(messages):
-        await send_api(bot, SendRichMessage(
+        message = await send_api(bot, SendRichMessage(
             chat_id=chat_id,
             message_thread_id=topic_id,
             rich_message=InputRichMessage(markdown=markdown, skip_entity_detection=True),
             reply_markup=markup if i == len(messages) - 1 else None,
+            reply_parameters=(
+                ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
+                if i == 0 and reply_to is not None
+                else None
+            ),
         ))
-    await send_copy_messages(bot, chat_id, topic_id, long)
+        sent.append(message.message_id)
+    return sent + await send_copy_messages(bot, chat_id, topic_id, long)
 
 
 async def send_admin_notices(bot: Bot, notices: list[str]) -> None:

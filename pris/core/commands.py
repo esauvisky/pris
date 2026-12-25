@@ -26,6 +26,7 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("resume", "Find and resume a session"),
     ("stop", "Stop current run"),
     ("retry", "Retry or edit last turn"),
+    ("btw", "Ask a side question, not saved"),
     ("model", "Show or switch model"),
     ("effort", "Show or switch effort"),
     ("cron", "List scheduled jobs"),
@@ -114,6 +115,10 @@ async def execute_command(
     allowed = {name for name, _ in commands_for(actor)}
     if cmd not in allowed and any(cmd == name for name, _ in KNOWN_COMMANDS):
         return CommandResult(reply="not allowed.", ok=False)
+
+    # The web chat and Telegram answer it beside the conversation (runtime.side_question) and never send it here.
+    if cmd == "btw":
+        return CommandResult(reply="/btw is not sent as a message.", ok=False)
 
     if cmd == "new":
         prompt = _strip_prompt_quotes(args)

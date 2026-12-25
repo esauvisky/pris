@@ -1326,6 +1326,8 @@ function restoreDraft() {
 }
 
 function setConversation(id) {
+  // A side chat is about the conversation it was opened on: the back button must not carry it to another.
+  if (btw !== null && btw.conversation !== id) btwDialog.close();
   current = id;
   shareBtn.hidden = id === null;
   const path = id === null ? "/" : `/c/${id}`;
@@ -1798,6 +1800,199 @@ async function loadCommands() {
   syncMenu();
 }
 
+// ---------- side question (/btw) ----------
+
+// The server's COMMAND_RE for this one command; the group is the question.
+const BTW_RE = /^\/btw(?:@\S+)?(?:\s+([\s\S]*))?$/i;
+
+const btwDialog = document.getElementById("btw-dialog");
+const btwLog = document.getElementById("btw-log");
+const btwForm = document.getElementById("btw-form");
+const btwInput = document.getElementById("btw-input");
+const btwAsk = document.getElementById("btw-ask");
+const btwStop = document.getElementById("btw-stop");
+const btwClose = document.getElementById("btw-close");
+// The open side chat: {conversation, earlier: [{question, answer}], controller of the running query or null}.
+// null while the dialog is closed. Nothing of it is stored, here or on the server.
+let btw = null;
+
+// "/btw <question>" opens the side chat instead of sending anything to the conversation. What it refuses stays
+// in the composer.
+function sideQuestion(question) {
+  let refusal = null;
+  if (current === null) refusal = "Nothing to ask about yet. Send a message first.";
+  else if (attachments.length > 0) refusal = "/btw takes text only. Remove the attachments to ask.";
+  if (refusal === null) {
+    localStorage.removeItem(draftKey());
+    input.value = "";
+    syncMenu();
+    fitInput();
+  }
+  btw = { conversation: current, earlier: [], controller: null };
+  btwLog.replaceChildren();
+  btwInput.value = "";
+  btwInput.placeholder = "Ask a side question";
+  btwInput.disabled = refusal !== null;
+  btwRunning(false);
+  btwAsk.disabled = refusal !== null;
+  btwDialog.showModal();
+  if (refusal !== null) {
+    const note = document.createElement("p");
+    note.className = "failure";
+    note.textContent = refusal;
+    btwLog.append(note);
+    btwClose.focus();
+  } else if (question) {
+    askAside(question);
+  } else {
+    btwInput.focus();
+  }
+}
+
+function btwRunning(running) {
+  btwStop.hidden = !running;
+  btwAsk.disabled = running;
+}
+
+function fitAside() {
+  btwInput.style.height = "auto";
+  btwInput.style.height = `${btwInput.scrollHeight + 2}px`;
+}
+
+async function askAside(question) {
+  const chat = btw;
+  const controller = new AbortController();
+  chat.controller = controller;
+
+  const exchange = document.createElement("section");
+  exchange.className = "btw-turn";
+  const asked = document.createElement("p");
+  asked.className = "q";
+  asked.textContent = question;
+  const shown = document.createElement("div");
+  shown.className = "answer";
+  const live = tpl.content.querySelector(".live").cloneNode(true);
+  const status = live.querySelector(".live-label");
+  status.textContent = "Answering";
+  const note = document.createElement("p");
+  note.className = "btw-note";
+  note.hidden = true;
+  const failure = document.createElement("div");
+  failure.className = "failure";
+  failure.hidden = true;
+  exchange.append(asked, shown, live, note, failure);
+  btwLog.append(exchange);
+  btwLog.scrollTop = btwLog.scrollHeight;
+  btwInput.value = "";
+  btwInput.placeholder = "Ask a follow-up";
+  fitAside();
+  btwRunning(true);
+  btwClose.focus();
+
+  const started = Date.now();
+  const timer = setInterval(() => { live.querySelector(".elapsed").textContent = clock(Date.now() - started); }, 1000);
+  let answer = "";
+  let frame = null;
+  // Redrawn once per frame however fast the text arrives, and followed only while the reader is at its end.
+  const draw = () => {
+    frame = null;
+    const atEnd = btwLog.scrollHeight - btwLog.scrollTop - btwLog.clientHeight < 40;
+    shown.innerHTML = markdown(answer);
+    if (atEnd) btwLog.scrollTop = btwLog.scrollHeight;
+  };
+  const fail = (text) => {
+    failure.textContent = text;
+    failure.hidden = false;
+  };
+
+  try {
+    const r = await call(`/api/conversations/${encodeURIComponent(chat.conversation)}/btw`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, earlier: chat.earlier.slice(-20) }), // the most the server takes
+      signal: controller.signal,
+    });
+    if (!r.ok) {
+      fail(await errorDetail(r));
+      return;
+    }
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    let ended = false;
+    while (!ended) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const frames = (buffer + chunk.value).split("\n\n");
+      buffer = frames.pop();
+      for (const data of frames) {
+        const ev = JSON.parse(data.replace(/^data: /, ""));
+        if (ev.type === "delta") {
+          if (ev.new_block && answer !== "") answer += "\n\n";
+          answer += ev.text;
+          status.textContent = "Answering";
+          if (frame === null) frame = requestAnimationFrame(draw);
+        } else if (ev.type === "tool_use") {
+          status.textContent = `Answering · ${label(ev)}`;
+        } else if (ev.type === "done") {
+          ended = true;
+        } else if (ev.type === "error") {
+          ended = true;
+          fail(ev.message);
+        }
+      }
+    }
+    if (!ended) fail("Connection lost. Ask again.");
+  } catch (err) {
+    // An abort is Stop or Close; anything else is the connection or a reply that could not be read.
+    if (err.name !== "AbortError") {
+      fail(String(err));
+      throw err;
+    }
+    note.textContent = "Stopped";
+    note.hidden = false;
+  } finally {
+    clearInterval(timer);
+    live.remove();
+    if (frame !== null) cancelAnimationFrame(frame);
+    draw();
+    if (answer !== "") chat.earlier.push({ question, answer });
+    else if (failure.hidden && note.hidden) fail("No answer.");
+    // A closed dialog, or one opened again, has its own state.
+    if (btw === chat) {
+      chat.controller = null;
+      btwRunning(false);
+    }
+  }
+}
+
+btwForm.onsubmit = (e) => {
+  e.preventDefault();
+  const question = btwInput.value.trim();
+  if (question && btw.controller === null) askAside(question);
+};
+btwInput.oninput = fitAside;
+btwInput.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    btwForm.requestSubmit();
+  }
+};
+btwStop.onclick = () => {
+  btw.controller.abort();
+  btwInput.focus();
+};
+btwClose.onclick = () => btwDialog.close();
+// Every way out (Close, Esc, leaving the conversation) stops the query and forgets the exchange.
+btwDialog.addEventListener("close", () => {
+  if (btw.controller !== null) btw.controller.abort();
+  btw = null;
+  btwLog.replaceChildren();
+});
+btwLog.addEventListener("click", (e) => {
+  const btn = e.target.closest(".copy-btn");
+  if (btn !== null) copyText(btn, btn.parentElement.querySelector("pre").textContent);
+});
+
 // ---------- history ----------
 
 function when(ts) {
@@ -1913,6 +2108,11 @@ form.onsubmit = (e) => {
   e.preventDefault();
   const q = input.value.trim();
   if (!q) return;
+  const aside = q.match(BTW_RE);
+  if (aside !== null) { // never steers, so it does not wait for anything of the running turn
+    sideQuestion(aside[1] === undefined ? "" : aside[1].trim());
+    return;
+  }
   if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
   localStorage.removeItem(draftKey());
   input.value = "";

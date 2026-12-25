@@ -17,7 +17,9 @@ async def main() -> None:
     from pris.channels.skill_eval import eval_loop
     from pris.core import brain, db, restart, skills, status, users
     from pris.core.config import CHANNELS, load_config
-    from pris.core.runtime import RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer
+    from pris.core.runtime import (
+        RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer, stop_side_questions,
+    )
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     status.install_log_buffer()
@@ -347,6 +349,7 @@ async def main() -> None:
         log.info("Shutting down pris...")
         for server in servers:
             server.should_exit = True
+        await stop_side_questions()
 
         # stop_polling raises unless polling is running. Before dp.startup runs, cancelling telegram_setup and
         # telegram_task prevents polling from starting; once polling is running, stop_polling is started

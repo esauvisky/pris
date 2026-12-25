@@ -465,8 +465,30 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
   font: 700 1.7rem/1 var(--mono); letter-spacing: .28em; text-indent: .28em; text-align: center; user-select: all;
 }
 
+/* /btw: a side chat over the conversation, gone when it closes */
+#btw-dialog { width: min(44rem, calc(100vw - 1.5rem)); max-height: min(86dvh, 48rem); padding: 0; overflow: hidden; }
+#btw-dialog[open] { display: flex; flex-direction: column; }
+.btw-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; background: var(--d1); border-bottom: 1px solid var(--d1-line); }
+.sheet .btw-head h2 { font-size: 1.0625rem; }
+.btw-head p { font-size: .84375rem; }
+#btw-log { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px; overscroll-behavior: contain; }
+#btw-log > .failure { margin: 14px 0; }
+.btw-turn { padding: 12px 0 14px; }
+.btw-turn + .btw-turn { border-top: 1px solid var(--rule); }
+.btw-turn .q { margin: 0 0 8px; white-space: pre-wrap; }
+.btw-note { margin: 8px 0 0; font-size: .8125rem; font-style: italic; color: var(--muted); }
+#btw-form { display: flex; align-items: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--rule); }
+#btw-input {
+  flex: 1; min-width: 0; min-height: 2rem; max-height: 30vh; resize: none; padding: 4px 10px; border-radius: var(--r-ctl);
+  border: 1px solid var(--ctl-line); background: var(--white); color: var(--ink); font: 400 1rem/1.4 var(--sans); outline: 2px solid transparent;
+}
+#btw-input:focus { border-color: var(--ink); outline-color: var(--focus-ring); }
+#btw-input:disabled { opacity: .6; }
+#btw-input::placeholder { color: var(--muted); font-style: italic; opacity: 1; }
+#btw-ask:disabled { opacity: .45; cursor: default; }
+
 @media (hover: hover) {
-  #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover, .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
+  #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
   #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover { background: var(--hover); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
@@ -499,10 +521,11 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
   #attach, #send, #stop { width: 44px; height: 44px; }
   #new-btn, #history button { min-height: 44px; }
   .edit-btn { width: 38px; height: 38px; opacity: .75; }
-  .edit-cancel, .edit-save, .sheet input, .sheet-go, .pill, .choice, .question-input, .question-send { min-height: 44px; }
+  .edit-cancel, .edit-save, .sheet input, .sheet-go, .pill, .choice, .question-input, .question-send, #btw-input { min-height: 44px; }
   .filter-chip { min-width: 44px; min-height: 40px; }
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
   .steps-toggle { padding: 11px 0; }
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }
+  #btw-input { padding-block: 10px; }
 }
