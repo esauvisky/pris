@@ -65,3 +65,21 @@ def test_edit_and_retry_keep_the_fork_notice(turns, admin, admin_client):
         assert response.status_code == 200, response.text
         assert turns[-1].prompt.startswith("This conversation was forked") and asked()[1]["fork"] is True
     assert turns[-1].prompt.endswith("try corn")
+
+
+def test_edit_and_retry_after_an_unanswered_first_turn(turns, admin, admin_client):
+    cid = conversation(admin)  # stopped before the model said anything: the message alone
+    db.append_event(cid, {"type": "user", "text": "north bed only", "images": [], "files": [], "at": time.time()})
+
+    def asked() -> tuple[int, dict]:
+        return [(s, e) for s, e in db.conversation_events_with_seq(cid) if e["type"] == "user"][-1]
+
+    response = admin_client.post(f"/api/conversations/{cid}/edit", json={"seq": asked()[0], "message": "south bed only"})
+    assert response.status_code == 200, response.text
+    assert asked()[1]["text"] == "south bed only" and db.get_conversation(cid)["session_id"] != cid
+    for _ in range(2):
+        assert turns[-1].prompt.count("\nplan\n") == 1 and turns[-1].prompt.endswith("south bed only")
+        assert turns[-1].session_id == db.get_conversation(cid)["session_id"] and turns[-1].resume_at is None
+        assert asked()[1]["unanswered"] == "plan"
+        response = admin_client.post("/api/chat", json={"conversation_id": cid, "message": "/retry"})
+        assert response.status_code == 200, response.text

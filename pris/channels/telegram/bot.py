@@ -83,6 +83,7 @@ from pris.core.runtime import (
     side_question,
     start_or_steer,
     stop_and_wait,
+    wrap_carried,
 )
 from pris.core.speech import transcribe_groq
 
@@ -1022,7 +1023,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         ]
                         # A quote is stored only for a message that replied to something.
                         quoted = ev["quoted"] if "quoted" in ev else ""
-                        prompt = _wrap_telegram_prompt(msg.chat.type, user, ev["text"], attached, quoted)
+                        prompt = wrap_carried(
+                            _wrap_telegram_prompt(msg.chat.type, user, ev["text"], attached, quoted), ev
+                        )
                     elif not turn.undone and msg.chat.type != "private":
                         prompt = load_prompt("telegram-sender", user_name=user.name, text=prompt)
                     started = await start_or_steer(
@@ -1528,7 +1531,21 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 (f["name"], uploads_dir / f["stored"]) for f in ev["files"]
             ]
             quoted = _quoted(msg)
-            prompt = _wrap_telegram_prompt(msg.chat.type, user, new_text, attached_files, quoted)
+            user_event = {
+                "type": "user",
+                "text": new_text,
+                "images": list(ev["images"]),
+                "files": list(ev["files"]),
+                "at": time.time(),
+                "tg_message_id": msg.message_id,
+            } | ({"quoted": quoted} if quoted else {})
+            if "fork" in ev:
+                user_event["fork"] = True
+            if rewound.unanswered:
+                user_event["unanswered"] = rewound.unanswered
+            prompt = wrap_carried(
+                _wrap_telegram_prompt(msg.chat.type, user, new_text, attached_files, quoted), user_event
+            )
             # A topic's name owns its conversation's title.
             if rewound.is_first_turn and tid is None:
                 db.set_conversation_title(conversation_id, new_text[:120])
@@ -1541,14 +1558,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 own_chat=msg.chat.type == "private",
                 prompt=prompt,
                 images=images,
-                user_event={
-                    "type": "user",
-                    "text": new_text,
-                    "images": list(ev["images"]),
-                    "files": list(ev["files"]),
-                    "at": time.time(),
-                    "tg_message_id": msg.message_id,
-                } | ({"quoted": quoted} if quoted else {}),
+                user_event=user_event,
                 model=model,
                 effort=effort,
             )

@@ -107,6 +107,8 @@ class RewoundTurn:
     user_event: dict
     note: str
     is_first_turn: bool
+    # The text of kept messages the next CLI session does not hold: none of them got an answer. "" when it holds them.
+    unanswered: str
 
 
 RUNS: dict[str, Run] = {}
@@ -498,9 +500,6 @@ def _locate_rewind(conversation_id: str, user_seq: int | None) -> tuple[dict, li
         if target_idx is None:
             raise KeyError(f"user event {user_seq} not found")
 
-    kept = rows[:target_idx]
-    if kept and not any("msg_id" in ev and ev["msg_id"] is not None for _, ev in kept):
-        raise ValueError("earlier turn has no message id")
     return conv, rows, target_idx
 
 
@@ -522,16 +521,17 @@ def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> Re
     tail = rows[target_idx:]
     from_seq, undone_user = rows[target_idx]
 
-    if kept:
-        target_msg_id = next(
-            ev["msg_id"] for _, ev in reversed(kept) if "msg_id" in ev and ev["msg_id"] is not None
-        )
+    answered = [ev["msg_id"] for _, ev in kept if "msg_id" in ev and ev["msg_id"] is not None]
+    unanswered = ""
+    if answered:
         new_session_id = conv["session_id"]
-        new_resume_at: str | None = target_msg_id
+        new_resume_at: str | None = answered[-1]
     else:
-        # Removing turn 1 leaves no kept exchange: rotate session_id so the next turn starts a fresh CLI session.
+        # No kept exchange to resume at (turn 1 is removed, or what stays was stopped or failed before the model said
+        # anything): rotate session_id so the next turn starts a fresh CLI session, and tell it what was asked.
         new_session_id = str(uuid.uuid4())
         new_resume_at = None
+        unanswered = "\n\n".join(ev["text"] for _, ev in kept if ev["type"] == "user")
 
     side_effects: list[str] = []
     removed_turns = 0
@@ -550,7 +550,9 @@ def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> Re
 
     turns_word = "turns" if removed_turns > 1 else "turn"
     note = f"note: what the removed {turns_word} did was not undone ({', '.join(side_effects)})" if side_effects else ""
-    return RewoundTurn(from_seq=from_seq, user_event=undone_user, note=note, is_first_turn=not kept)
+    return RewoundTurn(
+        from_seq=from_seq, user_event=undone_user, note=note, is_first_turn=not kept, unanswered=unanswered
+    )
 
 
 async def edit_answer(conversation_id: str, seq: int, text: str) -> None:
@@ -662,6 +664,16 @@ async def fork_conversation(conversation_id: str, *, source: str, actor: Actor, 
         note += " Its turn was still running and goes on there."
     db.append_event(fork_id, {"type": "notice", "text": note})
     return fork_id
+
+
+def wrap_carried(prompt: str, user_event: dict) -> str:
+    """The prompt built anew for a user event, with what its text does not say: that it runs in a /fork, and the
+    earlier messages a fresh CLI session does not hold (see RewoundTurn.unanswered)."""
+    if "fork" in user_event:
+        prompt = load_prompt("fork", text=prompt)
+    if "unanswered" in user_event:
+        prompt = load_prompt("unanswered", earlier=user_event["unanswered"], text=prompt)
+    return prompt
 
 
 def load_event_images(conversation_id: str, image_names: list[str]) -> list[dict]:

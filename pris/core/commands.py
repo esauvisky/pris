@@ -15,7 +15,15 @@ from pris.core.config import (
     model_efforts,
     snap_effort,
 )
-from pris.core.runtime import RUNS, is_running, label_images, load_event_images, rewind_conversation, stop_turn
+from pris.core.runtime import (
+    RUNS,
+    is_running,
+    label_images,
+    load_event_images,
+    rewind_conversation,
+    stop_turn,
+    wrap_carried,
+)
 from pris.core.users import Actor
 
 # Matches "/cmd", "/cmd@bot", "/cmd args" without matching filesystem paths like "/root/pris/config.json".
@@ -311,9 +319,6 @@ async def execute_command(
                         load_prompt("attached-file", path=str(uploads_dir / f["stored"]), name=f["name"]) for f in files
                     ),
                 )
-            # The prompt a fork was given keeps the notice that it runs in a copy.
-            if "fork" in ev:
-                prompt = load_prompt("fork", text=prompt)
             if rewound.is_first_turn:
                 db.set_conversation_title(active_conversation_id, text[:120])
 
@@ -332,6 +337,13 @@ async def execute_command(
                 prompt = label_images(prompt, user_event)
         if "fork" in ev:
             user_event["fork"] = True
+        if rewound.unanswered:
+            user_event["unanswered"] = rewound.unanswered
+        if new_text is not None:
+            prompt = wrap_carried(prompt, user_event)
+        # A message sent again keeps its stored prompt, which may not yet tell a fresh session what went unanswered.
+        elif rewound.unanswered and "unanswered" not in ev:
+            prompt = load_prompt("unanswered", earlier=rewound.unanswered, text=prompt)
         # A Telegram prompt that replied to something keeps that quote.
         if "quoted" in ev:
             user_event["quoted"] = ev["quoted"]

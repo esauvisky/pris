@@ -43,6 +43,7 @@ from pris.core.runtime import (
     start_or_steer,
     stop_and_wait,
     stop_turn,
+    wrap_carried,
 )
 
 INDEX = STATIC / "index.html"
@@ -612,10 +613,11 @@ async def edit_message(
     if "image_numbers" in ev:
         user_event["image_numbers"] = ev["image_numbers"]
     prompt = label_images(prompt, user_event)
-    # The prompt a fork was given keeps the notice that it runs in a copy.
     if "fork" in ev:
         user_event["fork"] = True
-        prompt = load_prompt("fork", text=prompt)
+    if rewound.unanswered:
+        user_event["unanswered"] = rewound.unanswered
+    prompt = wrap_carried(prompt, user_event)
 
     started = await start_or_steer(
         cfg,

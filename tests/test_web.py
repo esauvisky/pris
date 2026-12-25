@@ -409,10 +409,14 @@ def test_rewind_conversation_any_turn_and_rejections(admin):
     assert conv1["session_id"] != orig_session and conv1["resume_at"] is None
     assert db.conversation_events(cid) == []
 
-    # Earlier turn without msg_id is rejected.
+    # An earlier turn without any answer stays, in a fresh CLI session that is told what it asked.
     cid2, seqs2 = _seed_conversation(admin.id, [("first", None, []), ("second", "msg-2", [])])
-    with pytest.raises(ValueError, match="no message id"):
-        runtime.rewind_conversation(cid2, seqs2[1])
+    session2 = db.get_conversation(cid2)["session_id"]
+    rewound2 = runtime.rewind_conversation(cid2, seqs2[1])
+    assert rewound2.unanswered == "first" and not rewound2.is_first_turn
+    conv2 = db.get_conversation(cid2)
+    assert conv2["session_id"] != session2 and conv2["resume_at"] is None
+    assert [ev["type"] for ev in db.conversation_events(cid2)] == ["user", "result"]
 
 
 def test_retry_command_supports_new_text_and_preserves_attachments(admin):
