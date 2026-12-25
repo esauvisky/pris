@@ -198,13 +198,26 @@ def conversations(source: str | None = None, q: str = "", ident: WebIdentity = D
 
 def _with_state(rows: list[dict]) -> list[dict]:
     """Adds each conversation's state for the rail: needs_you (a question waits for an answer), running (a turn
-    is working) or idle."""
-    waiting = {q["conversation_id"] for q in db.list_pending_questions()}
+    is working) or idle. `question` is the one the rail can answer in place, else None."""
+    waiting: dict[str, list[dict]] = {}
+    for q in db.list_pending_questions():
+        waiting.setdefault(q["conversation_id"], []).append(q)
     def state(conv_id: str) -> str:
         if conv_id in waiting:
             return "needs_you"
         return "running" if is_running(conv_id) else "idle"
-    return [row | {"state": state(row["id"])} for row in rows]
+    return [row | {"state": state(row["id"]), "question": _rail_question(waiting.get(row["id"], []))} for row in rows]
+
+
+def _rail_question(pending: list[dict]) -> dict | None:
+    """The conversation's only pending question when pressing one button answers it: one option to pick, with no
+    previews to compare. Anything else is answered in the conversation."""
+    if len(pending) != 1:
+        return None
+    q = pending[0]
+    if q["options"] is None or q["multi"] or any("preview" in option for option in q["options"]):
+        return None
+    return {"id": q["id"], "question": q["question"], "options": q["options"]}
 
 
 @web_app.get("/api/conversations/{conversation_id}")

@@ -45,6 +45,13 @@
 @keyframes rail-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { #history button[data-state="running"] .d::before { animation: none; } }
 #history button[aria-current="true"] .d { color: inherit; opacity: .8; }
+/* a waiting question answered from its row: the text in brief, its options as choice chips */
+#history .rail-answer { display: grid; gap: 4px; padding: 2px 8px 8px; overflow-wrap: anywhere; }
+.rail-question { margin: 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-size: .8125rem; line-height: 1.35; }
+#history .rail-answer button { border: 1px solid var(--ctl-line); background: var(--white); font-size: .8125rem; font-weight: 600; line-height: 1.35; align-content: center; }
+#history .rail-answer button:disabled { opacity: .55; cursor: default; }
+.rail-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .75rem; font-weight: 400; color: var(--muted); }
+.rail-answer code { font-family: var(--mono); font-size: .9em; }
 .history-empty { padding: 4px 8px; font-style: italic; color: var(--coast-ink); }
 
 /* ---------- layout ---------- */
@@ -589,6 +596,7 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
 @media (hover: hover) {
   #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
   #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover { background: var(--hover); }
+  #history .rail-answer button:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
   #attach:hover:not(:disabled), #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }

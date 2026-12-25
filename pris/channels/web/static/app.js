@@ -1054,6 +1054,8 @@ class Turn {
     }
     this.pendingQuestionId = nextPending;
     if (this.live && !this.done && this.pendingQuestionId === null) this.status("Thinking");
+    // The rail must not go on offering buttons for what this turn has just resolved.
+    if (this.live && !this.done) loadHistory();
     syncComposer();
   }
 
@@ -2282,7 +2284,78 @@ function railRow(c) {
   b.append(d);
   b.onclick = () => openConversation(c.id);
   li.append(b);
+  if (c.question !== null) li.append(railAnswer(c));
   return li;
+}
+
+// The question of a row that one press answers: in brief, over its options. The row itself still opens the conversation.
+function railAnswer(c) {
+  const box = document.createElement("div");
+  box.className = "rail-answer";
+  box.setAttribute("role", "group");
+  const text = document.createElement("p");
+  text.className = "rail-question";
+  text.id = `rail-question-${c.question.id}`;
+  text.innerHTML = inlineMarkdown(c.question.question);
+  box.setAttribute("aria-labelledby", text.id);
+  box.append(text);
+  for (const option of c.question.options) {
+    const pick = document.createElement("button");
+    pick.type = "button";
+    const label = document.createElement("span");
+    label.innerHTML = inlineMarkdown(option.label);
+    pick.append(label);
+    if (option.description) {
+      const desc = document.createElement("span");
+      desc.className = "rail-desc";
+      desc.innerHTML = inlineMarkdown(option.description);
+      pick.append(desc);
+    }
+    pick.onclick = () => answerFromRail(c.id, c.question.id, option.label, box);
+    box.append(pick);
+  }
+  const error = document.createElement("p");
+  error.className = "question-err";
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  box.append(error);
+  return box;
+}
+
+async function answerFromRail(conversationId, qid, answer, box) {
+  const buttons = box.querySelectorAll("button");
+  const error = box.querySelector(".question-err");
+  const fail = (message) => {
+    for (const b of buttons) b.disabled = false;
+    error.textContent = message;
+    error.hidden = false;
+  };
+  for (const b of buttons) b.disabled = true;
+  error.hidden = true;
+  let r;
+  try {
+    r = await call(`/api/questions/${encodeURIComponent(qid)}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answer }),
+    });
+  } catch (err) {
+    fail(String(err));
+    throw err;
+  }
+  // 409: answered or cancelled elsewhere since the rail was loaded, so the reload below drops the buttons.
+  if (!r.ok && r.status !== 409) {
+    const detail = await errorDetail(r);
+    fail(detail !== "" ? detail : `HTTP ${r.status}`);
+    return;
+  }
+  // The open conversation shows the answer at once. Without a card for the question it was not following the
+  // turn (started elsewhere since it was opened): loading it again shows both and follows the rest.
+  if (r.ok && current === conversationId) {
+    if (stream !== null && stream.turn.questions.has(qid)) stream.turn.resolveQuestion(qid, answer, "answered");
+    else openConversation(conversationId); // not awaited: it returns only when the running turn ends
+  }
+  await loadHistory();
 }
 
 // Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page is in view.
@@ -2685,7 +2758,7 @@ function searchConversations() {
 
 // Through the rows the rail shows, top to bottom. With none of them open, down starts at the first and up at the last.
 function stepConversation(step) {
-  const rows = [...historyList.querySelectorAll("button")];
+  const rows = [...historyList.querySelectorAll("button[data-state]")]; // not the buttons a row holds
   const open = opening !== null ? opening : current;
   const at = rows.findIndex((row) => row.dataset.id === open);
   const next = at === -1 && step < 0 ? rows.length - 1 : at + step;
