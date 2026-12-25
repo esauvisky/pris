@@ -56,6 +56,11 @@ def test_a_member_chats_but_has_no_admin_panel(member_client):
     assert member_client.get("/api/admin/users").status_code == 403 and member_client.get("/admin").status_code == 403
 
 
+def test_the_command_menu_gets_what_each_command_takes(member_client):
+    hints = {c["name"]: c["hint"] for c in member_client.get("/api/commands").json()}
+    assert hints["fork"] == "[prompt]" and hints["btw"] == "[question]" and hints["stop"] is None
+
+
 @pytest.mark.parametrize("path", [
     "/admin", "/api/admin/me", "/api/admin/status", "/api/admin/users", "/api/admin/sessions", "/api/admin/user-names",
     "/api/admin/skills", "/api/admin/inbox", "/api/admin/doctor", "/api/admin/doctor/suppressions", "/api/admin/config", "/api/admin/browser",

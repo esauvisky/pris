@@ -20,7 +20,7 @@ from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
 from pris.channels.web.pages import STATIC, page
 from pris.core import db, decision, deep_search, push, status, workflows
-from pris.core.commands import RESUME_EFFORT, active_model, commands_for, execute_command, model_choices, parse_command
+from pris.core.commands import COMMAND_HINTS, RESUME_EFFORT, active_model, commands_for, execute_command, model_choices, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     can_ask_aside,
@@ -239,7 +239,11 @@ def _owned(conversation_id: str, ident: WebIdentity) -> dict:
 
 @web_app.get("/api/commands")
 def commands(ident: WebIdentity = Depends(require_session)) -> list[dict]:
-    return [{"name": name, "description": description} for name, description in commands_for(ident.actor)]
+    return [
+        # hint is null for a command that takes nothing.
+        {"name": name, "description": description, "hint": COMMAND_HINTS.get(name)}
+        for name, description in commands_for(ident.actor)
+    ]
 
 
 @web_app.get("/api/model-choices")

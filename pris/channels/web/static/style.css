@@ -192,10 +192,11 @@ body:not(.empty) #dock {
 }
 .shots .file-chip { height: 36px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; }
 /* slash completion: a full row of the composer, above the input */
-#commands { flex: 0 0 100%; list-style: none; margin: 0; padding: 0 0 8px; display: grid; gap: 1px; border-bottom: 1px solid var(--rule); }
+#commands { flex: 0 0 100%; list-style: none; margin: 0; padding: 0 0 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; border-bottom: 1px solid var(--rule); }
 #commands li { display: flex; align-items: baseline; gap: 12px; padding: 6px 10px; border-radius: var(--r-ctl); cursor: pointer; }
 #commands li[aria-selected="true"] { background: var(--d2); }
 #commands .name { flex: none; font-weight: 700; }
+#commands .hint { font-weight: 400; color: var(--ink-soft); }
 #commands .desc { min-width: 0; font-size: .875rem; font-style: italic; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #attach, #paste, #picker-btn, #send, #stop {
   flex: none; width: 2.375rem; height: 2.375rem; border-radius: var(--r-ctl); display: grid; place-items: center;

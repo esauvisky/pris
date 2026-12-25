@@ -59,7 +59,7 @@ let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
 let editingTurn = null; // Turn whose inline prompt or answer editor is open; null otherwise
 let attachments = []; // waiting in the composer: {kind: "image", media_type, data (base64), url} or {kind: "file", name, data}
-let commands = [];    // slash commands, {name, description}; empty until /api/commands has answered
+let commands = [];    // slash commands, {name, description, hint}; empty until /api/commands has answered
 let menu = [];        // commands the completion menu offers for the typed word; empty = menu closed
 let menuAt = 0;       // highlighted row of the menu
 let dismissed = null; // input value the menu was closed for with Esc
@@ -415,25 +415,25 @@ class Turn {
       this.cancelEdit();
       editBtn.focus();
     };
+    // Saving needs a new text: an unchanged one would only drop what followed and ask again (/retry does that).
+    const changed = () => !["", this.text.trim()].includes(editInput.value.trim());
     editInput.oninput = () => {
       this.fitEditInput();
-      editSave.disabled = !editInput.value.trim();
+      editSave.disabled = !changed();
     };
     editInput.onkeydown = (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
         this.cancelEdit();
         editBtn.focus();
-      } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         editForm.requestSubmit();
       }
     };
     editForm.onsubmit = (e) => {
       e.preventDefault();
-      const next = editInput.value.trim();
-      if (!next) return;
-      editTurn(this, next);
+      if (changed()) editTurn(this, editInput.value.trim()); // Ctrl+Enter submits past a disabled button
     };
     const thought = this.$(".thought");
     const expand = () => thought.setAttribute("aria-expanded", String(thought.classList.toggle("full")));
@@ -490,7 +490,7 @@ class Turn {
     ta.value = this.text;
     ta.disabled = false;
     this.$(".edit-cancel").disabled = false;
-    this.$(".edit-save").disabled = !this.text.trim();
+    this.$(".edit-save").disabled = true; // until the text changes
     err.textContent = "";
     err.hidden = true;
     hint.hidden = this.el.nextElementSibling === null;
@@ -519,6 +519,8 @@ class Turn {
     const ta = form.querySelector(".edit-input");
     const save = form.querySelector(".edit-save");
     ta.value = this.answerParts[answer.part];
+    const changed = () => !["", this.answerParts[answer.part].trim()].includes(ta.value.trim());
+    save.disabled = true; // until the text changes
     const fit = () => {
       ta.style.height = "auto";
       ta.style.height = `${ta.scrollHeight + 2}px`;
@@ -527,7 +529,7 @@ class Turn {
       this.cancelEdit();
       this.$(".turn-foot .edit-answer").focus();
     };
-    ta.oninput = () => { fit(); save.disabled = !ta.value.trim(); };
+    ta.oninput = () => { fit(); save.disabled = !changed(); };
     // Enter is a new line here: an answer is markdown of many lines.
     ta.onkeydown = (e) => {
       if (e.key === "Escape") { e.preventDefault(); cancel(); }
@@ -536,8 +538,7 @@ class Turn {
     form.querySelector(".edit-cancel").onclick = cancel;
     form.onsubmit = (e) => {
       e.preventDefault();
-      const next = ta.value.trim();
-      if (next) saveAnswer(this, answer, form, next);
+      if (changed()) saveAnswer(this, answer, form, ta.value.trim());
     };
     answer.nodes[0].before(form);
     for (const node of answer.nodes) node.remove();
@@ -2549,9 +2550,14 @@ function drawMenu() {
   menuBox.replaceChildren();
   menu.forEach((c, i) => {
     const li = document.createElement("li");
+    li.id = `command-${c.name}`;
     li.setAttribute("role", "option");
     li.setAttribute("aria-selected", String(i === menuAt));
     const name = document.createElement("span"); name.className = "name"; name.textContent = `/${c.name}`;
+    if (c.hint !== null) { // a command that takes nothing has none
+      const hint = document.createElement("span"); hint.className = "hint"; hint.textContent = ` ${c.hint}`;
+      name.append(hint);
+    }
     const desc = document.createElement("span"); desc.className = "desc"; desc.textContent = c.description;
     li.append(name, desc);
     li.onmousedown = (e) => e.preventDefault(); // the press would take focus, and a phone's keyboard, from the input
@@ -2559,11 +2565,15 @@ function drawMenu() {
     menuBox.append(li);
   });
   menuBox.hidden = menu.length === 0;
+  // The cursor stays in the prompt: a screen reader hears the highlighted row from these.
+  input.setAttribute("aria-expanded", String(menu.length > 0));
+  if (menu.length === 0) input.removeAttribute("aria-activedescendant");
+  else input.setAttribute("aria-activedescendant", `command-${menu[menuAt].name}`);
   measureDock();
 }
 
 // Called after every change of the input's value. The menu is open while the input is one slash word
-// that a command completes. A word that is the only match has nothing left to complete: Enter sends it.
+// that a command completes, a fully typed one too: Enter completes it and a second Enter sends it.
 function syncMenu() {
   const value = input.value;
   if (value !== dismissed) dismissed = null;
@@ -2571,7 +2581,6 @@ function syncMenu() {
   if (dismissed === null && /^\/[A-Za-z0-9_]*$/.test(value)) {
     const word = value.slice(1).toLowerCase();
     rows = commands.filter((c) => c.name.startsWith(word));
-    if (rows.length === 1 && rows[0].name === word) rows = [];
   }
   if (rows.length !== menu.length || rows.some((c, i) => c !== menu[i])) menuAt = 0;
   menu = rows;
@@ -2766,11 +2775,13 @@ btwForm.onsubmit = (e) => {
   if (question && btw.controller === null) askAside(question);
 };
 btwInput.oninput = fitAside;
+// Enter as in the prompt.
 btwInput.onkeydown = (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    btwForm.requestSubmit();
-  }
+  if (e.key !== "Enter" || e.altKey || e.isComposing) return;
+  const plain = !e.shiftKey && !touch.matches && !btwInput.value.includes("\n");
+  if (!plain && !e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  btwForm.requestSubmit();
 };
 btwStop.onclick = () => {
   btw.controller.abort();
@@ -3251,13 +3262,15 @@ form.ondrop = (e) => {
   attach([...e.dataTransfer.files]);
 };
 input.onkeydown = (e) => {
-  // Queue shows with Stop (style.css): while a turn runs in a conversation.
-  if (e.key === "Enter" && e.shiftKey && (e.ctrlKey || e.metaKey) && !stopBtn.hidden) {
+  // Ctrl/Cmd+Enter sends whatever the menu shows. With Shift it queues while a turn runs: Queue shows with Stop
+  // (style.css).
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing) {
     e.preventDefault();
-    form.requestSubmit(queueBtn);
+    form.requestSubmit(e.shiftKey && !stopBtn.hidden ? queueBtn : undefined);
     return;
   }
-  const enter = e.key === "Enter" && !e.shiftKey && !e.isComposing;
+  // On a touch screen Enter is a new line: commands are picked and messages sent by tapping.
+  const enter = e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing && !touch.matches;
   // The open completion menu takes the keys that move in it, pick from it and close it.
   if (menu.length > 0) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -3266,10 +3279,11 @@ input.onkeydown = (e) => {
       drawMenu();
       return;
     }
-    if (enter || (e.key === "Tab" && !e.shiftKey && !e.isComposing)) { e.preventDefault(); complete(menu[menuAt]); return; }
-    if (e.key === "Escape") { dismissed = input.value; syncMenu(); return; }
+    if (enter || (e.key === "Tab" && !e.isComposing)) { e.preventDefault(); complete(menu[menuAt]); return; }
+    if (e.key === "Escape") { e.preventDefault(); dismissed = input.value; syncMenu(); return; }
   }
-  if (enter) { e.preventDefault(); form.requestSubmit(); }
+  // Enter sends a draft of one line; in a longer one it adds another.
+  if (enter && !e.altKey && !input.value.includes("\n")) { e.preventDefault(); form.requestSubmit(); }
 };
 menuBtn.onclick = () => {
   menuBtn.setAttribute("aria-expanded", String(body.classList.toggle("nav-open")));
@@ -3303,8 +3317,12 @@ historySearch.oninput = () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { historyQuery = historySearch.value.trim(); loadHistory(); }, 250);
 };
-// Esc clears the search; on an empty one it goes back to the message.
+// Enter asks for a deep search where it is offered. Esc clears the search; on an empty one it goes back to the message.
 historySearch.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.isComposing) {
+    if (!deepBox.hidden && !deepBtn.disabled) deepSearch();
+    return;
+  }
   if (e.key !== "Escape" || e.isComposing) return;
   e.preventDefault();
   if (historySearch.value !== "") {

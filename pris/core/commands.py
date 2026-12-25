@@ -27,7 +27,7 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("stop", "Stop current run"),
     ("retry", "Retry or edit last turn"),
     ("btw", "Ask a side question, not saved"),
-    ("fork", "Copy this conversation and go on in the copy"),
+    ("fork", "Copy this conversation and prompt the copy"),
     ("model", "Show or switch model"),
     ("effort", "Show or switch effort"),
     ("cron", "List scheduled jobs"),
@@ -35,6 +35,16 @@ KNOWN_COMMANDS: tuple[tuple[str, str], ...] = (
     ("status", "Show status"),
     ("restart", "Restart the gateway"),
 )
+# What a command takes after its name, shown in the web chat's command menu; one that takes nothing is not here.
+COMMAND_HINTS: dict[str, str] = {
+    "new": "[prompt]",
+    "resume": "[search]",
+    "retry": "[new text]",
+    "btw": "[question]",
+    "fork": "[prompt]",
+    "model": "[model]",
+    "effort": "[level]",
+}
 ADMIN_COMMANDS: frozenset[str] = frozenset({"model", "effort", "restart", "doctor"})
 RESUME_RECENT_SESSIONS = 12
 # A /resume search only reads its candidates and asks: it needs little thinking.
