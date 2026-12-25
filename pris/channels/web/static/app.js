@@ -66,7 +66,7 @@ let busy = false;
 let stream = null;    // {controller, turn} of the response feeding the running turn
 let editingTurn = null; // Turn whose inline prompt or answer editor is open; null otherwise
 let drawnActivity = null; // the open conversation's last activity as of its last full load; null: ask for all of it
-const sentHere = new Set(); // messages this page sent into a running turn: their turns are scrolled to
+const sentHere = new Set(); // messages this page sent into a running turn or queued behind it: their turns are scrolled to
 let saving = false;   // an edit is on its way: what the server holds in between is not to be drawn
 // The composer's tray, that of the draft trayKey: {id, number, kind: "image", media_type, data (base64)} or
 // {id, number, kind: "file", name, data}.
@@ -2009,7 +2009,9 @@ async function sendQueued(item) {
 async function removeQueued(item) {
   const conversationId = current;
   const data = await queueCall(conversationId, item, "DELETE", "");
-  if (data !== null && current === conversationId) renderQueue(data.items);
+  if (data === null) return;
+  sentHere.delete(data.removed.text); // never sent: the same words from elsewhere are not this page's
+  if (current === conversationId) renderQueue(data.items);
 }
 
 // Takes a waiting message back into the composer with its attachments, in place of what is there.
@@ -2039,6 +2041,7 @@ async function editQueued(item) {
   if (current !== conversationId) return;
   const data = await queueCall(conversationId, item, "DELETE", "");
   if (data === null) return;
+  sentHere.delete(data.removed.text); // never sent: the same words from elsewhere are not this page's
   const key = draftKey(conversationId);
   editDraft(key, () => data.removed.text);
   await changeTray(key, () => taken);
@@ -2051,6 +2054,7 @@ async function editQueued(item) {
 async function queueMessage(question, images, files, giveBack) {
   const turn = stream.turn;
   const conversationId = current;
+  sentHere.add(question); // before the request: its turn can show in the stream before the answer arrives
   let r;
   try {
     r = await callAfterEffort("/api/chat", {
@@ -2072,10 +2076,7 @@ async function queueMessage(question, images, files, giveBack) {
   if (current !== conversationId) return;
   renderQueue(items);
   // The turn had ended when the message arrived: it goes at once, and the page loads to follow it.
-  if (idle) {
-    sentHere.add(question);
-    await openConversation(current);
-  }
+  if (idle) await openConversation(current);
 }
 
 // Feeds an SSE response into the running turn until the response ends or its connection drops. A user
