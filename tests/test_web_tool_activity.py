@@ -29,12 +29,25 @@ PROBE = r'''
   const row = id => mine.turn.steps.get(id).querySelector('summary');
   check(visible(row('b')) && row('b').innerText.includes('Bash') && row('b').innerText.includes('Check status'), 'first call');
   check(row('b').getBoundingClientRect().bottom <= dock.getBoundingClientRect().top, 'under composer');
+  const copies = () => mine.turn.el.innerText.split('Check status').length - 1;
+  check(copies() === 1 && visible(row('b').querySelector('.activity-elapsed')), 'one shell with timer');
+  const task = {type:'task', task_id:'job', phase:'started', tool_use_id:'b', task_type:'local_bash',
+                description:'Check status', last_tool:null, status:'running', summary:null};
+  await send(task);
+  await send({...task, phase:'progress', tool_use_id:null});
+  check(copies() === 1, 'linked task is part of the call');
+  await send({type:'tool_use', id:'same', name:'Bash', input:{description:'Check status',command:'true'}});
+  check(copies() === 2, 'distinct calls with the same label');
+  await send({type:'tool_result', tool_use_id:'same', content:'OK', is_error:false});
   await send({type:'tool_use', id:'r', name:'Read', input:{file_path:'README.md'}});
   await send({type:'tool_result', tool_use_id:'b', content:'OK', is_error:false});
+  check(row('b').innerText.includes('Running') && copies() === 2, 'task outlives tool result');
+  await send({...task, phase:'done', status:'completed', tool_use_id:null, summary:'Complete'});
+  check(!row('b').querySelector('.activity-elapsed') && copies() === 2, 'timer stops');
   check(row('b').innerText.includes('Done') && row('r').innerText.includes('Running'), 'parallel calls');
   mine.turn.drop();
   mine.turn = drawThread(events,true).last;
-  check(visible(row('b')) && visible(row('r')), 'reconnect');
+  check(visible(row('b')) && visible(row('r')) && copies() === 2, 'reconnect');
   await send({type:'tool_result', tool_use_id:'r', content:'missing', is_error:true});
   await send({type:'text', text:'Checking one more thing.'});
   await send({type:'tool_use', id:'x', name:'mcp__demo__list_items', input:{}});

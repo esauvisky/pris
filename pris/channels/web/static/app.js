@@ -380,15 +380,12 @@ function workflowCounts(agents) {
   return parts.join(" · ");
 }
 
-// Bash/Agent/Monitor inputs have optional description/command/prompt depending on tool schema.
-function toolActivityDesc(ev) {
-  const i = ev.input;
-  if (i !== null && typeof i === "object") {
-    if (typeof i.description === "string" && i.description.trim()) return i.description.trim();
-    if (typeof i.command === "string" && i.command.trim()) return i.command.trim().split("\n")[0];
-    if (typeof i.prompt === "string" && i.prompt.trim()) return i.prompt.trim().split("\n")[0];
-  }
-  return ev.name;
+function activityClock(startedAt) {
+  const timer = document.createElement("span");
+  timer.className = "activity-elapsed";
+  timer._startedAt = startedAt;
+  timer.textContent = clock(Date.now() - startedAt);
+  return timer;
 }
 
 function taskStepLine(ev) {
@@ -440,7 +437,7 @@ class Turn {
     this.live = started !== null;
     this.steps = new Map();        // tool_use_id -> step <details>
     this.taskSteps = new Map();    // task_id -> folded task step record
-    this.activeTasks = new Map();  // task_id | tool_use_id -> live activity entry
+    this.activeTasks = new Map();  // task_id -> workflow or standalone activity
     this.workflows = new Map();    // task_id of a workflow -> {name, agents: index -> {label, state, tool, startedAt}}
     this.workflowCards = new Map(); // tool_use_id -> {el, refresh} mounted in .workflows
     this.waiting = false;          // answered, and open only for a background task
@@ -468,7 +465,7 @@ class Turn {
     this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
     // A real list under the live status, not part of the hidden footer. Move the same nodes on finish.
     this.stepList = this.$(".live-tools");
-    this.pendingTools = new Map(); // call id -> displayed tool name, including parallel calls
+    this.pendingTools = new Set(); // call ids awaiting results, including parallel calls
     this.flow = this.$(".questions"); // where a question or something said goes now, and the answer box under it
     this.answerEl = this.$(".answer");
     this.passed = [];                 // the {flow, answerEl} pairs before that one
@@ -728,14 +725,6 @@ class Turn {
       list.hidden = true;
       return;
     }
-    const now = Date.now();
-    const elapsed = (startedAt) => {
-      const e = document.createElement("span");
-      e.className = "activity-elapsed";
-      e._startedAt = startedAt;
-      e.textContent = clock(now - startedAt);
-      return e;
-    };
     const tool = (name) => {
       const e = document.createElement("span");
       e.className = "activity-tool";
@@ -760,7 +749,7 @@ class Turn {
       li.append(badgeEl, descEl);
       // The newest "tool" of a workflow is the agent it started last, which has a row of its own.
       if (item.lastTool !== null && workflow === undefined) li.append(tool(item.lastTool));
-      li.append(elapsed(item.startedAt));
+      li.append(activityClock(item.startedAt));
       if (workflow !== undefined && workflow.agents.size > 0) {
         const counts = document.createElement("span");
         counts.className = "workflow-counts";
@@ -779,7 +768,7 @@ class Turn {
           row.append(labelEl);
           if (agent.state === "running") {
             if (agent.tool !== null) row.append(tool(agent.tool));
-            row.append(elapsed(agent.startedAt));
+            row.append(activityClock(agent.startedAt));
           }
           rows.append(row);
         }
@@ -800,39 +789,23 @@ class Turn {
     if (!this.live || this.done || this.pendingQuestionId !== null || this.waiting || this.stopping) return;
     const count = this.pendingTools.size;
     if (!count) this.status("Thinking");
-    else if (count === 1) this.status(`Running ${this.pendingTools.values().next().value}`);
+    else if (count === 1) this.status("Working");
     else this.status(`Running ${count} tools`);
   }
 
-  trackToolActivity(ev) {
-    if (!this.live || this.done) return;
-    if (!ev.agent && (ev.name === "Agent" || ev.name === "Bash" || ev.name === "Monitor")) {
-      this.activeTasks.set(ev.id, {
-        id: ev.id,
-        toolUseId: ev.id,
-        kind: taskKind(ev.name),
-        description: toolActivityDesc(ev),
-        lastTool: null,
-        status: "running",
-        startedAt: Date.now(),
-      });
-      this.renderActivities();
-      return;
+  // A call and the task it starts share one row. A background task can outlive the tool result.
+  callStatus(d) {
+    const failed = d.classList.contains("failed");
+    const pending = this.pendingTools.has(d.dataset.callId) || d.dataset.task === "running";
+    const running = pending && !failed && !this.done;
+    const state = d.querySelector(".call-state");
+    state.textContent = failed ? "Failed" : running ? "Running" : pending ? "No result" : "Done";
+    const clockEl = state.parentElement.querySelector(".activity-elapsed");
+    if (!running || !this.live) {
+      clockEl?.remove();
+    } else if (clockEl === null) {
+      state.after(activityClock(Date.now()));
     }
-    if (ev.agent) {
-      for (const entry of this.activeTasks.values()) {
-        if (entry.toolUseId === ev.agent) {
-          entry.lastTool = ev.name;
-          this.renderActivities();
-          return;
-        }
-      }
-    }
-  }
-
-  finishToolActivity(toolUseId) {
-    if (!this.live || this.done) return;
-    if (this.activeTasks.delete(toolUseId)) this.renderActivities();
   }
 
   handleTask(ev) {
@@ -859,22 +832,20 @@ class Turn {
     if (ev.phase === "done" && tuid !== null && this.workflowCards.has(tuid)) {
       this.workflowCards.get(tuid).refresh();
     }
-    if (this.live && !this.done) {
+    let rec = this.taskSteps.get(tid);
+    // Progress events may omit the tool id. Never match by description: parallel calls can be identical.
+    const call = rec !== undefined ? rec.call : (workflow === undefined ? this.steps.get(tuid) : undefined);
+    if (call !== undefined) {
+      call.dataset.task = ev.phase === "done" ? "done" : "running";
+    } else if (this.live && !this.done) {
       if (ev.phase === "done") {
         this.activeTasks.delete(tid);
-        if (tuid !== null) this.activeTasks.delete(tuid);
         this.renderActivities();
         if (ev.summary) this.status(ev.summary.split("\n")[0]);
       } else {
-        let prev = this.activeTasks.get(tid);
-        if (tuid !== null && this.activeTasks.has(tuid)) {
-          const migrated = this.activeTasks.get(tuid);
-          this.activeTasks.delete(tuid);
-          if (prev === undefined) prev = migrated;
-        }
+        const prev = this.activeTasks.get(tid);
         const entry = {
           id: tid,
-          toolUseId: tuid !== null ? tuid : (prev !== undefined ? prev.toolUseId : null),
           kind: workflow !== undefined ? "workflow" : (ev.task_type !== null ? taskKind(ev.task_type) : (prev !== undefined ? prev.kind : "task")),
           description: ev.description ? ev.description : (prev !== undefined ? prev.description : tid),
           lastTool: ev.last_tool !== null ? ev.last_tool : (prev !== undefined ? prev.lastTool : null),
@@ -892,12 +863,12 @@ class Turn {
       }
     }
 
-    let rec = this.taskSteps.get(tid);
     if (rec === undefined) {
       const kind = workflow !== undefined ? "workflow" : taskKind(ev.task_type);
       const desc = ev.description ? ev.description : tid;
-      const d = this.addStep(taskKindLabel(kind), desc, false);
+      const d = call ?? this.addStep(taskKindLabel(kind), desc, false);
       rec = {
+        call,
         details: d,
         whoEl: d.querySelector(".who"),
         whatEl: d.querySelector(".what"),
@@ -914,7 +885,7 @@ class Turn {
     } else {
       if (workflow !== undefined || ev.task_type !== null) {
         rec.kind = workflow !== undefined ? "workflow" : taskKind(ev.task_type);
-        rec.whoEl.textContent = taskKindLabel(rec.kind);
+        if (!call) rec.whoEl.textContent = taskKindLabel(rec.kind);
       }
       if (ev.description) rec.description = ev.description;
       if (ev.last_tool !== null) rec.lastTool = ev.last_tool;
@@ -923,14 +894,25 @@ class Turn {
 
     // A workflow is listed by its name and its agents; any other task by its description and newest tool.
     let what = rec.description;
-    if (workflow !== undefined) {
+    if (call) {
+      const last = call.querySelector(".activity-tool");
+      if (ev.phase === "done" || rec.lastTool === call.dataset.tool) last?.remove();
+      else if (rec.lastTool !== null) {
+        const badge = last ?? document.createElement("span");
+        badge.className = "activity-tool";
+        badge.textContent = rec.lastTool;
+        if (!last) rec.whatEl.after(badge);
+      }
+    } else if (workflow !== undefined) {
       what = workflow.name !== null ? workflow.name : rec.description;
       if (workflow.agents.size > 0) what += ` · ${workflowCounts(workflow.agents)}`;
     } else if (ev.phase !== "done" && rec.lastTool !== null) {
       what += ` (${rec.lastTool})`;
     }
-    rec.whatEl.textContent = ev.phase === "done" && rec.status !== null ? `${what} · ${rec.status}` : what;
+    if (!call) rec.whatEl.textContent = ev.phase === "done" && rec.status !== null ? `${what} · ${rec.status}` : what;
     if (rec.status === "failed" || rec.status === "killed") rec.details.classList.add("failed");
+
+    if (call) this.callStatus(call);
 
     const line = taskStepLine(ev);
     if (rec.lines.length === 0 || rec.lines[rec.lines.length - 1] !== line) {
@@ -1620,10 +1602,11 @@ class Turn {
         d.dataset.tool = ev.name;
         const state = document.createElement("span");
         state.className = "call-state";
-        state.textContent = "Running";
         d.querySelector("summary").append(state);
+        d.dataset.callId = ev.id;
         this.steps.set(ev.id, d);
-        this.pendingTools.set(ev.id, name);
+        this.pendingTools.add(ev.id);
+        this.callStatus(d);
         this.toolStatus();
         const pre = document.createElement("pre");
         // Bash shows the raw command string when present; malformed or non-Bash inputs fall back to JSON.
@@ -1637,14 +1620,15 @@ class Turn {
           const detail = what.startsWith(ev.name + " ") ? what.slice(ev.name.length + 1) : what;
           d.querySelector(".what").textContent = detail;
         }
-        this.trackToolActivity(ev);
         return;
       }
       case "tool_result": {
         const d = this.steps.get(ev.tool_use_id);
         if (d === undefined) throw new Error(`result for unknown step ${ev.tool_use_id}`);
-        d.querySelector(".call-state").textContent = ev.is_error ? "Failed" : "Done";
         if (ev.is_error) d.classList.add("failed");
+        this.pendingTools.delete(ev.tool_use_id);
+        this.callStatus(d);
+        this.toolStatus();
         const pre = document.createElement("pre");
         pre.className = "out";
         pre.textContent = ev.content;
@@ -1677,9 +1661,6 @@ class Turn {
             box.hidden = false;
           }
         }
-        this.finishToolActivity(ev.tool_use_id);
-        this.pendingTools.delete(ev.tool_use_id);
-        this.toolStatus();
         return;
       }
       case "out_files":
@@ -1766,7 +1747,9 @@ class Turn {
     this.pendingQuestionId = null;
     syncComposer();
     this.$(".live").hidden = true;
-    for (const id of this.pendingTools.keys()) this.steps.get(id).querySelector(".call-state").textContent = "No result";
+    for (const [id, d] of this.steps) {
+      if (this.pendingTools.has(id) || d.dataset.task === "running") this.callStatus(d);
+    }
     this.pendingTools.clear();
     this.stepList.hidden = true;
     this.stepList.classList.remove("live-tools");
