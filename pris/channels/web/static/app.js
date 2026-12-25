@@ -2893,16 +2893,13 @@ const FAVORITE_CYCLE = [
   { id: "heart", name: "Heart", icon: "❤️" },
   { id: "fire", name: "Fire", icon: "🔥" },
   { id: "pin", name: "Pin", icon: "📌" },
-  { id: "check", name: "Check mark", icon: "✅" },
   { id: "bulb", name: "Light bulb", icon: "💡" },
-  { id: "rocket", name: "Rocket", icon: "🚀" },
-  { id: "eyes", name: "Eyes", icon: "👀" },
-  { id: "bug", name: "Bug", icon: "🐛" },
-  { id: "target", name: "Target", icon: "🎯" },
 ];
+const RETIRED_MARKERS = new Set(["check", "rocket", "eyes", "bug", "target"]);
 
 function favoriteStep(id) {
-  const marker = favorites.has(id) ? favorites.get(id) : null;
+  const saved = favorites.has(id) ? favorites.get(id) : null;
+  const marker = RETIRED_MARKERS.has(saved) ? "star" : saved;
   const at = FAVORITE_CYCLE.findIndex((option) => option.id === marker);
   return { selected: FAVORITE_CYCLE[at], next: FAVORITE_CYCLE[(at + 1) % FAVORITE_CYCLE.length] };
 }

@@ -350,7 +350,7 @@ def favorites(markers: bool = False, ident: WebIdentity = Depends(require_sessio
 @web_app.put("/api/conversations/{conversation_id}/favorite", status_code=204)
 def set_favorite(
     conversation_id: str,
-    marker: Literal["star", "heart", "fire", "pin", "check", "bulb", "rocket", "eyes", "bug", "target"] = "star",
+    marker: Literal["star", "heart", "fire", "pin", "bulb"] = "star",
     ident: WebIdentity = Depends(require_session),
 ) -> None:
     _owned(conversation_id, ident)
