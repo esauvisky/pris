@@ -3552,3 +3552,5 @@ async function boot() {
 fitInput();
 loadMeta();
 boot();
+// Makes the chat installable. Browsers have service workers only in a secure context (HTTPS or localhost).
+if (window.isSecureContext) navigator.serviceWorker.register("/sw.js");

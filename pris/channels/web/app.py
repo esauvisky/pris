@@ -153,6 +153,40 @@ def client_script() -> FileResponse:
     return FileResponse(STATIC / "app.js")
 
 
+# The installed app. The browser asks for the manifest and the worker before anybody is signed in: neither route
+# takes a session, and the icons are under /assets.
+@web_app.get("/manifest.webmanifest")
+def manifest() -> JSONResponse:
+    cfg = load_config()
+    if cfg.web is None:
+        raise RuntimeError("web is not configured")
+    # A manifest holds one colour of each: the light scheme's, the first in theme.css. The open page then paints the
+    # app's bar in the scheme it shows (theme.js).
+    css = (STATIC / "assets" / "theme.css").read_text(encoding="utf-8")
+    coast, water = (re.search(rf"--{name}: (#[0-9a-f]{{6}});", css)[1] for name in ("coast", "water"))
+    icons = [("icon-192", 192, "any"), ("icon-512", 512, "any"), ("icon-maskable-512", 512, "maskable")]
+    body = {
+        "name": cfg.web.title,
+        "short_name": cfg.web.title,
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "theme_color": coast,
+        "background_color": water,
+        "icons": [
+            {"src": f"/assets/icons/{name}.png", "sizes": f"{size}x{size}", "type": "image/png", "purpose": purpose}
+            for name, size, purpose in icons
+        ],
+    }
+    return JSONResponse(body, media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
+
+
+# Served at the root: a worker's scope is the folder it is served from.
+@web_app.get("/sw.js")
+def service_worker() -> FileResponse:
+    return FileResponse(STATIC / "sw.js", headers={"Cache-Control": "no-cache"})
+
+
 @web_app.get("/api/meta")
 def meta() -> dict:
     cfg = load_config()

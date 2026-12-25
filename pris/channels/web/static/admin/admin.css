@@ -1403,7 +1403,7 @@ body.wide .save-bar { right: 24px; }
   .admin-table td.actions, .admin-table th.actions { position: static; }
   .doctor-filter-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .pair { flex-wrap: wrap; }
-  .save-bar { right: 12px; bottom: 12px; left: 12px; justify-content: flex-end; }
+  .save-bar { right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); left: 12px; justify-content: flex-end; }
   .save-bar-text { margin-right: auto; }
 }
 

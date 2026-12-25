@@ -1,8 +1,8 @@
 "use strict";
 
-// Light or dark, for the chat and the admin panel alike. This file is loaded in the page's head without defer, so
-// the scheme is set on <html> before anything is drawn. The choice is kept per browser; with none, the device's
-// own setting decides.
+// Light or dark, for the chat and the admin panel alike. This file is loaded in the page's head without defer and
+// under theme.css, so the scheme is set on <html> before anything is drawn. The choice is kept per browser; with
+// none, the device's own setting decides.
 const THEME_KEY = "pris.theme";
 const THEME_CHOICES = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]];
 const deviceDark = matchMedia("(prefers-color-scheme: dark)");
@@ -15,6 +15,9 @@ function themeChoice() {
 function applyTheme() {
   const choice = themeChoice();
   document.documentElement.dataset.theme = choice !== null ? choice : (deviceDark.matches ? "dark" : "light");
+  // The installed app's status or title bar, and a phone browser's address bar, take the rail's colour.
+  document.querySelector('meta[name="theme-color"]').content =
+    getComputedStyle(document.documentElement).getPropertyValue("--coast");
   for (const btn of document.querySelectorAll("#theme-switch button")) {
     btn.setAttribute("aria-pressed", String(btn.dataset.theme === (choice !== null ? choice : "auto")));
   }

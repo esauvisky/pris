@@ -81,6 +81,43 @@ def test_pages_load_their_files_under_versioned_names(admin_client, url, files):
     assert re.search(r'href="/assets/fonts/[^"?]+\.woff2"', page.text)
 
 
+def test_the_app_installs_without_a_session(pristine_config):
+    from fastapi.testclient import TestClient
+
+    from pris.channels.web.app import web_app
+    raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    raw["web"]["title"] = "Harbour"
+    CONFIG_PATH.write_text(json.dumps(raw), encoding="utf-8")
+    client = TestClient(web_app, follow_redirects=False)
+
+    response = client.get("/manifest.webmanifest")
+    assert response.status_code == 200 and response.headers["content-type"] == "application/manifest+json"
+    manifest = response.json()
+    assert manifest["name"] == manifest["short_name"] == "Harbour"
+    assert manifest["start_url"] == "/" and manifest["display"] == "standalone"
+    light = client.get("/assets/theme.css").text.split(':root[data-theme="dark"]')[0]
+    assert f"--coast: {manifest['theme_color']};" in light and f"--water: {manifest['background_color']};" in light
+    assert [(i["sizes"], i["purpose"]) for i in manifest["icons"]] == [
+        ("192x192", "any"), ("512x512", "any"), ("512x512", "maskable"),
+    ]
+    for icon in manifest["icons"]:
+        png = client.get(icon["src"]).content
+        # The width and height of a PNG's header.
+        assert f"{int.from_bytes(png[16:20])}x{int.from_bytes(png[20:24])}" == icon["sizes"], icon["src"]
+    assert client.get("/assets/icons/apple-touch-icon.png").status_code == 200
+
+
+def test_the_service_worker_is_at_the_root_and_caches_nothing():
+    from fastapi.testclient import TestClient
+
+    from pris.channels.web.app import web_app
+    response = TestClient(web_app, follow_redirects=False).get("/sw.js")
+    assert response.status_code == 200 and "javascript" in response.headers["content-type"]
+    # No fetch handler and no cache: a page, a script or an API answer can only come from the server.
+    assert re.findall(r'addEventListener\("(\w+)"', response.text) == ["install"]
+    assert "caches" not in response.text and "importScripts" not in response.text
+
+
 def test_every_channel_has_an_admin_channel_page_entry(admin_client):
     from pris.core.config import CHANNELS
     from pris.core.status import CHANNEL_NAMES
