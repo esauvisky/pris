@@ -43,9 +43,12 @@
   </div>
   <div class="rail-label" id="history-label">Conversations</div>
   <div class="rail-search">
-    <input id="history-search" type="search" placeholder="Search conversations" aria-label="Search conversations" autocomplete="off">
+    <input id="history-search" type="search" placeholder="Search" aria-label="Search conversations" autocomplete="off">
     <button id="history-favorites" class="filter-chip star" type="button" aria-label="Favorites only" title="Favorites only" aria-pressed="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.25 4.1 1 5.9L12 16.9l-5.25 2.8 1-5.9L3.5 9.7l5.9-.9z"/></svg>
+    </button>
+    <button id="history-unread" class="filter-chip" type="button" aria-label="New replies only" title="New replies only" aria-pressed="false">
+      <span class="unread-dot" aria-hidden="true"></span>
     </button>
   </div>
   <div id="history-filters" role="group" aria-label="Filter by channel">

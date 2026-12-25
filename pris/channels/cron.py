@@ -174,6 +174,7 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
                 message_thread_id=topic_id,
                 text=f"cron {job['name']} failed: {out.error}"[:4000],
             )
+            db.mark_read(conversation_id)
             return
         try:
             if out.text.strip() not in ("", SILENCE_TOKEN):
@@ -188,6 +189,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
                 [f"cron {job['name']} ({job['id']}) delivery to {job['deliver_chat_id']} failed: {type(e).__name__}: {e}"],
             )
             raise
+        # Read on Telegram, where it was just sent; a silent run has nothing to read.
+        db.mark_read(conversation_id)
         # A turn somebody stopped from the web chat is not a completed run: a one-shot stays listed instead of being deleted.
         db.mark_cron_ran(job, "interrupted" if out.interrupted else "ok")
     finally:

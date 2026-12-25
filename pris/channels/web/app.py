@@ -79,6 +79,10 @@ class BtwIn(BaseModel):
     earlier: list[BtwExchange] = Field(default=[], max_length=20)
 
 
+class ReadIn(BaseModel):
+    seq: int = Field(ge=1)
+
+
 def _sse(events: AsyncIterator[dict]) -> StreamingResponse:
     async def frames():
         async for event in events:
@@ -198,9 +202,13 @@ def conversations(source: str | None = None, q: str = "", ident: WebIdentity = D
             return db.search_conversations(q, source=source_filter, user_id=ident.actor.user_id, **narrow)
         return db.list_conversations(source=source_filter, user_id=ident.actor.user_id, **narrow)
 
-    # Both stop at the newest rows; a favorite is listed however old it is.
-    rows = {row["id"]: row for row in find() + find(favorites_only=True, limit=sys.maxsize)}
-    return _with_state(sorted(rows.values(), key=lambda row: row["last_activity_at"], reverse=True))
+    # Both stop at the newest rows; a favorite or an unread conversation is listed however old it is.
+    found = find() + find(favorites_only=True, limit=sys.maxsize) + find(unread_only=True, limit=sys.maxsize)
+    rows = {row["id"]: row for row in found}
+    unread = db.unread_seqs(ident.actor.user_id)
+    ordered = sorted(rows.values(), key=lambda row: row["last_activity_at"], reverse=True)
+    # "unread" is the seq to report as read; None (no entry) when nothing in the conversation is new.
+    return _with_state([row | {"unread": unread.get(row["id"])} for row in ordered])
 
 
 @web_app.get("/api/favorites")
@@ -218,6 +226,12 @@ def add_favorite(conversation_id: str, ident: WebIdentity = Depends(require_sess
 def remove_favorite(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> None:
     _owned(conversation_id, ident)
     db.remove_favorite(conversation_id)
+
+
+@web_app.post("/api/conversations/{conversation_id}/read", status_code=204)
+def mark_conversation_read(conversation_id: str, body: ReadIn, ident: WebIdentity = Depends(require_session)) -> None:
+    _owned(conversation_id, ident)
+    db.mark_read(conversation_id, body.seq)
 
 
 def _with_state(rows: list[dict]) -> list[dict]:
@@ -568,7 +582,8 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                         # Its user event would make the /resume line an editable turn of the conversation on screen.
                         if event["type"] == "user":
                             continue
-                        yield event
+                        # The page takes a seq as one of the conversation on screen, which this turn's are not.
+                        yield {key: value for key, value in event.items() if key != "seq"}
                     target = db.finish_resume_search(turn.conversation_id)
                     if target is not None:
                         db.move_chat_session(chat_key, target)

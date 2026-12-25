@@ -56,7 +56,7 @@
 /* favorites: a star on each row, filled once it is one; the filter by the search; the open conversation's in the top bar */
 .star svg { width: 16px; height: 16px; }
 .star[aria-pressed="true"] svg { fill: currentColor; }
-#history-favorites { flex: none; width: 2rem; padding: 0; display: grid; place-items: center; }
+#history-favorites, #history-unread { flex: none; width: 1.75rem; padding: 0; display: grid; place-items: center; }
 #topbar-star { margin-left: auto; width: 2.5rem; height: 2.5rem; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--ink); }
 #topbar-star svg { width: 20px; height: 20px; }
 #history .history-row { position: relative; }
@@ -64,6 +64,21 @@
 #history .star { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); width: 28px; height: 28px; padding: 0; place-items: center; }
 #history button[aria-current="true"] + .star { color: var(--white); }
 #history .history-row:has(> .rail-answer) > .star { top: 22px; } /* level with the title, not with the answer below it */
+/* new replies: a dot, the words and a heavier title on the row; the filter by the search */
+#history button[data-unread] .t { font-weight: 700; }
+.unread-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
+#history button[aria-current="true"] .unread-dot, #history-unread[aria-pressed="true"] .unread-dot { background: currentColor; }
+#history-unread .unread-dot { margin: 0; }
+/* touch: a row with a new reply is dragged to either side, off "Mark as read" */
+#history .swipe { overflow: clip; overflow-clip-margin: 4px; border-radius: var(--r-ctl); touch-action: pan-y; }
+#history .swipe > button { z-index: 1; translate: var(--dx, 0px); transition: translate .2s var(--ease-out), background-color .15s var(--ease-out); }
+#history .swipe > button:first-child { position: relative; }
+#history .swipe.dragging > button { transition: none; }
+#history .swipe[data-side] > button:first-child:not([aria-current="true"]) { background: var(--coast); }
+.swipe-action { position: absolute; inset: 0; display: none; align-items: center; padding: 0 12px; border-radius: var(--r-ctl); background: var(--d2); color: var(--ink); font-size: .8125rem; font-weight: 600; }
+.swipe[data-side] .swipe-action { display: flex; }
+.swipe[data-side="right"] .swipe-action { justify-content: flex-end; }
+.swipe.armed .swipe-action { background: var(--accent); color: var(--white); }
 
 /* ---------- layout ---------- */
 body { padding-left: var(--sidebar-w); }

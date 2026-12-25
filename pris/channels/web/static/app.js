@@ -12,6 +12,7 @@ const historyList = document.getElementById("history");
 const historyFilters = document.getElementById("history-filters");
 const historySearch = document.getElementById("history-search");
 const historyFavoritesBtn = document.getElementById("history-favorites");
+const historyUnreadBtn = document.getElementById("history-unread");
 const favoriteBtn = document.getElementById("favorite-btn");
 const topbarStar = document.getElementById("topbar-star");
 const menuBtn = document.getElementById("menu-btn");
@@ -42,12 +43,20 @@ let dismissed = null; // input value the menu was closed for with Esc
 let historySource = ""; // selected channel filter of the conversation list; "" = all channels
 let historyQuery = "";  // words searched in titles and messages; "" = the plain list
 let historyFavorites = false; // the conversation list shows favorites only
+let historyUnread = false;    // the conversation list shows new replies only
 let favorites = new Set();    // ids of the favorite conversations, as of the last loadHistory
 let historyLoad = 0;          // number of the newest loadHistory; an older response is dropped
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
+let unreported = null; // seq of the newest answer in the thread the server was not told was read; null: none
+let readTimer = null; // runs while that answer's end is on screen
 
+// An answer counts as read once the end of the open conversation has been on screen, in a visible page, this long.
+const READ_MS = 3000;
+// How far a finger moves before it drags a rail row, and how far before letting go marks the row as read.
+const SWIPE_SLOP_PX = 10;
+const SWIPE_READ_PX = 88;
 const MAX_IMAGES = 5;
 const MAX_FILES = 10;
 // What the browser can redraw and the model can see; any other file goes to the agent as a file.
@@ -1189,6 +1198,8 @@ class Turn {
       this.addNote("Render error", `${ev.type}: ${err.message}`);
       this.$(".steps").lastElementChild.classList.add("failed");
     }
+    // Only a stored event has a seq (a command's reply has none). A turn out of the thread shows nothing.
+    if ((ev.type === "result" || ev.type === "error") && "seq" in ev && this.el.isConnected) answerDrawn(ev.seq);
   }
 
   event(ev) {
@@ -1507,9 +1518,41 @@ function restoreDraft() {
   fitInput();
 }
 
+// The end of the thread stands above the composer, in a visible page, without the rail over it.
+function endOnScreen() {
+  const last = thread.lastElementChild;
+  return document.visibilityState === "visible" && !body.classList.contains("nav-open")
+    && last !== null && last.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top;
+}
+
+// Called after whatever can move the end of the thread on or off the screen.
+function watchRead() {
+  if (unreported === null || !endOnScreen()) {
+    clearTimeout(readTimer);
+    readTimer = null;
+    return;
+  }
+  if (readTimer !== null) return;
+  readTimer = setTimeout(async () => {
+    const seq = unreported;
+    unreported = null;
+    readTimer = null;
+    await markRead(current, seq);
+  }, READ_MS);
+}
+
+// A new answer starts the count over; null drops it, for another conversation.
+function answerDrawn(seq) {
+  unreported = seq;
+  clearTimeout(readTimer);
+  readTimer = null;
+  watchRead();
+}
+
 function setConversation(id) {
   // A side chat is about the conversation it was opened on: the back button must not carry it to another.
   if (btw !== null && btw.conversation !== id) btwDialog.close();
+  if (id !== current) answerDrawn(null);
   current = id;
   shareBtn.hidden = id === null;
   syncFavorite();
@@ -2252,12 +2295,17 @@ async function loadHistory() {
   if (load !== historyLoad) return; // a newer filter, search or favorite superseded this response
   favorites = new Set(ids);
   syncFavorite();
-  const items = historyFavorites ? all.filter((c) => favorites.has(c.id)) : all;
+  // A finger is dragging a row: drawing the list again would take it away. A later reload draws.
+  if (historyList.querySelector(".dragging") !== null) return;
+  const items = all.filter((c) => (!historyFavorites || favorites.has(c.id)) && (!historyUnread || c.unread !== null));
   historyList.replaceChildren();
   if (items.length === 0) {
     const li = document.createElement("li");
     li.className = "history-empty";
-    li.textContent = query ? "Nothing found." : historyFavorites ? "No favorites." : "No conversations yet.";
+    li.textContent = query ? "Nothing found."
+      : historyUnread ? "No new replies."
+      : historyFavorites ? "No favorites."
+      : "No conversations yet.";
     historyList.append(li);
     return;
   }
@@ -2292,6 +2340,62 @@ async function toggleFavorite(id) {
   await loadHistory();
 }
 
+// Tells the server the conversation was read up to the event `seq`.
+async function markRead(id, seq) {
+  const r = await call(`/api/conversations/${id}/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seq }),
+  });
+  if (!r.ok) throw new Error(`read: HTTP ${r.status} ${await errorDetail(r)}`);
+  await loadHistory();
+}
+
+// On a touch screen a row with a new reply can be dragged to either side, off "Mark as read".
+function swipeToRead(li, c) {
+  li.classList.add("swipe");
+  const action = document.createElement("span");
+  action.className = "swipe-action";
+  action.setAttribute("aria-hidden", "true");
+  action.textContent = "Mark as read";
+  li.append(action);
+  let start = null; // where the finger went down; null while none is on the row
+  let dx = 0;
+  const drop = () => {
+    start = null;
+    li.classList.remove("dragging", "armed");
+    delete li.dataset.side;
+    li.style.removeProperty("--dx");
+  };
+  li.onpointerdown = (e) => {
+    if (e.pointerType === "mouse") return;
+    start = { x: e.clientX, y: e.clientY };
+    dx = 0;
+  };
+  li.onpointermove = (e) => {
+    if (start === null) return;
+    const x = e.clientX - start.x;
+    if (!li.classList.contains("dragging")) {
+      if (Math.abs(x) < SWIPE_SLOP_PX || Math.abs(x) < Math.abs(e.clientY - start.y)) return;
+      li.setPointerCapture(e.pointerId);
+      li.classList.add("dragging");
+    }
+    dx = x;
+    li.dataset.side = x > 0 ? "left" : "right";
+    li.classList.toggle("armed", Math.abs(x) >= SWIPE_READ_PX);
+    li.style.setProperty("--dx", `${x}px`);
+  };
+  li.onpointerup = async () => {
+    if (Math.abs(dx) < SWIPE_READ_PX) { drop(); return; }
+    start = null;
+    li.classList.remove("dragging");
+    li.style.setProperty("--dx", `${Math.sign(dx) * li.clientWidth}px`);
+    await markRead(c.id, c.unread);
+  };
+  // The browser took the gesture over to scroll the list.
+  li.onpointercancel = drop;
+}
+
 function railLabel(text) {
   const li = document.createElement("li");
   li.className = "history-group";
@@ -2311,6 +2415,13 @@ function railRow(c) {
   const d = document.createElement("span"); d.className = "d";
   const status = { needs_you: "waiting for you", running: "working", idle: when(c.last_activity_at) }[c.state];
   d.textContent = `${c.source} · ${status}`;
+  if (c.unread !== null) {
+    b.dataset.unread = "";
+    const dot = document.createElement("span");
+    dot.className = "unread-dot";
+    dot.setAttribute("aria-hidden", "true");
+    d.prepend(dot, "new reply · ");
+  }
   b.append(t);
   // A search hit in a message shows where it matched; the server marks the words with [ and ].
   if ("snippet" in c && c.snippet !== null) {
@@ -2340,6 +2451,8 @@ function railRow(c) {
   };
   li.append(b, star);
   if (c.question !== null) li.append(railAnswer(c));
+  // A row with a question to answer holds buttons of its own, which a swipe would drag along.
+  if (c.unread !== null && c.question === null) swipeToRead(li, c);
   return li;
 }
 
@@ -2420,6 +2533,7 @@ setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadHist
 function closeNav() {
   body.classList.remove("nav-open");
   menuBtn.setAttribute("aria-expanded", "false");
+  watchRead();
 }
 
 // ---------- meta ----------
@@ -2521,7 +2635,10 @@ input.onkeydown = (e) => {
   }
   if (enter) { e.preventDefault(); form.requestSubmit(); }
 };
-menuBtn.onclick = () => menuBtn.setAttribute("aria-expanded", String(body.classList.toggle("nav-open")));
+menuBtn.onclick = () => {
+  menuBtn.setAttribute("aria-expanded", String(body.classList.toggle("nav-open")));
+  watchRead();
+};
 for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
   chip.onclick = () => {
     historySource = chip.dataset.source;
@@ -2534,6 +2651,11 @@ for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
 historyFavoritesBtn.onclick = () => {
   historyFavorites = !historyFavorites;
   historyFavoritesBtn.setAttribute("aria-pressed", String(historyFavorites));
+  loadHistory();
+};
+historyUnreadBtn.onclick = () => {
+  historyUnread = !historyUnread;
+  historyUnreadBtn.setAttribute("aria-pressed", String(historyUnread));
   loadHistory();
 };
 favoriteBtn.onclick = () => toggleFavorite(current);
@@ -2902,6 +3024,11 @@ document.addEventListener("keydown", (e) => {
   shortcut.run(e);
 });
 window.addEventListener("resize", measureDock);
+window.addEventListener("resize", watchRead);
+window.addEventListener("scroll", watchRead, { passive: true });
+document.addEventListener("visibilitychange", watchRead);
+// Answers, images and opened steps change the thread's height; the composer changes its padding.
+new ResizeObserver(watchRead).observe(thread, { box: "border-box" });
 // A phone that comes back to the page may hold a stream that silently stopped: reload the running turn.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && stream !== null && current !== null) openConversation(current);

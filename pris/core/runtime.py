@@ -557,7 +557,7 @@ def _store_failure(conversation_id: str, run: Run, message: str) -> None:
     # Messages steered into the turn that it never took are part of the history too.
     for _, _, user_event in run.turn.pending:
         db.append_event(conversation_id, user_event)
-    db.append_event(conversation_id, {"type": "error", "message": message})
+    db.mark_unread(conversation_id, db.append_event(conversation_id, {"type": "error", "message": message}))
 
 
 def _turn_may_change(turn: Turn, rel_path: str) -> bool:
@@ -635,7 +635,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
                     out_seen = out_now
                     if new_files:
                         db.append_event(conversation_id, {"type": "out_files", "files": [n for n, _ in new_files]})
-                db.append_event(conversation_id, event)
+                seq = db.append_event(conversation_id, event)
                 if etype == "tool_use" and event["name"] in _WATCHED_TOOLS:
                     active_ask_user.add(event["id"])
                     if question_watcher is None or question_watcher.done():
@@ -655,6 +655,9 @@ async def _drive(conversation_id: str, run: Run) -> None:
                             pass
                         question_watcher = None
                 elif etype == "result":
+                    # A stopped turn brought no answer, and whoever stopped it was there.
+                    if not event["interrupted"]:
+                        db.mark_unread(conversation_id, seq)
                     usage = event["usage"]
                     # None on a synthetic interrupted result (stopped before the CLI answered): nothing was spent.
                     if usage is not None:

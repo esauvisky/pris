@@ -11,7 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from pris.channels.telegram.format import send_admin_notices, send_answer
-from pris.core import decision, status, users
+from pris.core import db, decision, status, users
 from pris.core.config import Config, load_config
 from pris.core.runtime import Started, collect_turn_output, start_or_steer
 
@@ -53,8 +53,12 @@ async def _deliver(cfg: Config, started: Started, announce_to_telegram: bool) ->
     if out.error is None and out.interrupted:
         log.warning("Webhook turn interrupted: nothing to deliver")
         return
+    owner = users.get_user(db.get_conversation(started.conversation_id)["user_id"])
     for chat_id in users.admin_telegram_ids():
         await send_answer(_bot, chat_id, None, out.text if out.error is None else f"Error: {out.error}")
+        # Only an owner the answer went to has it on Telegram.
+        if str(chat_id) == owner.telegram_id:
+            db.mark_read(started.conversation_id)
 
 
 def _log_failure(task: asyncio.Task) -> None:

@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -201,6 +202,11 @@ CREATE TABLE IF NOT EXISTS conversation_turn_profiles (
 -- Conversations their owner starred in the web chat.
 CREATE TABLE IF NOT EXISTS conversation_favorites (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id)
+);
+-- Conversations with an answer their owner has not read; seq is the event of the newest one. No row: read.
+CREATE TABLE IF NOT EXISTS conversation_unread (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
+    seq             INTEGER NOT NULL
 );
 
 -- One eval run of a skill (pris.core.skill_evals): queued by the admin panel, the skill_eval_run tool or
@@ -427,6 +433,30 @@ def favorite_ids(user_id: str) -> list[str]:
     return [r["id"] for r in rows]
 
 
+def mark_unread(conversation_id: str, seq: int) -> None:
+    """The answer stored as event `seq` is new to the conversation's owner."""
+    _conn.execute(
+        "INSERT INTO conversation_unread (conversation_id, seq) VALUES (?, ?) "
+        "ON CONFLICT (conversation_id) DO UPDATE SET seq = excluded.seq",
+        (conversation_id, seq),
+    )
+
+
+def mark_read(conversation_id: str, up_to: int = sys.maxsize) -> None:
+    """The owner read the conversation up to event `up_to`, by default all of it: a newer answer stays unread."""
+    _conn.execute("DELETE FROM conversation_unread WHERE conversation_id = ? AND seq <= ?", (conversation_id, up_to))
+
+
+def unread_seqs(user_id: str) -> dict[str, int]:
+    """The unread conversations of `user_id`, each with the event of its newest answer."""
+    rows = _conn.execute(
+        "SELECT u.conversation_id, u.seq FROM conversation_unread u JOIN conversations c ON c.id = u.conversation_id "
+        "WHERE c.user_id = ?",
+        (user_id,),
+    ).fetchall()
+    return {r["conversation_id"]: r["seq"] for r in rows}
+
+
 def list_conversations(
     limit: int = 200,
     *,
@@ -434,8 +464,10 @@ def list_conversations(
     user_id: str | None = None,
     offset: int = 0,
     favorites_only: bool = False,
+    unread_only: bool = False,
 ) -> list[dict]:
-    """Lists conversations ordered by last_activity_at DESC, optionally filtered by source, user_id and/or favorite."""
+    """Lists conversations ordered by last_activity_at DESC, optionally filtered by source, user_id, favorite
+    and/or unread."""
     clauses: list[str] = []
     params: list = []
     if source is not None:
@@ -446,6 +478,8 @@ def list_conversations(
         params.append(user_id)
     if favorites_only:
         clauses.append("id IN (SELECT conversation_id FROM conversation_favorites)")
+    if unread_only:
+        clauses.append("id IN (SELECT conversation_id FROM conversation_unread)")
     clauses.append("id NOT IN (SELECT conversation_id FROM resume_searches)")
     where = f"WHERE {' AND '.join(clauses)} "
     params.extend((limit, offset))
@@ -471,14 +505,17 @@ def search_conversations(
     user_id: str | None = None,
     limit: int = 100,
     favorites_only: bool = False,
+    unread_only: bool = False,
 ) -> list[dict]:
     """Searches events_fts (same safe phrase quoting as search_sessions) joined with conversations,
-    filtered by optional source, user_id and favorite. Deduplicates by conversation_id keeping the newest
+    filtered by optional source, user_id, favorite and unread. Deduplicates by conversation_id keeping the newest
     matching snippet. Empty/whitespace query delegates to list_conversations(...).
     Each item has: id, source, user_id, title, model, created_at, last_activity_at, snippet."""
     terms = query.split()
     if not terms:
-        rows = list_conversations(limit=limit, source=source, user_id=user_id, favorites_only=favorites_only)
+        rows = list_conversations(
+            limit=limit, source=source, user_id=user_id, favorites_only=favorites_only, unread_only=unread_only
+        )
         return [row | {"snippet": None} for row in rows]
     if limit <= 0:
         return []
@@ -493,6 +530,8 @@ def search_conversations(
         params.append(user_id)
     if favorites_only:
         clauses.append("c.id IN (SELECT conversation_id FROM conversation_favorites)")
+    if unread_only:
+        clauses.append("c.id IN (SELECT conversation_id FROM conversation_unread)")
     where = " AND ".join(clauses)
     cur = _conn.execute(
         f"""
@@ -529,6 +568,8 @@ def search_conversations(
         title_params.append(user_id)
     if favorites_only:
         title_clauses.append("id IN (SELECT conversation_id FROM conversation_favorites)")
+    if unread_only:
+        title_clauses.append("id IN (SELECT conversation_id FROM conversation_unread)")
     for row in _conn.execute(
         "SELECT id, source, user_id, title, model, created_at, last_activity_at, NULL AS snippet "
         f"FROM conversations WHERE {' AND '.join(title_clauses)} ORDER BY last_activity_at DESC LIMIT ?",
@@ -541,13 +582,14 @@ def search_conversations(
     return out[:limit]
 
 
-def append_event(conversation_id: str, event: dict) -> None:
+def append_event(conversation_id: str, event: dict) -> int:
+    """Stores the event as the conversation's next one and returns its seq."""
     now = time.time()
-    _conn.execute(
+    seq = _conn.execute(
         "INSERT INTO events (conversation_id, seq, event) "
-        "SELECT ?, coalesce(max(seq), 0) + 1, ? FROM events WHERE conversation_id = ?",
+        "SELECT ?, coalesce(max(seq), 0) + 1, ? FROM events WHERE conversation_id = ? RETURNING seq",
         (conversation_id, json.dumps(event), conversation_id),
-    )
+    ).fetchall()[0]["seq"]
     _conn.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (now, conversation_id))
     etype = event["type"]
     if etype in ("user", "text") and event["text"]:
@@ -559,6 +601,7 @@ def append_event(conversation_id: str, event: dict) -> None:
             "INSERT INTO events_fts (conversation_id, role, text, ts) VALUES (?, ?, ?, ?)",
             (conversation_id, role, indexed, now),
         )
+    return seq
 
 
 def event_count(conversation_id: str) -> int:
@@ -591,6 +634,8 @@ def delete_events_from(conversation_id: str, from_seq: int) -> None:
         ts = row["created_at"]
         _conn.execute("DELETE FROM events WHERE conversation_id = ? AND seq >= ?", (conversation_id, from_seq))
         _conn.execute("DELETE FROM events_fts WHERE conversation_id = ?", (conversation_id,))
+        # An unread answer that is removed leaves nothing to read.
+        _conn.execute("DELETE FROM conversation_unread WHERE conversation_id = ? AND seq >= ?", (conversation_id, from_seq))
         rows = _conn.execute(
             "SELECT event FROM events WHERE conversation_id = ? ORDER BY seq",
             (conversation_id,),
@@ -1324,6 +1369,8 @@ def list_active_turn_ids() -> list[str]:
 
 def add_telegram_message(chat_key: str, message_id: int, conversation_id: str) -> None:
     """Records which conversation a Telegram message belongs to: one a person sent into it, or one sent for it."""
+    # A message sent for the conversation, or by a person into it: it is being read on Telegram.
+    mark_read(conversation_id)
     _conn.execute(
         "INSERT INTO telegram_messages (chat_key, message_id, conversation_id) VALUES (?, ?, ?)",
         (chat_key, message_id, conversation_id),
