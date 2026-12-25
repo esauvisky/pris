@@ -182,8 +182,8 @@ function markdown(text, options, conversation = current) {
   return holder.innerHTML;
 }
 
-// A question card's text is mostly plain: a line break is kept, and <name> (a placeholder) and __DEV__ (a name)
-// show as typed.
+// A question card's text, and what a person types, are mostly plain: a line break is kept, and <name> (a placeholder)
+// and __DEV__ (a name) show as typed.
 const QUESTION_MD = {
   breaks: true,
   walkTokens(token) {
@@ -192,6 +192,19 @@ const QUESTION_MD = {
     }
   },
 };
+
+// "[Image #1]: broken" is a sentence there, not the address of a link: read as one, the line would be gone.
+marked.use({ tokenizer: { def() { return this.options.breaks ? undefined : false; } } });
+
+// A person's message in `el`, as markdown, with what was attached to it on a line of its own.
+function showTyped(el, text, images = 0, files = []) {
+  el.classList.add("question-md", "typed");
+  el.innerHTML = markdown(text, QUESTION_MD);
+  if (images === 0 && files.length === 0) return;
+  const attached = document.createElement("p");
+  attached.textContent = said("", images, files);
+  el.append(attached);
+}
 
 // An option label: only what fits inside a line, and no links, since it names the option's button.
 function inlineMarkdown(text) {
@@ -433,7 +446,7 @@ class Turn {
   constructor(question, started) {
     this.el = tpl.content.firstElementChild.cloneNode(true);
     this.$ = (s) => this.el.querySelector(s);
-    this.$(".q").textContent = question;
+    showTyped(this.$(".q"), question);
     this.live = started !== null;
     this.steps = new Map();        // tool_use_id -> step <details>
     this.taskSteps = new Map();    // task_id -> folded task step record
@@ -666,7 +679,8 @@ class Turn {
     this.asked = true;
     this.text = ev.text;
     this.seq = ev.seq;
-    this.$(".q").textContent = ev.text === "" ? said("", ev.images.length, ev.files) : ev.text;
+    if (ev.text === "") showTyped(this.$(".q"), "", ev.images.length, ev.files);
+    else showTyped(this.$(".q"), ev.text);
     this.offerCopy();
     this.setWhen(ev.at);
     this.$(".edit-btn").hidden = false;
@@ -2188,9 +2202,9 @@ function renderQueue(items) {
 
 function queuedRow(item) {
   const li = document.createElement("li");
-  const text = document.createElement("p");
+  const text = document.createElement("div");
   text.className = "queued-text";
-  text.textContent = said(item.text, item.images.length, item.files);
+  showTyped(text, item.text, item.images.length, item.files);
   const meta = document.createElement("div");
   meta.className = "queued-meta";
   const when = document.createElement("span");
@@ -2482,8 +2496,8 @@ function showSteering(text, images, files) {
   const card = document.createElement("div");
   card.className = "steering";
   card.dataset.text = text; // what its user event, or its row in the queue, will say
-  const words = document.createElement("p");
-  words.textContent = said(text, images.length, files);
+  const words = document.createElement("div");
+  showTyped(words, text, images.length, files);
   const note = document.createElement("span");
   note.textContent = "Goes into this turn";
   card.append(words, note);
@@ -3558,9 +3572,9 @@ async function askAside(question) {
   exchange.className = "btw-turn";
   // A /btw with attachments alone asks no question in words.
   if (question) {
-    const asked = document.createElement("p");
+    const asked = document.createElement("div");
     asked.className = "q";
-    asked.textContent = question;
+    showTyped(asked, question);
     exchange.append(asked);
   }
   // Shown once, where they were attached; every later question carries them too.

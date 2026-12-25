@@ -287,11 +287,10 @@ body:not(.empty) #dock {
   display: grid; gap: 6px; max-height: 30vh; overflow-y: auto;
 }
 #queued li { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); }
-.queued-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.queued-text { overflow-wrap: anywhere; }
 /* a message sent into the running turn, not taken yet: dashed like what waits in the queue */
-.steering { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); }
-.steering p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.steering span { display: block; text-align: right; font-size: .8125rem; font-style: italic; color: var(--muted); }
+.steering { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); overflow-wrap: anywhere; }
+.steering > span { display: block; text-align: right; font-size: .8125rem; font-style: italic; color: var(--muted); }
 .queued-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 14px; font-size: .8125rem; font-style: italic; color: var(--muted); }
 .queued-meta span { margin-right: auto; }
 .queued-meta button { border: 0; background: none; padding: 2px 0; color: var(--ink); font-size: .8125rem; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; }
@@ -408,6 +407,11 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .workflow-agents .more { font-size: .8125rem; font-style: italic; color: var(--ink-soft); }
 .agent-label { flex: 1; min-width: 0; font-family: var(--mono); font-size: .78rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workflow-agents li[data-state="failed"] .agent-label { color: var(--err-ink); text-decoration: line-through; }
+
+/* what a person typed is set heavier than text already: bold goes one step further, code stays regular */
+.typed li { white-space: pre-wrap; }
+:is(.q, .tx-user-text) strong { font-weight: 800; }
+:is(.q, .tx-user-text) :is(code, pre) { font-weight: 400; }
 
 /* a question Pris asks: while it waits for an answer it is the one magenta thing on the page */
 /* with what the running turn says on the way and the steps before each question, in the order they came */
@@ -742,7 +746,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 #btw-log > .failure { margin: 14px 0; }
 .btw-turn { padding: 12px 0 14px; }
 .btw-turn + .btw-turn { border-top: 1px solid var(--rule); }
-.btw-turn .q { margin: 0 0 8px; white-space: pre-wrap; }
+.btw-turn .q { margin: 0 0 8px; }
 .btw-note { margin: 8px 0 0; font-size: .8125rem; font-style: italic; color: var(--muted); }
 .held-image { display: block; padding: 0; border: 0; border-radius: var(--r-ctl); background: none; cursor: zoom-in; }
 .btw-turn .shots .file-chip { text-decoration: none; } /* nothing to open */

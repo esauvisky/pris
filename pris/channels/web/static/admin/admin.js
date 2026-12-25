@@ -208,7 +208,7 @@ function renderDiffPre(diffText) {
   return pre;
 }
 
-// A question's text is mostly plain: a line break is kept, and <name> and __DEV__ show as typed, as in the chat.
+// A question's text, and what a person typed, are mostly plain: a line break is kept, and <name> and __DEV__ show as typed, as in the chat.
 const QUESTION_MD = {
   breaks: true,
   walkTokens(token) {
@@ -217,6 +217,9 @@ const QUESTION_MD = {
     }
   },
 };
+
+// "[Image #1]: broken" is a sentence there, not the address of a link, as in the chat.
+marked.use({ tokenizer: { def() { return this.options.breaks ? undefined : false; } } });
 
 // The chip of a question's option: its label with inline formatting only.
 function optionChip(label, title) {
@@ -4541,10 +4544,12 @@ function buildTranscript(convId, events) {
     stepsMap = new Map();
     taskStepsMap = new Map();
     turnBody = el("div", { className: "tx-body" });
+    const asked = el("div", { className: "tx-user-text question-md typed" });
+    asked.innerHTML = renderMarkdown(headerText, convId, QUESTION_MD);
     const head = el(
       "div",
       { className: "tx-user" },
-      el("div", { className: "tx-user-text", textContent: headerText }),
+      asked,
       ts !== null ? stampEl(ts) : null,
     );
     container.append(el("article", { className: "tx-turn" }, head, turnBody));
