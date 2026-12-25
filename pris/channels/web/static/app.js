@@ -2355,6 +2355,7 @@ async function saveAnswer(turn, answer, form, message) {
 async function openConversation(id) {
   opening = id;
   const switched = id !== current; // false: the conversation on screen is read again, and the cursor stays
+  const fromNewChat = location.pathname === "/"; // read before the switch pushes this conversation's entry
   // The composer changes hands at once: what is typed or attached while this loads belongs to the one asked for.
   // The old turns go with it, since their buttons act on the conversation on screen.
   if (switched) {
@@ -2397,7 +2398,14 @@ async function openConversation(id) {
   }
   if (opening !== id) return; // another conversation, or a new chat, was asked for meanwhile
   opening = null;
-  if (r.status === 404) { reset(); return; }
+  if (r.status === 404) {
+    // Its history entry goes, or every Back would land on it and push "/" again. Opened from the new chat, going back
+    // returns to that chat's own entry (route() resets the page); otherwise the entry becomes the new chat's.
+    if (fromNewChat) { history.back(); return; }
+    history.replaceState(null, "", "/");
+    reset();
+    return;
+  }
   const { events, running, queued, starting } = data;
   editingTurn = null;
   detach();
