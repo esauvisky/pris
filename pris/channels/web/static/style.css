@@ -54,12 +54,13 @@ html { overscroll-behavior-y: contain; }
 #history .history-group > [aria-expanded="true"] svg { rotate: 90deg; }
 #history button[data-state="needs_you"] { box-shadow: inset 2px 0 0 var(--magenta); }
 #history button[data-state="needs_you"] .d { color: var(--magenta-ink); font-style: normal; font-weight: 600; }
-#history button[data-state="running"] .d { display: flex; align-items: center; white-space: pre; }
+#history button[data-state="running"] .d { display: flex; align-items: center; min-width: 0; white-space: pre; }
 .rail-activity { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #history button[data-state="running"] .d::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: currentColor; animation: rail-pulse 1.4s ease-in-out infinite; }
 @keyframes rail-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { #history button[data-state="running"] .d::before { animation: none; } }
 #history button[aria-current="true"] .d { color: inherit; opacity: .8; }
+#history button[data-state="running"][data-unread]:not([aria-current="true"]) .d::before { background: var(--accent); }
 /* a waiting question answered from its row: the whole text, its options as choice chips */
 #history .rail-answer { display: grid; gap: 4px; padding: 2px 8px 8px; overflow-wrap: anywhere; }
 .rail-question { font-size: .8125rem; line-height: 1.35; }

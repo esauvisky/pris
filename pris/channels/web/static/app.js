@@ -4115,7 +4115,13 @@ function activityName(tool) {
 function railMeta(c) {
   const d = document.createElement("span");
   d.className = "d";
-  if (c.unread !== null) {
+  if (c.unread !== null && c.state === "running") {
+    // No room for the words on a working row: its pulsing dot takes the accent, and they are only read out.
+    const words = document.createElement("span");
+    words.className = "sr-only";
+    words.textContent = "new reply · ";
+    d.append(words);
+  } else if (c.unread !== null) {
     const dot = document.createElement("span");
     dot.className = "unread-dot";
     dot.setAttribute("aria-hidden", "true");
