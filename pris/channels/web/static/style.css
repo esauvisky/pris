@@ -197,8 +197,11 @@ body:not(.empty) #dock {
 .shots .file-chip { height: 36px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; }
 /* slash completion: a full row of the composer, above the input */
 #commands { flex: 0 0 100%; list-style: none; margin: 0; padding: 0 0 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; border-bottom: 1px solid var(--rule); }
-/* with a phone's keyboard up the page is short, and the docked composer cannot reach above it */
-#commands { max-height: calc(100dvh - 13rem); overflow-y: auto; }
+/* with a phone's keyboard up the page is short, and the docked composer cannot reach above it; on a shorter one yet
+   (held sideways) the menu keeps a share of it */
+#commands { max-height: max(45dvh, 100dvh - 13rem); overflow-y: auto; }
+/* there it reaches the top bar, which would hide the highlighted row */
+#dock:has(#commands:not([hidden])) { z-index: 26; }
 #commands li { display: flex; align-items: baseline; gap: 12px; padding: 6px 10px; border-radius: var(--r-ctl); cursor: pointer; }
 #commands li[aria-selected="true"] { background: var(--d2); }
 #commands .name { flex: none; font-weight: 700; }

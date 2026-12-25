@@ -4312,8 +4312,9 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   shortcut.run(e);
 });
-// Whatever changes the composer's height: what it holds, or the buttons a running turn brings.
-new ResizeObserver(measureDock).observe(dock, { box: "border-box" });
+// Whatever changes the composer's height: what it holds, or the buttons a running turn brings. A frame later, or the thread's observers would be
+// resized from within this one's round.
+new ResizeObserver(() => requestAnimationFrame(measureDock)).observe(dock, { box: "border-box" });
 // The phone keyboard (index.html has it resize the page) and a smaller window would cover the end of the thread: a
 // view that stands there stays there. Noted as the view or the thread changes, so that a resize knows where it was.
 let atThreadEnd = true;
