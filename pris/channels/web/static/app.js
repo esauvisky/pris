@@ -1009,8 +1009,9 @@ class Turn {
     card.append(head, textEl);
 
     const interactive = this.live && !this.done;
-    // Measured before anything is added: only a view on the end follows the question down.
-    const atEnd = interactive && endOnScreen();
+    // Measured before anything is added: only a view on the end follows the question down. With the slack: a composer
+    // that grew under the scroll to a new message (Stop, Queue) leaves the end just under it.
+    const atEnd = interactive && endOnScreen(FOLLOW_PX);
     // What the model said before asking stays in sight above the card, not among the folded steps.
     if (this.pendingText !== null) {
       const lead = document.createElement("div");
@@ -2042,11 +2043,12 @@ function syncSend() {
   sendBtn.disabled = queueBtn.disabled = !canSend();
 }
 
-// The end of the thread stands above the composer, in a visible page, without the rail over it.
-function endOnScreen() {
+// The end of the thread stands above the composer (or at most slack px under it), in a visible page, without the rail
+// over it.
+function endOnScreen(slack = 0) {
   const last = thread.lastElementChild;
   return document.visibilityState === "visible" && !body.classList.contains("nav-open")
-    && last !== null && last.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top;
+    && last !== null && last.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top + slack;
 }
 
 // Called after whatever can move the end of the thread on or off the screen, and after an answer is drawn. Once the
