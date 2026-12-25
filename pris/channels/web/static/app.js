@@ -2769,7 +2769,9 @@ async function postView(id, visible) {
 }
 
 async function reportView() {
-  const id = document.visibilityState === "visible" && !unloaded ? current : null;
+  // The open rail of a narrow screen lies over the conversation: whoever went to the list wants to be told.
+  const covered = narrow.matches && body.classList.contains("nav-open");
+  const id = document.visibilityState === "visible" && !covered && !unloaded ? current : null;
   const before = onScreen;
   onScreen = id;
   if (id !== null) await postView(id, true);
@@ -3669,9 +3671,11 @@ setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadHist
 
 // On a narrow screen the rail slides in over the page; on a wide one it is always there.
 function closeNav() {
+  const was = body.classList.contains("nav-open");
   body.classList.remove("nav-open");
   menuBtn.setAttribute("aria-expanded", "false");
   watchRead();
+  if (was) reportView();
 }
 
 // ---------- meta ----------
@@ -3806,6 +3810,7 @@ input.onkeydown = (e) => {
 menuBtn.onclick = () => {
   menuBtn.setAttribute("aria-expanded", String(body.classList.toggle("nav-open")));
   watchRead();
+  reportView();
 };
 for (const chip of historyFilters.querySelectorAll(".filter-chip")) {
   chip.onclick = () => {

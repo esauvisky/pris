@@ -286,6 +286,25 @@ def test_a_line_drops_markdown_and_keeps_the_first_sentence():
     assert len(push.one_line("word " * 100)) == push.LINE_CHARS
 
 
+@pytest.mark.parametrize("text, line", [
+    ("Run *all* the ~~old~~ tests now.", "Run all the old tests now."),
+    ("__done__ and _really_ done.", "done and really done."),
+    ("**Bold with *italics* inside** and ***both***", "Bold with italics inside and both"),
+    ("**Run `make` now**", "Run make now"),
+    ("Kept: north_bed_2, *.py and *.md, 2 * 3 * 4, __init__.py, ~/a and ~/b", None),
+    ("Set `__name__` and `**kwargs**` in `a_b`", "Set __name__ and **kwargs** in a_b"),
+])
+def test_a_line_drops_paired_marks_and_keeps_names_and_code(text, line):
+    assert push.one_line(text) == (text if line is None else line)
+
+
+def test_a_notification_waits_four_weeks_for_a_device(admin_client, admin, service):
+    _subscribe(admin_client)
+    _notify(_conversation(admin))
+    [sent] = service.posts
+    assert sent.headers["ttl"] == str(28 * 24 * 60 * 60)
+
+
 def _result(**over) -> dict:
     return {
         "type": "result", "subtype": "success", "is_error": False, "errors": None, "result": "All **done**. More.",
@@ -385,4 +404,22 @@ def test_a_question_notifies_once_per_call(monkeypatch, source, after):
         async for event in script(turn):
             yield event
 
-    assert _run_turn(monkeypatch, named, source) == ["Question: Call 1, which one?", "Question: Call 2, which one?", *after]
+    assert _run_turn(monkeypatch, named, source) == [
+        "Question: Call 1, which one? (+1 more)", "Question: Call 2, which one? (+1 more)", *after,
+    ]
+
+
+@pytest.mark.parametrize("count, suffix", [(1, ""), (4, " (+3 more)")])
+def test_a_question_says_how_many_more_wait(monkeypatch, count, suffix):
+    async def script(turn):
+        cid = turn.conversation.name
+        yield {"type": "tool_use", "agent": None, "id": "ask", "name": "mcp__pris__ask_user", "input": {}}
+        asked = db.create_pending_questions(cid, [(f"Question {n}?", None, False) for n in range(1, count + 1)])
+        await asyncio.sleep(0.2)
+        for question in asked:
+            db.answer_pending_question(question["id"], "that")
+        yield {"type": "tool_result", "agent": None, "tool_use_id": "ask", "is_error": False, "content": "ok", "images": []}
+        turn.finished = True
+        yield _result()
+
+    assert _run_turn(monkeypatch, script) == [f"Question: Question 1?{suffix}", "Done: All done."]

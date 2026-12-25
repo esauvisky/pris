@@ -1316,23 +1316,31 @@ def _decode_question(row: sqlite3.Row) -> dict:
 
 def create_pending_question(conversation_id: str, question: str, options: list[dict] | None, multi: bool) -> dict:
     """options: [{label, description, preview (absent without one)}], None for a free-text question; multi: several options may be picked."""
+    return create_pending_questions(conversation_id, [(question, options, multi)])[0]
+
+
+def create_pending_questions(conversation_id: str, questions: list[tuple[str, list[dict] | None, bool]]) -> list[dict]:
+    """The questions of one ask_user call, each (question, options, multi) as for create_pending_question. Stored
+    together: whoever sees the first, sees how many there are."""
     _conn.execute("BEGIN IMMEDIATE")
     try:
-        qid = uuid.uuid4().hex[:12]
-        now = time.time()
-        options_json = None if options is None else json.dumps({"multi": multi, "items": options})
-        _conn.execute(
-            "INSERT INTO pending_questions (id, conversation_id, question, options, answer, status, created_at, answered_at) "
-            "VALUES (?, ?, ?, ?, NULL, 'pending', ?, NULL)",
-            (qid, conversation_id, question, options_json, now),
-        )
-        append_event(
-            conversation_id,
-            {"type": "question", "id": qid, "question": question, "options": options, "multi": multi},
-        )
-        row = _conn.execute("SELECT * FROM pending_questions WHERE id = ?", (qid,)).fetchone()
+        rows = []
+        for question, options, multi in questions:
+            qid = uuid.uuid4().hex[:12]
+            now = time.time()
+            options_json = None if options is None else json.dumps({"multi": multi, "items": options})
+            _conn.execute(
+                "INSERT INTO pending_questions (id, conversation_id, question, options, answer, status, created_at, answered_at) "
+                "VALUES (?, ?, ?, ?, NULL, 'pending', ?, NULL)",
+                (qid, conversation_id, question, options_json, now),
+            )
+            append_event(
+                conversation_id,
+                {"type": "question", "id": qid, "question": question, "options": options, "multi": multi},
+            )
+            rows.append(_conn.execute("SELECT * FROM pending_questions WHERE id = ?", (qid,)).fetchone())
         _conn.execute("COMMIT")
-        return _decode_question(row)
+        return [_decode_question(row) for row in rows]
     except BaseException:
         _conn.execute("ROLLBACK")
         raise

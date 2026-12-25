@@ -19,10 +19,12 @@ log = logging.getLogger("pris.push")
 
 VAPID_PATH = DATA_DIR / "vapid.pem"
 GONE_STATUS = (404, 410)  # the push service no longer knows the subscription
-TTL_SECONDS = 24 * 60 * 60  # how long the push service keeps a notification for a device that is offline
+TTL_SECONDS = 28 * 24 * 60 * 60  # how long the push service keeps a notification for a device that is offline
 SEND_TIMEOUT_SECONDS = 10
 VIEW_SECONDS = 40.0  # a page that shows a conversation says so again every 15 s
 LINE_CHARS = 120
+# Words between a pair of emphasis or strikethrough marks. A lone * or _ of a glob, a sum or a name is no pair.
+_EMPHASIS = re.compile(r"(?<![\w*~])(\*{1,3}|_{1,3}|~{1,2})(?=\S)(.+?)(?<=\S)\1(?![\w*~]|\.\w)")
 
 # (web session id, page id) -> (the conversation that page has on screen, monotonic time it stops counting).
 _views: dict[tuple[str, str], tuple[str, float]] = {}
@@ -72,7 +74,17 @@ def one_line(text: str) -> str:
     plain = re.sub(r"^\s*```.*$", " ", text, flags=re.M)
     plain = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", plain)
     plain = re.sub(r"^\s*(?:#+|>|[-*+]|\d+\.)\s+", "", plain, flags=re.M)
-    plain = " ".join(re.sub(r"\*\*|`", "", plain).split())
+    # Code keeps its own stars and underscores: its spans wait outside while the marks around them go.
+    code: list[str] = []
+
+    def hold(span: re.Match) -> str:
+        code.append(span[1])
+        return "\0"
+
+    plain = " ".join(re.sub(r"`+([^`]*)`+", hold, plain).replace("`", "").split())
+    for _ in range(2):  # the second pass takes the inner pair of bold around italics
+        plain = _EMPHASIS.sub(r"\2", plain)
+    plain = re.sub("\0", lambda _: code.pop(0), plain)
     sentence = re.match(r".*?[.!?](?=\s|$)", plain)
     line = plain if sentence is None else sentence[0]
     return line if len(line) <= LINE_CHARS else line[: LINE_CHARS - 1].rstrip() + "…"

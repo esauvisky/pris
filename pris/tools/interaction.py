@@ -92,7 +92,7 @@ def register(mcp: MCPServer, cfg: Config, *, conversation_id: str) -> None:
             clean.append((q, options if options else None, item.multi))
 
         # Each question is a card (a Telegram message) of its own; the tool answers once all of them are.
-        qids = [db.create_pending_question(conversation_id, q, options, multi)["id"] for q, options, multi in clean]
+        qids = [row["id"] for row in db.create_pending_questions(conversation_id, clean)]
         deadline = time.monotonic() + QUESTION_TIMEOUT_SECONDS
 
         while True:

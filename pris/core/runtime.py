@@ -815,7 +815,9 @@ async def _drive(conversation_id: str, run: Run) -> None:
                 question = db.active_pending_question(conversation_id)
                 if question is not None:
                     notified_ask_user.update(active_ask_user)
-                    push.notify(conversation_id, f"Question: {push.one_line(question['question'])}")
+                    more = sum(q["conversation_id"] == conversation_id for q in db.list_pending_questions()) - 1
+                    suffix = f" (+{more} more)" if more else ""
+                    push.notify(conversation_id, f"Question: {push.one_line(question['question'])}{suffix}")
             await asyncio.sleep(_QUESTION_WATCH_INTERVAL)
 
     before = brain.snapshot(BRAIN_DIR)
