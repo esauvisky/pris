@@ -217,6 +217,10 @@ function said(text, images, files) {
   return [text, attached.join(", ")].filter((part) => part !== "").join(" · ");
 }
 
+// What is ticked and typed on a waiting question is kept on this device until the question is settled.
+// The conversation is part of the key: a fork copies the question, cancelled, under the same id.
+function answerKey(conversationId, qid) { return `pris.answer.${conversationId}.${qid}`; }
+
 // Writes text to the clipboard and says so on the button for a moment.
 async function copyText(btn, text) {
   await navigator.clipboard.writeText(text);
@@ -1002,14 +1006,18 @@ class Turn {
 
     const interactive = this.live && !this.done;
     let optionsWrap = null;
+    let sendPicked = null; // the button that sends what is picked, where a press on an option only picks
+    let hint = null;       // why that button does nothing yet
+    let multi = false;
+    let previewed = false;
     if (ev.options !== null && ev.options.length > 0) {
       optionsWrap = document.createElement("div");
       optionsWrap.className = "question-options";
       // Question events stored before multi-select existed have no multi field.
-      const multi = "multi" in ev && ev.multi;
+      multi = "multi" in ev && ev.multi;
       optionsWrap.classList.toggle("multi", multi);
       // With previews to compare, a tap picks the option and Send answers.
-      const previewed = !multi && ev.options.some((o) => o.preview !== undefined);
+      previewed = !multi && ev.options.some((o) => o.preview !== undefined);
       optionsWrap.classList.toggle("previewed", previewed);
       let choices = optionsWrap;
       let previews = null;
@@ -1020,8 +1028,12 @@ class Turn {
         previews.className = "question-previews";
         optionsWrap.append(choices, previews);
       }
-      const sendPicked = document.createElement("button");
-      const pickedLabels = () => [...optionsWrap.querySelectorAll(".choice.picked")].map((b) => b.dataset.label);
+      if (multi) {
+        const note = document.createElement("p");
+        note.className = "question-note multi-note";
+        note.textContent = "Pick any number.";
+        card.append(note);
+      }
       for (const [i, raw] of ev.options.entries()) {
         // ...and list their options as plain labels.
         const opt = typeof raw === "string" ? { label: raw, description: "" } : raw;
@@ -1069,40 +1081,57 @@ class Turn {
         if (multi) {
           btn.setAttribute("aria-pressed", "false");
           btn.onclick = () => {
-            btn.setAttribute("aria-pressed", String(choice.classList.toggle("picked")));
-            const n = pickedLabels().length;
-            sendPicked.disabled = n === 0;
-            sendPicked.textContent = n === 0 ? "Send" : `Send (${n})`;
+            this.pick(ev.id, choice, !choice.classList.contains("picked"));
+            this.choiceChanged(ev.id);
           };
         } else if (previewed) {
           btn.setAttribute("aria-pressed", "false");
           btn.onclick = () => {
-            for (const other of choices.children) {
-              other.classList.toggle("picked", other === choice);
-              other.querySelector(".choice-pick").setAttribute("aria-pressed", String(other === choice));
-            }
+            for (const other of choices.children) this.pick(ev.id, other, other === choice);
             showPreview(optionsWrap, i);
-            sendPicked.disabled = false;
+            this.choiceChanged(ev.id);
           };
         } else {
           btn.onclick = () => submitQuestionAnswer(ev.id, opt.label, this);
         }
         choices.append(choice);
       }
-      if (previewed) {
-        showPreview(optionsWrap, 0);
-        // On its way to Send, the pane goes back to what Send sends.
-        sendPicked.onfocus = () => showPickedPreview(optionsWrap);
-      }
+      if (previewed) showPreview(optionsWrap, 0);
       if (multi || previewed) {
+        sendPicked = document.createElement("button");
         sendPicked.type = "button";
         sendPicked.className = "question-send picked-send";
         sendPicked.textContent = "Send";
         sendPicked.disabled = true;
-        sendPicked.hidden = !interactive;
-        sendPicked.onclick = () => submitQuestionAnswer(ev.id, pickedLabels().join("; "), this);
-        optionsWrap.append(sendPicked);
+        sendPicked.onclick = () => submitQuestionAnswer(ev.id, multi ? this.answerWith(ev.id, inputEl.value) : this.picked(ev.id)[0], this);
+        // On its way to Send, the pane goes back to what Send sends.
+        if (previewed) sendPicked.onfocus = () => showPickedPreview(optionsWrap);
+        hint = document.createElement("span");
+        hint.className = "question-note";
+        hint.textContent = "Pick an option or write an answer.";
+        const row = document.createElement("div");
+        row.className = "picked-row";
+        row.hidden = !interactive;
+        row.append(sendPicked, hint);
+        optionsWrap.append(row);
       }
+      // As native radios and checkboxes in a form: the arrows move between the options (picking, where Send is what
+      // answers), and Enter sends what is chosen.
+      optionsWrap.onkeydown = (e) => {
+        if (!e.target.matches(".choice-pick") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (e.key === "Enter" && sendPicked !== null && !sendPicked.disabled) {
+          e.preventDefault();
+          if (!e.repeat) sendPicked.click();
+          return;
+        }
+        const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
+        if (step === undefined) return;
+        e.preventDefault();
+        const all = [...optionsWrap.querySelectorAll(".choice-pick")];
+        const next = all[(all.indexOf(e.target) + step + all.length) % all.length];
+        next.focus();
+        if (previewed) next.click();
+      };
       card.append(optionsWrap);
     }
 
@@ -1121,8 +1150,18 @@ class Turn {
     customForm.append(inputEl, sendBtn);
     customForm.onsubmit = (e) => {
       e.preventDefault();
-      submitQuestionAnswer(ev.id, inputEl.value, this);
+      submitQuestionAnswer(ev.id, this.answerWith(ev.id, inputEl.value), this);
     };
+    // With previews there is one answer: choosing to write it, by a click into the field or by typing, drops the pick.
+    const own = () => {
+      if (previewed) {
+        for (const choice of optionsWrap.querySelectorAll(".choice")) this.pick(ev.id, choice, false);
+        showPreview(optionsWrap, 0);
+      }
+      this.choiceChanged(ev.id);
+    };
+    inputEl.onclick = own;
+    inputEl.oninput = own;
 
     const answerEl = document.createElement("div");
     answerEl.className = "question-answer";
@@ -1147,15 +1186,72 @@ class Turn {
       sendBtn,
       answerEl,
       errEl,
+      sendPicked,
+      hint,
+      multi,
+      previewed,
+      key: answerKey(current, ev.id),
       status: "pending",
     });
 
     if (interactive) {
+      this.restoreChoice(ev.id);
       // A typed reply answers the first question still open.
       if (this.pendingQuestionId === null) this.pendingQuestionId = ev.id;
       this.status("Waiting for your answer");
       syncComposer();
     }
+  }
+
+  pick(qid, choice, on) {
+    choice.classList.toggle("picked", on);
+    choice.querySelector(".choice-pick").setAttribute("aria-pressed", String(on));
+  }
+
+  picked(qid) {
+    const { optionsWrap } = this.questions.get(qid);
+    return optionsWrap === null ? [] : [...optionsWrap.querySelectorAll(".choice.picked")].map((c) => c.dataset.label);
+  }
+
+  // A multi-select's answer is its ticks and, as one more, what the person wrote.
+  answerWith(qid, text) {
+    if (!this.questions.get(qid).multi) return text;
+    return [...this.picked(qid), text.trim()].filter((part) => part !== "").join("; ");
+  }
+
+  // Reply and Send are live once there is something for them to send.
+  syncQuestion(qid) {
+    const rec = this.questions.get(qid);
+    const typed = rec.inputEl.value.trim() !== "";
+    const picks = this.picked(qid).length;
+    rec.sendBtn.disabled = !typed || (rec.previewed && picks > 0);
+    if (rec.sendPicked === null) return;
+    const n = picks + (rec.multi && typed ? 1 : 0);
+    rec.sendPicked.disabled = n === 0;
+    if (rec.multi) rec.sendPicked.textContent = n === 0 ? "Send" : `Send (${n})`;
+    rec.hint.hidden = n > 0 || typed;
+  }
+
+  choiceChanged(qid) {
+    const picked = this.picked(qid);
+    const { inputEl: { value: text }, key } = this.questions.get(qid);
+    if (picked.length === 0 && text === "") localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify({ picked, text }));
+    this.syncQuestion(qid);
+  }
+
+  restoreChoice(qid) {
+    const rec = this.questions.get(qid);
+    const kept = localStorage.getItem(rec.key);
+    if (kept !== null) {
+      const { picked, text } = JSON.parse(kept);
+      rec.inputEl.value = text;
+      if (picked.length > 0) {
+        for (const choice of rec.optionsWrap.querySelectorAll(".choice")) this.pick(qid, choice, picked.includes(choice.dataset.label));
+        if (rec.previewed) showPickedPreview(rec.optionsWrap);
+      }
+    }
+    this.syncQuestion(qid);
   }
 
   setQuestionControlsDisabled(qid, disabled) {
@@ -1166,6 +1262,8 @@ class Turn {
     }
     rec.inputEl.disabled = disabled;
     rec.sendBtn.disabled = disabled;
+    if (!disabled) this.syncQuestion(qid);
+    else if (rec.hint !== null) rec.hint.hidden = true;
   }
 
   setQuestionError(qid, message) {
@@ -1180,6 +1278,7 @@ class Turn {
     if (rec === undefined) throw new Error(`answer for unknown question ${qid}`);
     rec.status = status;
     rec.card.dataset.state = status;
+    localStorage.removeItem(rec.key);
     this.setQuestionControlsDisabled(qid, true);
     rec.customForm.hidden = true;
     rec.errEl.hidden = true;
@@ -1190,7 +1289,7 @@ class Turn {
         // A multi-select answer is its labels joined with "; ".
         const picked = new Set(answer === null ? [] : answer.split("; "));
         for (const b of rec.optionsWrap.querySelectorAll(".choice")) b.classList.toggle("picked", picked.has(b.dataset.label));
-        for (const b of rec.optionsWrap.querySelectorAll(".picked-send")) b.hidden = true;
+        for (const row of rec.optionsWrap.querySelectorAll(".picked-row")) row.hidden = true;
         showPickedPreview(rec.optionsWrap);
       }
       if (answer !== null) {
@@ -1784,6 +1883,7 @@ function setStopEscalated(escalated) {
 
 function syncComposer() {
   const waiting = stream !== null && stream.turn.pendingQuestionId !== null;
+  body.classList.toggle("asking", waiting);
   input.placeholder = waiting ? "Reply to the question..." : "Message...";
 }
 
@@ -1995,6 +2095,7 @@ function queuedRow(item) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = label;
+    if (act === sendQueued) btn.className = "send-now";
     btn.onclick = async () => {
       for (const b of meta.querySelectorAll("button")) b.disabled = true;
       await act(item);
@@ -2002,6 +2103,7 @@ function queuedRow(item) {
     };
     meta.append(btn);
   }
+  if (attached.length > 0) li.dataset.attached = ""; // sent now, it would cancel a waiting question (style.css)
   li.append(text, meta);
   return li;
 }
@@ -4276,6 +4378,7 @@ async function answerFromRail(conversationId, qid, answer, box) {
     fail(detail !== "" ? detail : `HTTP ${r.status}`);
     return;
   }
+  localStorage.removeItem(answerKey(conversationId, qid));
   // The open conversation shows the answer at once. Without a card for the question it was not following the
   // turn (started elsewhere since it was opened): loading it again shows both and follows the rest.
   if (r.ok && current === conversationId) {
@@ -4371,8 +4474,10 @@ form.onsubmit = (e) => {
   if (!busy || stream === null) ask(q, images, files, giveBack);
   else if (isCommand || FORK_RE.test(q)) command(q, images, files, giveBack); // /fork never steers the running turn
   else if (e.submitter === queueBtn) queueMessage(q, images, files, giveBack);
-  else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn, giveBack);
-  else steer(q, images, files, giveBack);
+  else if (pendingQid === null) steer(q, images, files, giveBack);
+  else if (images.length === 0 && files.length === 0) submitQuestionAnswer(pendingQid, stream.turn.answerWith(pendingQid, q), stream.turn, giveBack);
+  // Attachments cannot answer a question, and steering them in would cancel it: they wait for the turn to end.
+  else queueMessage(q, images, files, giveBack);
   focusPrompt();
 };
 stopBtn.onclick = stopTurn;

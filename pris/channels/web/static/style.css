@@ -413,11 +413,14 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .question-options .choice-desc { font-size: .75rem; font-weight: 400; line-height: 1.35; color: var(--muted); max-width: 22rem; white-space: normal; }
 .question-options .choice.picked .choice-desc { color: inherit; opacity: .85; }
 .question-options.multi .choice-pick[aria-pressed="true"] .choice-label::before { content: "✓ "; }
-.question-options .picked-send { align-self: center; }
+.picked-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; align-self: center; }
+.question-note { margin: 0; font-size: .8125rem; color: var(--muted); }
+/* what a settled question took no longer needs saying */
+.question-card:not([data-state="pending"]) .multi-note { display: none; }
 /* a single-select question with previews: its options, and the focused one's preview beside them (below on a phone) */
 .question-options.previewed { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
 .choice-list { display: flex; flex-direction: column; gap: 8px; }
-.question-options.previewed .picked-send { justify-self: start; align-self: start; }
+.question-options.previewed .picked-row { justify-self: start; align-self: start; }
 /* every preview in one cell, so showing another moves nothing */
 .question-previews { display: grid; grid-template-columns: minmax(0, 1fr); }
 .question-figure { grid-area: 1 / 1; min-width: 0; margin: 0; visibility: hidden; }
@@ -460,6 +463,8 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .question-preview .copy-btn { display: none; }
 .question-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .question-custom { display: flex; gap: 8px; align-items: center; }
+/* sent now, a waiting message with attachments would cancel the question */
+body.asking #queued li[data-attached] .send-now { display: none; }
 .question-input, .sheet input {
   flex: 1; min-width: 0; min-height: 2rem; padding: 5px 10px; border-radius: var(--r-ctl);
   border: 1px solid var(--ctl-line); background: var(--white); color: var(--ink); font: inherit; outline: 2px solid transparent;
