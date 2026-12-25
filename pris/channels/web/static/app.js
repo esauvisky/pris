@@ -3740,6 +3740,7 @@ historySearch.title = `Search conversations (${MOD}+K)`;
 queueBtn.title = `Queue for when this turn ends (${MOD}+Shift+Enter)`;
 document.getElementById("send").title = `Send (Enter on one line, or ${MOD}+Enter)`;
 menuBtn.title = `Conversations (${MOD}+B)`;
+adminBtn.title = `Settings (${MOD}+,)`;
 document.getElementById("keys-btn").onclick = toggleShortcuts;
 document.getElementById("keys-close").onclick = toggleShortcuts;
 
@@ -3871,12 +3872,13 @@ document.getElementById("link-close").onclick = () => linkDialog.close();
 // ---------- clicks outside a dialog ----------
 
 // A click or a tap outside a dialog closes it, as Esc does; the name prompt stays, since nothing works without a
-// session. A .sheet has padding, where the dialog is a click's target too: outside means off its box. The press has to
-// start out there as well, or a selection dragged out of the dialog would close it.
+// session, and so does the link code, since closing it ends the wait for the bot. A .sheet has padding, where the
+// dialog is a click's target too: outside means off its box. The press has to start out there as well, or a selection
+// dragged out of the dialog would close it.
 let pressedOutside = null; // the dialog the last press started outside of; null: it started elsewhere
 
 function outsideSheet(e) {
-  if (!e.target.matches("dialog.sheet:not(#name-dialog)")) return false;
+  if (!e.target.matches("dialog.sheet:not(#name-dialog, #link-dialog)")) return false;
   const box = e.target.getBoundingClientRect();
   return e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
 }
