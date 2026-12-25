@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -25,13 +25,17 @@ from pris.core.runtime import (
     can_ask_aside,
     check_rewind,
     edit_answer,
+    enqueue,
     ensure_conv_dirs,
     follow,
     fork_conversation,
     is_running,
+    is_starting,
     load_event_images,
     notify_conversation,
+    queue_view,
     rewind_conversation,
+    send_queued,
     side_question,
     start_or_steer,
     stop_and_wait,
@@ -57,6 +61,7 @@ class ChatIn(BaseModel):
     message: str
     images: list[ImageIn] = Field(default=[], max_length=5)
     files: list[FileIn] = Field(default=[], max_length=10)
+    queue: bool = False  # waits for the running turn to end instead of steering it
 
 
 class AnswerIn(BaseModel):
@@ -279,7 +284,12 @@ def conversation(conversation_id: str, ident: WebIdentity = Depends(require_sess
     _owned(conversation_id, ident)
     # json.dumps escapes a lone surrogate (tool output can carry one); FastAPI's UTF-8 serialiser raises on it.
     events = [ev | {"seq": seq} for seq, ev in db.conversation_events_with_seq(conversation_id)]
-    body = {"events": events, "running": is_running(conversation_id)}
+    body = {
+        "events": events,
+        "running": is_running(conversation_id),
+        "queued": queue_view(conversation_id),
+        "starting": is_starting(conversation_id),
+    }
     return Response(json.dumps(body), media_type="application/json")
 
 
@@ -291,7 +301,7 @@ def conversation_stream(
 ) -> StreamingResponse:
     _owned(conversation_id, ident)
     # The 30 s ping keeps a proxy's idle read timeout from cutting the stream during a long tool call.
-    return _sse(follow(conversation_id, after, heartbeat=30))
+    return _sse(follow(conversation_id, after, heartbeat=30, queue=True))
 
 
 @web_app.get("/api/files/{conversation_id}/{kind}/{name}")
@@ -478,7 +488,7 @@ async def edit_message(
         if rewound.note:
             yield {"type": "notice", "text": rewound.note}
         yield {"type": "conversation", "id": conversation_id}
-        async for event in follow(conversation_id, started.after, heartbeat=30):
+        async for event in follow(conversation_id, started.after, heartbeat=30, queue=True):
             yield event
 
     return _sse(events())
@@ -504,6 +514,50 @@ async def rewrite_answer(
         raise HTTPException(409, str(e)) from e
 
 
+def _queued(conversation_id: str, queued_id: int, ident: WebIdentity) -> dict:
+    """The waiting message of the caller's conversation."""
+    _owned(conversation_id, ident)
+    queued = db.get_queued(queued_id)
+    if queued is None or queued["conversation_id"] != conversation_id:
+        raise HTTPException(404, "queued message not found")
+    return queued
+
+
+# async def: notify_conversation, and a turn a queued message starts, belong to the event loop.
+@web_app.delete("/api/conversations/{conversation_id}/queue/{queued_id}")
+async def remove_queued(conversation_id: str, queued_id: int, ident: WebIdentity = Depends(require_session)) -> dict:
+    queued = _queued(conversation_id, queued_id, ident)
+    db.delete_queued(queued_id)
+    notify_conversation(conversation_id)
+    # What was removed goes back to the page, which puts it in the composer to edit.
+    removed = {k: queued["user_event"][k] for k in ("text", "images", "files")}
+    return {"removed": removed, "items": queue_view(conversation_id)}
+
+
+@web_app.post("/api/conversations/{conversation_id}/queue/{queued_id}/send")
+async def send_queued_now(conversation_id: str, queued_id: int, ident: WebIdentity = Depends(require_session)) -> dict:
+    queued = _queued(conversation_id, queued_id, ident)
+    event = queued["user_event"]
+    # As a message typed now: while a question waits, plain text answers it.
+    if not event["images"] and not event["files"] and is_running(conversation_id):
+        pending_q = db.active_pending_question(conversation_id)
+        if pending_q is not None:
+            try:
+                db.answer_pending_question(pending_q["id"], event["text"])
+            except ValueError:
+                # Resolved concurrently on another surface; fall through to steer the running turn.
+                pass
+            else:
+                db.delete_queued(queued_id)
+                notify_conversation(conversation_id)
+                return {"items": queue_view(conversation_id), "steered": True}
+    # Waits, like a typed message, while another person's turn runs. None: removed, or sent by the queue meanwhile.
+    started = await send_queued(queued, send_now=True)
+    if started is None:
+        raise HTTPException(404, "queued message not found")
+    return {"items": queue_view(conversation_id), "steered": started.steered}
+
+
 @web_app.post("/api/questions/{question_id}/answer")
 async def answer_question(
     question_id: str,
@@ -526,7 +580,7 @@ async def answer_question(
 
 
 @web_app.post("/api/chat")
-async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> StreamingResponse:
+async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> Response:
     cfg = load_config()
     if cfg.web is None:
         raise RuntimeError("web is not configured")
@@ -534,6 +588,8 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
     chat_key = f"web:{actor.user_id}"
     if body.conversation_id is not None:
         _owned(body.conversation_id, ident)
+    elif body.queue:
+        raise HTTPException(400, "nothing to queue behind")
 
     # /fork [prompt] copies the conversation; the prompt and what is attached then go to the copy as a message.
     parsed = parse_command(body.message)
@@ -640,7 +696,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
                     if res.reply:
                         yield {"type": "notice", "text": res.reply}
                     yield {"type": "conversation", "id": turn.conversation_id}
-                    async for event in follow(turn.conversation_id, started.after, heartbeat=30):
+                    async for event in follow(turn.conversation_id, started.after, heartbeat=30, queue=True):
                         yield event
 
                 return _sse(turn_events())
@@ -667,7 +723,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
 
             return _sse(cmd_events())
 
-        if body.conversation_id is not None and is_running(body.conversation_id):
+        if body.conversation_id is not None and is_running(body.conversation_id) and not body.queue:
             pending_q = db.active_pending_question(body.conversation_id)
             if pending_q is not None:
                 answer = body.message.strip()
@@ -719,6 +775,20 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
 
     if fork:
         prompt = load_prompt("fork", text=prompt)
+    if body.queue:
+        # Read before the message is stored: a page whose turn has ended has to load the conversation again to
+        # follow the message, which goes at once.
+        idle = not is_running(conversation_id)
+        enqueue(
+            conversation_id,
+            source="web",
+            actor=actor,
+            chat_key=chat_key,
+            own_chat=True,
+            prompt=prompt,
+            user_event={"type": "user", "text": body.message, "images": stored, "files": files, "at": time.time()},
+        )
+        return JSONResponse({"items": queue_view(conversation_id), "idle": idle})
 
     # No chat_state row until the first command; model and effort are NULL until /model and /effort set them.
     # None means no override: the turn runs on the web channel's roles.
@@ -750,7 +820,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> S
         # A steered message is shown by the stream that already follows the running turn.
         if started.steered:
             return
-        async for event in follow(conversation_id, started.after, heartbeat=30):
+        async for event in follow(conversation_id, started.after, heartbeat=30, queue=True):
             yield event
 
     return _sse(events())

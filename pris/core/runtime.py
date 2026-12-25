@@ -6,11 +6,11 @@ import logging
 import shutil
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, naming, restart, skills
+from pris.core import brain, db, decision, naming, restart, skills, users
 from pris.core.agent import (
     Turn,
     cli_session_exists,
@@ -28,6 +28,7 @@ from pris.core.config import (
     SubagentProfile,
     TurnProfile,
     accepted_efforts,
+    load_config,
     load_prompt,
     model_efforts,
     snap_effort,
@@ -56,6 +57,10 @@ class Run:
         self.active_tasks: dict[str, dict] = {}
         # Live text deltas for a consumer that speaks the reply while it is generated. Never stored.
         self.delta_queues: list[asyncio.Queue] = []
+        # The delivery of the queued message that goes after this turn, and this turn's last event seq. Both are
+        # set when the turn ends with such a message waiting: followers must not read into the next turn.
+        self.next: asyncio.Task | None = None
+        self.end: int | None = None
 
     def notify(self) -> None:
         self.changed.set()
@@ -100,6 +105,15 @@ class RewoundTurn:
 RUNS: dict[str, Run] = {}
 # The /btw side questions being answered, each with the event that stops it. They are no turns: nothing in RUNS.
 _SIDE: dict[asyncio.Task, asyncio.Event] = {}
+
+# Shows the turn of a queued message on the channel it was written in, by channel. The web chat has none: its
+# page follows the conversation itself.
+queue_followers: dict[str, Callable[[dict, Started], Awaitable[None]]] = {}
+# The queue's deliveries that have not started their turn yet, by conversation.
+_starting: dict[str, asyncio.Task] = {}
+# The running queue_followers, awaited at shutdown.
+follower_tasks: set[asyncio.Task] = set()
+_queues_closed = False
 
 
 def ensure_conv_dirs(conversation_id: str) -> Path:
@@ -302,8 +316,128 @@ async def stop_turn(conversation_id: str) -> bool:
     return True
 
 
+def queue_view(conversation_id: str) -> list[dict]:
+    """What waits in the conversation, as the web chat lists it."""
+    return [
+        {"id": q["id"], "held": q["held"]} | {k: q["user_event"][k] for k in ("text", "images", "files")}
+        for q in db.queued_messages(conversation_id)
+    ]
+
+
+def is_starting(conversation_id: str) -> bool:
+    """True while the turn of a queued message is on its way."""
+    return conversation_id in _starting
+
+
+def queue_waits(conversation_id: str) -> bool:
+    """True when a message queued now has something to wait for: a running turn, or a message queued before it."""
+    return is_running(conversation_id) or db.next_queued(conversation_id) is not None
+
+
+def enqueue(
+    conversation_id: str, *, source: str, actor: Actor, chat_key: str, own_chat: bool, prompt: str, user_event: dict
+) -> None:
+    """Queues a message for when the running turn ends; with no turn running it goes at once."""
+    stored = user_event if prompt == user_event["text"] else user_event | {"prompt": prompt}
+    db.add_queued(
+        conversation_id,
+        user_id=actor.user_id,
+        source=source,
+        chat_key=chat_key,
+        own_chat=own_chat,
+        prompt=prompt,
+        user_event=stored,
+    )
+    notify_conversation(conversation_id)
+    if not is_running(conversation_id):
+        deliver_queue(conversation_id)
+
+
+async def send_queued(queued: dict, *, send_now: bool) -> Started | None:
+    """Gives a queued message to its conversation. send_now: like any message, it steers a running turn; else it
+    waits for the turn to end and starts its own. None: it was removed or held meanwhile and stays unsent."""
+    cfg = load_config()
+    conversation_id = queued["conversation_id"]
+    user_event = queued["user_event"] | {"at": time.time()}
+    st = db.get_chat_state(queued["chat_key"])
+    model = None if st is None else st["model"]
+    effort = None if st is None else st["effort"]
+    if not is_running(conversation_id):
+        effort = await decision.turn_effort(
+            cfg, queued["source"], conversation_id, user_event["text"], model=model, effort=effort
+        )
+    started = await start_or_steer(
+        cfg,
+        conversation_id,
+        source=queued["source"],
+        actor=users.actor_for_id(queued["user_id"]),
+        own_chat=queued["own_chat"],
+        prompt=queued["prompt"],
+        images=load_event_images(conversation_id, user_event["images"]),
+        user_event=user_event,
+        model=model,
+        effort=effort,
+        queued_id=queued["id"],
+        send_now=send_now,
+    )
+    if started is None:
+        return None
+    notify_conversation(conversation_id)
+    if queued["source"] != "web":
+        task = asyncio.create_task(queue_followers[queued["source"]](queued, started))
+        follower_tasks.add(task)
+        task.add_done_callback(follower_tasks.discard)
+        task.add_done_callback(_log_failure)
+    return started
+
+
+async def _start_queued(conversation_id: str) -> Run | None:
+    try:
+        while not _queues_closed and (queued := db.next_queued(conversation_id)) is not None:
+            if await send_queued(queued, send_now=False) is not None:
+                return RUNS[conversation_id]
+        return None
+    except Exception:
+        # Nothing would try again before the next turn: held, the messages say that they are not on their way.
+        db.hold_queue(conversation_id)
+        raise
+    finally:
+        del _starting[conversation_id]
+
+
+def deliver_queue(conversation_id: str) -> asyncio.Task | None:
+    """Starts the turn of the oldest waiting message, in the background. The task gives that turn's Run, or None
+    when nothing was sent. None instead of a task: nothing is due."""
+    if conversation_id in _starting:
+        return _starting[conversation_id]
+    if _queues_closed or db.next_queued(conversation_id) is None:
+        return None
+    # A turn that asked for a restart goes on after it (its continuation): what was queued goes after that.
+    request = restart.load_request()
+    if request is not None and request.conversation_id == conversation_id:
+        return None
+    task = _starting[conversation_id] = asyncio.create_task(_start_queued(conversation_id))
+    task.add_done_callback(_log_failure)
+    return task
+
+
+def resume_queues(skip: str | None) -> None:
+    """At startup: sends what a restart left waiting. skip: the conversation a continuation goes to first."""
+    for conversation_id in db.queued_conversations():
+        if conversation_id != skip:
+            deliver_queue(conversation_id)
+
+
+def close_queues() -> None:
+    """At shutdown: what waits stays in the table, for the next process."""
+    global _queues_closed
+    _queues_closed = True
+
+
 async def stop_and_wait(conversation_id: str) -> None:
     """Stops any running turn in conversation_id and waits until teardown removes it from RUNS."""
+    # The caller rewrites the history: no queued message may start a turn under it. Its own message releases them.
+    db.hold_queue(conversation_id)
     while (run := RUNS.get(conversation_id)) is not None:
         if not run.turn.finished and run.turn.failed is None:
             await stop_turn(conversation_id)
@@ -720,6 +854,13 @@ async def _drive(conversation_id: str, run: Run) -> None:
             finally:
                 db.mark_turn_done(conversation_id)
                 restart.notify_changed()
+                # A stop holds the queue: the person stopped the turn, so what goes next is theirs to say.
+                if run.stop_requested:
+                    db.hold_queue(conversation_id)
+                else:
+                    run.next = deliver_queue(conversation_id)
+                    if run.next is not None:
+                        run.end = db.event_count(conversation_id)
 
 
 async def start_or_steer(
@@ -736,14 +877,18 @@ async def start_or_steer(
     title: str | None = None,
     exclude_skills: tuple[str, ...] = (),
     own_chat: bool = False,
-) -> Started:
+    queued_id: int | None = None,
+    send_now: bool = False,
+) -> Started | None:
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. The turn runs on the roles its channel (`source`)
     picks; model and effort override the main agent's, None meaning this chat or job has no override.
     Each runs its effort snapped to the efforts its model accepts. A steered message does not change the running turn's.
     exclude_skills: skills the turn does not load (a skill eval's run without the skill).
     own_chat: the message was typed where only its author reads the answer (the web chat, a private Telegram chat).
-    Private MCP servers need it, so a caller that does not say it gets none of them."""
+    Private MCP servers need it, so a caller that does not say it gets none of them.
+    queued_id: the message comes off the queue (send_queued). Without send_now it never steers and waits for any
+    running turn; None is returned when it was removed or held during the wait."""
     channel = cfg.channels[source]
     role = cfg.models[channel.main.role]
     profile = TurnProfile(
@@ -803,13 +948,25 @@ async def start_or_steer(
     # An admin may write in somebody else's conversation, whose owner reads the answer.
     own_chat = own_chat and db.get_conversation(conversation_id)["user_id"] == actor.user_id
     while (run := RUNS.get(conversation_id)) is not None and (
-        run.turn.finished
+        (queued_id is not None and not send_now)
+        or run.turn.finished
         or run.turn.failed is not None
         or run.stop_requested
         or run.turn.actor != actor
         or run.turn.own_chat != own_chat
     ):
         await asyncio.wait({run.task})
+
+    # The queue's message is claimed here, with nothing awaited until the turn has it: one removed or taken back
+    # during a wait is not sent, and one that does not get this far stays in the table.
+    if queued_id is not None:
+        if _queues_closed and not send_now:
+            return None
+        if not db.claim_queued(queued_id, held_too=send_now):
+            return None
+    # A message the person sends releases what a stop held: it goes after this turn.
+    if queued_id is None or send_now:
+        db.release_queue(conversation_id)
 
     conv_dir = ensure_conv_dirs(conversation_id)
     out_before = {p.name: p.stat().st_mtime_ns for p in (conv_dir / "out").iterdir() if p.is_file()}
@@ -966,10 +1123,31 @@ async def stop_side_questions() -> None:
         await asyncio.wait(_SIDE)
 
 
-async def follow(conversation_id: str, after: int, heartbeat: float | None = None) -> AsyncIterator[dict]:
+async def _queued_turn(conversation_id: str, run: Run | None) -> Run | None:
+    """The turn of the queued message that goes after `run`; None when none starts now."""
+    # Nothing waits and nothing was sent: the caller ends without waiting for the CLI to close.
+    if db.next_queued(conversation_id) is None and (run is None or run.next is None):
+        return None
+    starting = None
+    if run is not None:
+        await asyncio.wait({run.task})
+        starting = run.next
+    # No turn to come after, or it ended with nothing due: a message queued since then has its own delivery.
+    if starting is None:
+        starting = _starting.get(conversation_id)
+    # Shielded: a page that goes away must not cancel the delivery it was waiting for.
+    return None if starting is None else await asyncio.shield(starting)
+
+
+async def follow(
+    conversation_id: str, after: int, heartbeat: float | None = None, queue: bool = False
+) -> AsyncIterator[dict]:
     """Yields the stored events with seq > after (each with its 'seq') as they arrive and ends after the
-    last one of the running turn. With a heartbeat, yields {"type": "ping"} after that many seconds without an event."""
+    last one of the running turn. With a heartbeat, yields {"type": "ping"} after that many seconds without an event.
+    With queue (the web chat), also yields {"type": "queue", "items": queue_view()} when what waits changes, and
+    goes on into the turns of the queued messages."""
     seen = after
+    shown: list[dict] = []
     pinned_run = RUNS.get(conversation_id)
     while True:
         # Sampled before the read: an event stored after the read sets this signal, so it is not missed.
@@ -978,10 +1156,25 @@ async def follow(conversation_id: str, after: int, heartbeat: float | None = Non
         running = pinned_run is not None and RUNS.get(conversation_id) is pinned_run and not pinned_run.turn.finished
         changed = pinned_run.changed if running else None
         for seq, event in db.conversation_events_with_seq(conversation_id, seen):
+            # A queued message's turn may already have stored events: they are read once it is the one followed.
+            if pinned_run is not None and not running and pinned_run.end is not None and seq > pinned_run.end:
+                break
             seen = seq
             yield event | {"seq": seq}
+        if queue and (items := queue_view(conversation_id)) != shown:
+            shown = items
+            yield {"type": "queue", "items": items}
         if not running:
-            return
+            if not queue:
+                return
+            next_run = await _queued_turn(conversation_id, pinned_run)
+            if next_run is None:
+                # A stop or a failed delivery may have held what waits while the turn was closing.
+                if (items := queue_view(conversation_id)) != shown:
+                    yield {"type": "queue", "items": items}
+                return
+            pinned_run = next_run
+            continue
         try:
             await asyncio.wait_for(changed.wait(), heartbeat)
         except TimeoutError:

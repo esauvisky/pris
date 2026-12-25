@@ -7,6 +7,8 @@ const tray = document.getElementById("tray");
 const menuBox = document.getElementById("commands");
 const attachBtn = document.getElementById("attach");
 const stopBtn = document.getElementById("stop");
+const queueBtn = document.getElementById("queue-btn");
+const queueList = document.getElementById("queued");
 const filesInput = document.getElementById("files");
 const historyList = document.getElementById("history");
 const historyFilters = document.getElementById("history-filters");
@@ -1578,6 +1580,120 @@ function detach() {
   syncComposer();
 }
 
+// The messages waiting for the running turn to end, above the composer. items: {id, text, images, files, held}.
+function renderQueue(items) {
+  queueList.replaceChildren(...items.map(queuedRow));
+  queueList.hidden = items.length === 0;
+  measureDock();
+}
+
+function queuedRow(item) {
+  const li = document.createElement("li");
+  const text = document.createElement("p");
+  text.className = "queued-text";
+  const attached = item.files.map((f) => f.name);
+  if (item.images.length > 0) attached.unshift(`${item.images.length} ${item.images.length === 1 ? "image" : "images"}`);
+  text.textContent = [item.text, attached.join(", ")].filter((part) => part !== "").join(" · ");
+  const meta = document.createElement("div");
+  meta.className = "queued-meta";
+  const when = document.createElement("span");
+  when.textContent = item.held ? "Held until your next message" : "Sends when this turn ends";
+  meta.append(when);
+  for (const [label, act] of [["Send now", sendQueued], ["Edit", editQueued], ["Remove", removeQueued]]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    btn.onclick = async () => {
+      for (const b of meta.querySelectorAll("button")) b.disabled = true;
+      await act(item);
+      for (const b of meta.querySelectorAll("button")) b.disabled = false;
+    };
+    meta.append(btn);
+  }
+  li.append(text, meta);
+  return li;
+}
+
+// The request on a waiting message. Null when the page has nothing more to do with the answer: the message was
+// sent or removed meanwhile (404: the conversation is loaded again), or another conversation is on screen.
+async function queueCall(item, method, action) {
+  const conversationId = current;
+  const r = await call(`/api/conversations/${conversationId}/queue/${item.id}${action}`, { method });
+  if (current !== conversationId) return null;
+  if (r.status === 404) { await openConversation(current); return null; }
+  if (!r.ok) throw new Error(`queue: HTTP ${r.status} ${await errorDetail(r)}`);
+  return r.json();
+}
+
+async function sendQueued(item) {
+  const data = await queueCall(item, "POST", "/send");
+  if (data === null) return;
+  renderQueue(data.items);
+  // A steered message shows in the stream this page follows; a turn of its own is loaded to be followed.
+  if (!data.steered || stream === null) await openConversation(current);
+}
+
+async function removeQueued(item) {
+  const data = await queueCall(item, "DELETE", "");
+  if (data !== null) renderQueue(data.items);
+  return data;
+}
+
+// Takes a waiting message back into the composer, ahead of what is typed there, with its attachments.
+async function editQueued(item) {
+  const held = (kind) => attachments.filter((a) => a.kind === kind).length;
+  if (held("image") + item.images.length > MAX_IMAGES || held("file") + item.files.length > MAX_FILES) {
+    renderTray(true);
+    return;
+  }
+  const data = await removeQueued(item);
+  if (data === null) return;
+  const { text, images, files } = data.removed;
+  input.value = [text, input.value].filter((part) => part !== "").join("\n");
+  saveDraft();
+  syncMenu();
+  fitInput();
+  input.focus();
+  const upload = async (stored, name) => {
+    const r = await call(fileUrl("uploads", stored));
+    if (!r.ok) throw new Error(`upload ${stored}: HTTP ${r.status}`);
+    const blob = await r.blob();
+    return { ...(await readFile(new File([blob], name))), type: blob.type };
+  };
+  const taken = await Promise.all([
+    ...images.map(async (stored) => {
+      const { type, data: base64 } = await upload(stored, stored);
+      return { kind: "image", media_type: type, data: base64, url: `data:${type};base64,${base64}` };
+    }),
+    ...files.map(async (file) => {
+      const { kind, name, data: base64 } = await upload(file.stored, file.name);
+      return { kind, name, data: base64 };
+    }),
+  ]);
+  attachments.push(...taken);
+  renderTray(false);
+}
+
+// Holds a message on the server for when the running turn ends.
+async function queueMessage(question, images, files) {
+  const turn = stream.turn;
+  const conversationId = current;
+  const r = await call("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_id: conversationId, message: question, images, files, queue: true }),
+  });
+  if (!r.ok) {
+    turn.fail(`Request failed (HTTP ${r.status})`, await errorDetail(r));
+    return;
+  }
+  const { items, idle } = await r.json();
+  if (current !== conversationId) return;
+  renderQueue(items);
+  // The turn had ended when the message arrived: it goes at once, and the page loads to follow it.
+  if (idle) await openConversation(current);
+}
+
 // Feeds an SSE response into the running turn until the response ends or its connection drops. A user
 // event after the turn's own is a message that steered it: it opens the next turn. A ping only keeps
 // the connection open.
@@ -1600,6 +1716,7 @@ async function follow(r, mine) {
       const ev = JSON.parse(buffer.slice(0, i).replace(/^data: /, ""));
       buffer = buffer.slice(i + 2);
       if (ev.type === "ping") continue;
+      if (ev.type === "queue") { renderQueue(ev.items); continue; }
       if (ev.type === "conversation") {
         // A command moved this chat to another conversation (/new, /resume): the thread still holds the
         // previous one's turns, whose seqs mean nothing there. Show the new one instead of this response.
@@ -1907,13 +2024,14 @@ async function openConversation(id) {
   // 404: not this person's conversation (a link from somebody else, or one from before a sign-out).
   if (r.status === 404) { reset(); return; }
   if (!r.ok) throw new Error(`conversation ${id}: HTTP ${r.status}`);
-  const { events, running } = await r.json();
+  const { events, running, queued, starting } = await r.json();
   if (opening !== id) return; // another conversation, or a new chat, was asked for meanwhile
   opening = null;
   editingTurn = null;
   detach();
   setConversation(id);
   restoreDraft();
+  renderQueue(queued);
   thread.replaceChildren();
   const lastQuestion = events.findLastIndex((ev) => ev.type === "user");
   let turn = null;
@@ -1929,8 +2047,9 @@ async function openConversation(id) {
   transition(() => setEmpty(false));
   // A conversation row may exist with zero stored events (for instance if a process died before writing the first event).
   if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
-  if (!running || turn === null) {
-    if (turn !== null) turn.abandon();
+  // starting: a queued message's turn is on its way, and the stream brings it.
+  if (!running && turn !== null) turn.abandon();
+  if ((!running && !starting) || turn === null) {
     setBusy(false);
     return;
   }
@@ -1951,6 +2070,7 @@ function reset() {
   setConversation(null);
   setBusy(false);
   thread.replaceChildren();
+  renderQueue([]);
   closeNav();
   transition(() => setEmpty(true));
   restoreDraft();
@@ -2668,6 +2788,7 @@ form.onsubmit = (e) => {
   const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
   if (!busy || stream === null) ask(q, images, files);
   else if (isCommand || FORK_RE.test(q)) command(q, images, files); // /fork never steers the running turn
+  else if (e.submitter === queueBtn) queueMessage(q, images, files);
   else if (images.length === 0 && files.length === 0 && pendingQid !== null) submitQuestionAnswer(pendingQid, q, stream.turn);
   else steer(q, images, files);
   input.focus();
@@ -2694,6 +2815,12 @@ form.ondrop = (e) => {
   attach([...e.dataTransfer.files]);
 };
 input.onkeydown = (e) => {
+  // Queue shows with Stop (style.css): while a turn runs in a conversation.
+  if (e.key === "Enter" && e.shiftKey && (e.ctrlKey || e.metaKey) && !stopBtn.hidden) {
+    e.preventDefault();
+    form.requestSubmit(queueBtn);
+    return;
+  }
   const enter = e.key === "Enter" && !e.shiftKey && !e.isComposing;
   // The open completion menu takes the keys that move in it, pick from it and close it.
   if (menu.length > 0) {
@@ -3046,6 +3173,7 @@ function toggleShortcuts() {
 const SHORTCUTS = [
   { keys: ["Enter"], label: "Send message" },
   { keys: ["Shift", "Enter"], label: "New line" },
+  { keys: [MOD, "Shift", "Enter"], label: "Queue message (while a turn runs)" },
   {
     keys: [MOD, "K"], label: "Search conversations (Esc clears, then back to message)",
     match: (e) => modMatch(e, "k"), run: searchConversations,

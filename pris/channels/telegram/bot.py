@@ -72,10 +72,13 @@ from pris.core.runtime import (
     check_rewind,
     collect_turn_output,
     ensure_conv_dirs,
+    enqueue,
     fork_conversation,
     is_running,
     load_event_images,
     notify_conversation,
+    queue_followers,
+    queue_waits,
     rewind_conversation,
     side_question,
     start_or_steer,
@@ -138,7 +141,7 @@ def _all_refusal(topics_on: bool, msg: Message, cmd: str) -> str | None:
     no session of its own to stop or retry. None for any other command or place."""
     if not _opens_topic(topics_on, msg):
         return None
-    if cmd in ("stop", "retry", "btw", "fork"):
+    if cmd in ("stop", "retry", "btw", "fork", "queue"):
         return f"turns run in topics here: send /{cmd} in the topic."
     return None
 
@@ -284,6 +287,26 @@ async def _edit_question_msg(bot: Bot, qid: str, status: str, answer: str | None
         # The answer is already recorded in SQLite; editing can fail if the user deleted the prompt message
         # or Telegram rejects a redundant edit after a concurrent surface update.
         log.exception("Failed to edit question %s", qid)
+
+
+def _queue_message(text: str) -> str | None:
+    """The message of a "/queue <message>" typed as a text or a caption ("" for a bare /queue); None otherwise."""
+    parsed = parse_command(text)
+    return parsed[1] if parsed is not None and parsed[0] == "queue" else None
+
+
+def _queue_list(queued: list[dict]) -> tuple[str, InlineKeyboardMarkup | None]:
+    """What /queue alone answers: the waiting messages, numbered, with a button to remove each."""
+    if not queued:
+        return "nothing queued.", None
+    lines = []
+    for n, q in enumerate(queued, start=1):
+        # Cut so that the list stays one message however much waits.
+        line = f"{n}. {clip(q['user_event']['text'], max(40, (MAX_TG_LEN - 200) // len(queued) - 40))}"
+        lines.append(line + (" (held until your next message)" if q["held"] else ""))
+    buttons = [InlineKeyboardButton(text=f"Remove {n}", callback_data=f"unq:{q['id']}") for n, q in enumerate(queued, start=1)]
+    rows = [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
+    return clip("\n".join(["queued:", *lines]), MAX_TG_LEN), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _topic_id(msg: Message) -> int | None:
@@ -760,6 +783,37 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         finally:
             _collecting[fork_id] -= 1
 
+    def _chat_queue(ck: str) -> list[dict]:
+        st = db.get_chat_state(ck)
+        return db.chat_queued_messages(ck, None if st is None else st["active_conversation_id"])
+
+    async def _show_queued(queued: dict, started: Started) -> None:
+        """Shows the turn of a message queued in Telegram, in the chat it was typed in."""
+        ck = queued["chat_key"]
+        chat_id, _, topic = ck.partition(":")
+        session_number = db.ensure_chat_session(ck, started.conversation_id)
+        # "Send now" in the web chat steered it into a turn that a handler already shows.
+        if started.steered and _collecting[started.conversation_id] > 0:
+            return
+        _collecting[started.conversation_id] += 1
+        try:
+            await deliver_turn_to_chat(
+                bot,
+                load_config(),
+                int(chat_id),
+                int(topic) if topic else None,
+                started,
+                reply_to=queued["user_event"]["tg_message_id"],
+                session_number=session_number,
+                new_session=False,
+                # Sent some time after the message: the answer replies to it.
+                switched_session=True,
+            )
+        finally:
+            _collecting[started.conversation_id] -= 1
+
+    queue_followers["telegram"] = _show_queued
+
     async def _deliver_turn(
         cur_cfg: Config,
         msg: Message,
@@ -847,6 +901,13 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             return
         if cmd == "fork":
             await _fork(cur_cfg, msg, user, args)
+            return
+        if cmd == "queue":
+            if args:
+                await handle_message(msg)
+                return
+            listing, markup = _queue_list(_chat_queue(ck))
+            await reply_plain(bot, msg, listing, reply_markup=markup)
             return
         if cmd == "resume":
             actor = users.actor_for_user(user)
@@ -1049,6 +1110,30 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         await callback.answer()
 
 
+    @dp.callback_query(F.data.startswith("unq:"))
+    async def handle_unqueue_callback(callback: CallbackQuery) -> None:
+        if _allowed_user(callback.from_user) is None:
+            await callback.answer()
+            return
+        # Bot API may deliver an InaccessibleMessage or None if the original message is too old or deleted.
+        if not isinstance(callback.message, Message):
+            await callback.answer("message unavailable.", show_alert=True)
+            return
+        msg = callback.message
+        ck = _chat_key(msg)
+        queued_id = int(callback.data.removeprefix("unq:"))
+        # Only what this chat lists can be removed from it. Gone: sent or removed since the list was made.
+        found = next((q for q in _chat_queue(ck) if q["id"] == queued_id), None)
+        if found is not None:
+            db.delete_queued(queued_id)
+            notify_conversation(found["conversation_id"])
+        listing, markup = _queue_list(_chat_queue(ck))
+        if listing != msg.text or markup != msg.reply_markup:
+            await send_api(bot, EditMessageText(
+                chat_id=msg.chat.id, message_id=msg.message_id, text=listing, reply_markup=markup,
+            ))
+        await callback.answer("removed." if found is not None else "not queued anymore.")
+
     @dp.callback_query(F.data.startswith("cmd:"))
     async def handle_callback(callback: CallbackQuery) -> None:
         cur_cfg = load_config()
@@ -1183,6 +1268,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 text = msg.caption.strip()
             else:
                 text = ""
+            # "/queue <message>" waits for the running turn to end instead of steering it.
+            queue_message = _queue_message(text)
+            if queue_message is not None:
+                text = queue_message
             # What the person wrote or spoke, without the stand-in text of a bare photo or file.
             said = text
             images: list[dict] = []
@@ -1258,7 +1347,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 await send_api(bot, msg.answer("empty audio transcript."))
                 return
 
-            if not images and not attached_files and conv_id is not None and is_running(conv_id):
+            if queue_message is None and not images and not attached_files and conv_id is not None and is_running(conv_id):
                 pending_q = db.active_pending_question(conv_id)
                 if pending_q is not None:
                     try:
@@ -1271,15 +1360,40 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         await _edit_question_msg(bot, pending_q["id"], "answered", text)
                         return
 
+            quoted = _quoted(msg)
+            prompt = _wrap_telegram_prompt(msg.chat.type, user, text, attached_files, quoted)
+            user_event = {
+                "type": "user",
+                "text": text,
+                "images": image_names,
+                "files": event_files,
+                "at": time.time(),
+                "tg_message_id": msg.message_id,
+            } | ({"quoted": quoted} if quoted else {})
+            # With nothing to wait for, a /queue message goes as any other does.
+            if queue_message is not None and queue_waits(conversation_id):
+                db.set_chat_state(ck, active_conversation_id=conversation_id)
+                db.add_telegram_message(ck, msg.message_id, conversation_id)
+                for transcript_msg_id in transcript_msg_ids:
+                    db.add_telegram_message(ck, transcript_msg_id, conversation_id)
+                enqueue(
+                    conversation_id,
+                    source="telegram",
+                    actor=users.actor_for_user(user),
+                    chat_key=ck,
+                    own_chat=msg.chat.type == "private",
+                    prompt=prompt,
+                    user_event=user_event,
+                )
+                await reply_plain(bot, msg, "queued. /queue lists what waits.")
+                return
+
             # A message that starts a turn may get its effort from the decision model; one steered into a
             # running turn keeps that turn's, and a chat's /effort override always wins.
             if not is_running(conversation_id):
                 effort = await decision.turn_effort(
                     cur_cfg, "telegram", None if new_session else conversation_id, said if said else text, model=model, effort=effort
                 )
-
-            quoted = _quoted(msg)
-            prompt = _wrap_telegram_prompt(msg.chat.type, user, text, attached_files, quoted)
             explicit_title = topic_row["name"][:120] if topic_row is not None and topic_row["name"] else None
             # A message typed in "All" opens a topic: the turn and its answer go there, and the message is recorded
             # under the topic's key, so a restart or an edit of it finds the topic. Only All's overrides are cleared.
@@ -1297,14 +1411,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 own_chat=msg.chat.type == "private",
                 prompt=prompt,
                 images=images,
-                user_event={
-                    "type": "user",
-                    "text": text,
-                    "images": image_names,
-                    "files": event_files,
-                    "at": time.time(),
-                    "tg_message_id": msg.message_id,
-                } | ({"quoted": quoted} if quoted else {}),
+                user_event=user_event,
                 model=model,
                 effort=effort,
                 title=explicit_title,
@@ -1353,6 +1460,15 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             await reply_plain(bot, msg, "cannot edit a voice or audio message.")
             return
         raw_text = msg.text.strip() if msg.text is not None else (msg.caption.strip() if msg.caption is not None else "")
+        queue_message = _queue_message(raw_text)
+        if queue_message is not None:
+            raw_text = queue_message
+        for q in db.queued_messages(conversation_id):
+            # Only a message typed in Telegram has tg_message_id.
+            if q["source"] == "telegram" and q["user_event"]["tg_message_id"] == msg.message_id:
+                if raw_text != q["user_event"]["text"]:
+                    await reply_plain(bot, msg, "cannot edit a queued message: remove it with /queue and send it again.")
+                return
         started: Started | None = None
         session_number = 0
         async with chat_locks.setdefault(ck, asyncio.Lock()):
@@ -1452,7 +1568,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
 
 
 async def setup_bot_commands(bot: Bot, cfg: Config) -> None:
-    await bot.set_my_commands([BotCommand(command=name, description=desc) for name, desc in KNOWN_COMMANDS])
+    commands = [BotCommand(command=name, description=desc) for name, desc in KNOWN_COMMANDS]
+    # Telegram only: the web chat has a Queue button instead.
+    commands.append(BotCommand(command="queue", description="Queue a message, or list what waits"))
+    await bot.set_my_commands(commands)
     if cfg.telegram is not None:
         topics = cfg.telegram.topics
         await send_api(

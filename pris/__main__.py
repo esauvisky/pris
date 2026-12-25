@@ -15,7 +15,7 @@ async def main() -> None:
 
     from pris.channels.cron import reflection_loop
     from pris.channels.skill_eval import eval_loop
-    from pris.core import brain, db, restart, skills, status, users
+    from pris.core import brain, db, restart, runtime, skills, status, users
     from pris.core.config import CHANNELS, load_config
     from pris.core.runtime import (
         RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer, stop_side_questions,
@@ -344,9 +344,19 @@ async def main() -> None:
     ):
         tasks.append(asyncio.create_task(_run_continuation(pending_continuation), name="continuation"))
 
+    async def _resume_queues() -> None:
+        # A queued Telegram message is shown in its chat, which needs the bot set up.
+        if telegram_setup is not None:
+            await asyncio.wait({telegram_setup})
+        if not stop_event.is_set():
+            runtime.resume_queues(None if pending_continuation is None else pending_continuation.conversation_id)
+
+    tasks.append(asyncio.create_task(_resume_queues(), name="queues"))
+
     async def _watch_stop() -> None:
         await stop_event.wait()
         log.info("Shutting down pris...")
+        runtime.close_queues()
         for server in servers:
             server.should_exit = True
         await stop_side_questions()
@@ -417,6 +427,8 @@ async def main() -> None:
                 break
         if stop_polling_task is not None:
             await stop_polling_task
+        # Telegram answers of queued messages, sent before the bot's session closes.
+        await asyncio.gather(*runtime.follower_tasks, return_exceptions=True)
         if late_answers is not None:
             await asyncio.gather(*late_answers, return_exceptions=True)
         if webhook_tasks is not None:

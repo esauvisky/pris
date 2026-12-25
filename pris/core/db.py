@@ -94,6 +94,21 @@ CREATE TABLE IF NOT EXISTS active_turns (
     started_at      REAL NOT NULL
 );
 
+-- Messages that wait for the running turn to end (runtime.deliver_queue), oldest first. held: the person stopped
+-- the turn, so they wait until the conversation gets another message.
+CREATE TABLE IF NOT EXISTS queued_messages (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,  -- never reused: an old Remove button names no other message
+    conversation_id TEXT NOT NULL REFERENCES conversations (id),
+    user_id         TEXT NOT NULL,      -- who wrote it: its turn runs as them
+    source          TEXT NOT NULL,      -- web | telegram: where it was written, and where its turn is shown
+    chat_key        TEXT NOT NULL,      -- Telegram chat_key or "web:<user_id>"
+    own_chat        INTEGER NOT NULL,   -- start_or_steer's own_chat
+    prompt          TEXT NOT NULL,
+    user_event      TEXT NOT NULL,      -- JSON
+    held            INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS queued_messages_conversation ON queued_messages (conversation_id, id);
+
 CREATE TABLE IF NOT EXISTS pending_questions (
     id              TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations (id),
@@ -1153,6 +1168,69 @@ def mark_cron_ran(job: dict, status: str) -> None:
         "UPDATE cron_jobs SET enabled = 0, last_run_at = ?, last_status = ?, next_run_at = NULL WHERE id = ?",
         (now, status, job["id"]),
     )
+
+
+def _queued(row: sqlite3.Row) -> dict:
+    return dict(row) | {"own_chat": bool(row["own_chat"]), "held": bool(row["held"]), "user_event": json.loads(row["user_event"])}
+
+
+def add_queued(
+    conversation_id: str, *, user_id: str, source: str, chat_key: str, own_chat: bool, prompt: str, user_event: dict
+) -> None:
+    _conn.execute(
+        "INSERT INTO queued_messages (conversation_id, user_id, source, chat_key, own_chat, prompt, user_event) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (conversation_id, user_id, source, chat_key, own_chat, prompt, json.dumps(user_event)),
+    )
+
+
+def queued_messages(conversation_id: str) -> list[dict]:
+    rows = _conn.execute("SELECT * FROM queued_messages WHERE conversation_id = ? ORDER BY id", (conversation_id,))
+    return [_queued(r) for r in rows.fetchall()]
+
+
+def chat_queued_messages(chat_key: str, conversation_id: str | None) -> list[dict]:
+    """What waits that was written in this chat, or in the chat's active conversation from anywhere."""
+    rows = _conn.execute(
+        "SELECT * FROM queued_messages WHERE chat_key = ? OR conversation_id = ? ORDER BY id", (chat_key, conversation_id)
+    )
+    return [_queued(r) for r in rows.fetchall()]
+
+
+def get_queued(queued_id: int) -> dict | None:
+    row = _conn.execute("SELECT * FROM queued_messages WHERE id = ?", (queued_id,)).fetchone()
+    return None if row is None else _queued(row)
+
+
+def next_queued(conversation_id: str) -> dict | None:
+    """The message that goes when the running turn ends; None when nothing waits or what waits is held."""
+    row = _conn.execute(
+        "SELECT * FROM queued_messages WHERE conversation_id = ? AND held = 0 ORDER BY id LIMIT 1", (conversation_id,)
+    ).fetchone()
+    return None if row is None else _queued(row)
+
+
+def queued_conversations() -> list[str]:
+    rows = _conn.execute("SELECT DISTINCT conversation_id FROM queued_messages WHERE held = 0").fetchall()
+    return [r["conversation_id"] for r in rows]
+
+
+def claim_queued(queued_id: int, *, held_too: bool) -> bool:
+    """Takes a message off the queue to give it to a turn. False when it is gone, or held and held_too is not set."""
+    cur = _conn.execute("DELETE FROM queued_messages WHERE id = ? AND held <= ?", (queued_id, int(held_too)))
+    return cur.rowcount == 1
+
+
+def delete_queued(queued_id: int) -> None:
+    _conn.execute("DELETE FROM queued_messages WHERE id = ?", (queued_id,))
+
+
+def hold_queue(conversation_id: str) -> None:
+    _conn.execute("UPDATE queued_messages SET held = 1 WHERE conversation_id = ?", (conversation_id,))
+
+
+def release_queue(conversation_id: str) -> None:
+    _conn.execute("UPDATE queued_messages SET held = 0 WHERE conversation_id = ?", (conversation_id,))
 
 
 def mark_turn_running(conversation_id: str) -> None:

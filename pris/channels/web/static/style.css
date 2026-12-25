@@ -205,6 +205,26 @@ body:not(.empty) #dock {
 #stop.escalate { border-color: var(--err-line); background: var(--err-bg); color: var(--err-ink); }
 #stop svg { width: 15px; height: 15px; }
 
+/* Queue stands with Stop: only while a turn runs */
+#queue-btn {
+  flex: none; height: 2.375rem; padding: 0 13px; border: 1px solid var(--ctl-line); border-radius: var(--r-ctl);
+  background: var(--white); color: var(--ink); font-size: .875rem; font-weight: 600;
+  transition: background-color .15s var(--ease-out), border-color .15s var(--ease-out);
+}
+#stop[hidden] + #queue-btn { display: none; }
+
+/* what waits for the turn to end, above the composer: dashed, since it has not been sent */
+#queued {
+  width: min(var(--column), 100% - 2.5rem); margin: 0 auto 8px; padding: 0; list-style: none;
+  display: grid; gap: 6px; max-height: 30vh; overflow-y: auto;
+}
+#queued li { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); }
+.queued-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.queued-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 14px; font-size: .8125rem; font-style: italic; color: var(--muted); }
+.queued-meta span { margin-right: auto; }
+.queued-meta button { border: 0; background: none; padding: 2px 0; color: var(--ink); font-size: .8125rem; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; }
+.queued-meta button:disabled { opacity: .45; cursor: default; }
+
 #readonly-note {
   width: min(var(--column), 100% - 2.5rem); margin: 0 auto; padding: 10px 16px; border-radius: var(--r-panel);
   background: var(--white); border: 1px solid var(--rule); color: var(--ink-soft); font-style: italic; text-align: center;
@@ -643,7 +663,8 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   .turn > summary:hover .when { color: var(--ink-soft); }
   .turn > summary:hover .edit-btn, .turn > summary:focus-within .edit-btn, .edit-btn:focus-visible { opacity: 1; }
   .shots a:hover img { box-shadow: 0 0 0 1px var(--ink); }
-  .steps-toggle:hover { text-decoration-color: var(--ink); }
+  .steps-toggle:hover, .queued-meta button:hover:not(:disabled) { text-decoration-color: var(--ink); }
+  #queue-btn:hover { background: var(--d1); border-color: var(--ink); }
 }
 
 ::view-transition-group(composer) { animation-duration: .55s; animation-timing-function: var(--ease-out); }
@@ -658,7 +679,11 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   #intro h2 { font-size: 2.125rem; }
 }
 @media (max-width: 600px) {
-  main, #composer { width: calc(100% - 1.5rem); }
+  main, #composer, #queued { width: calc(100% - 1.5rem); }
+  /* with Queue and Stop beside it the field would be too narrow: it takes a row of its own while a turn runs */
+  #composer:has(#stop:not([hidden])) #input { order: -1; flex: 0 0 100%; }
+  #composer:has(#stop:not([hidden])) #stop { margin-left: auto; }
+  #commands, #tray { order: -2; }
   .turn > summary { padding: 10px 14px; gap: 8px; }
   .edit-form { padding: 12px 14px; }
   .edit-hint { flex: 1 0 100%; }
@@ -678,6 +703,8 @@ body.busy .edit-answer, .turn.editing-answer .turn-foot .edit-answer { display: 
   .filter-chip { min-width: 44px; min-height: 40px; }
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
   .steps-toggle, .edit-answer { padding: 11px 0; }
+  #queue-btn { height: 44px; }
+  .queued-meta button { min-height: 44px; min-width: 44px; }
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }
   #btw-input { padding-block: 10px; }
