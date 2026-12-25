@@ -405,11 +405,13 @@ def mark_conversation_read(conversation_id: str, body: ReadIn, ident: WebIdentit
 def _with_state(rows: list[dict]) -> list[dict]:
     """Adds each conversation's state for the rail: needs_you (a question waits for an answer), running (a turn
     is working) or idle. `question` is the one the rail can answer in place, else None. `waiting_since` is when the
-    oldest waiting question was asked, `activity` what a running turn is doing (runtime.running_activity)."""
+    oldest waiting question was asked, `activity` what a running turn is doing (runtime.running_activity), `agents`
+    the subagents and workflow runs its last or running turn started."""
     waiting: dict[str, list[dict]] = {}
     for q in db.list_pending_questions():
         waiting.setdefault(q["conversation_id"], []).append(q)
     forked = db.forked_ids()
+    agents = db.list_agents([row["id"] for row in rows])
 
     def with_state(row: dict) -> dict:
         asked = waiting.get(row["id"], [])
@@ -420,6 +422,7 @@ def _with_state(rows: list[dict]) -> list[dict]:
             "waiting_since": asked[0]["created_at"] if asked else None,
             "activity": activity,
             "fork": row["id"] in forked,
+            "agents": agents.get(row["id"], []),
         }
 
     return [with_state(row) for row in rows]
@@ -538,6 +541,16 @@ def conversation_workflow_agent(conversation_id: str, run_id: str, agent_id: str
     if data is None:
         raise HTTPException(404, f"workflow agent not found: {agent_id}")
     return Response(json.dumps(data), media_type="application/json")
+
+
+@web_app.get("/api/conversations/{conversation_id}/agents/{task_id}")
+def conversation_subagent(conversation_id: str, task_id: str, ident: WebIdentity = Depends(require_session)) -> dict:
+    """A subagent of the conversation's last or running turn, with what it did so far."""
+    _owned(conversation_id, ident)
+    agent = db.get_agent(conversation_id, task_id)
+    if agent is None or agent["kind"] != "subagent":
+        raise HTTPException(404, f"subagent not found: {task_id}")
+    return {"state": agent["state"], "events": workflows.read_subagent(task_id), "result": None}
 
 
 @web_app.post("/api/conversations/{conversation_id}/stop", status_code=204)

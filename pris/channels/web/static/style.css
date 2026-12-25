@@ -86,6 +86,17 @@ html { overscroll-behavior-y: contain; }
 #history .star { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); width: 28px; height: 28px; padding: 0; place-items: center; }
 #history button[aria-current="true"] + .star { color: var(--white); }
 #history .history-row:has(> .rail-answer) > .star { top: 22px; } /* level with the title, not with the answer below it */
+/* the subagents and workflow runs of a conversation's last turn, under its row: at work with a pulse, else grey */
+#history .rail-agents { display: grid; gap: 1px; margin: 0 0 4px 12px; padding-left: 6px; border-left: 1px solid var(--coast-line); }
+#history .rail-agents[hidden] { display: none; }
+#history .rail-agents button { min-width: 0; padding: 4px 8px; }
+#history .rail-agents [data-nested] { margin-left: 12px; }
+#history .rail-agent .t { font-size: .84375rem; }
+#history .rail-agent .d { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#history .rail-agent:not([data-agent="running"]) .t { color: var(--coast-ink); }
+#history .rail-agent[data-agent="running"] .d::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; animation: rail-pulse 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { #history .rail-agent[data-agent="running"] .d::before { animation: none; } }
+#history .rail-more { width: auto; justify-self: start; font-size: .78rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 /* new replies: a dot, the words and a heavier title on the row; the filter by the search */
 #history button[data-unread] .t { font-weight: 700; }
 .unread-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }

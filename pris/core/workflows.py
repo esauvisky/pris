@@ -283,18 +283,10 @@ def _tool_result_text(content: object) -> str:
     return "" if content is None else str(content)
 
 
-def read_workflow_agent(session_dir: Path, run_id: str, agent_id: str) -> dict | None:
-    if not is_valid_run_id(run_id):
-        raise ValueError(f"invalid workflow run id: {run_id}")
-    if not is_valid_agent_id(agent_id):
-        raise ValueError(f"invalid workflow agent id: {agent_id}")
-    subagent_dir = session_dir / "subagents" / "workflows" / run_id
-    transcript_path = subagent_dir / f"agent-{agent_id}.jsonl"
-    if not transcript_path.is_file():
-        return None
-
+def _read_transcript(path: Path) -> list[dict]:
+    """The prompts, texts, thoughts, tool calls and results of an agent's transcript."""
     events: list[dict] = []
-    for line in transcript_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line:
             continue
         row = json.loads(line)
@@ -350,7 +342,20 @@ def read_workflow_agent(session_dir: Path, run_id: str, agent_id: str) -> dict |
                             "input": block.get("input") if isinstance(block.get("input"), dict) else {},
                             "timestamp": ts,
                         })
+    return events
 
+
+def read_workflow_agent(session_dir: Path, run_id: str, agent_id: str) -> dict | None:
+    if not is_valid_run_id(run_id):
+        raise ValueError(f"invalid workflow run id: {run_id}")
+    if not is_valid_agent_id(agent_id):
+        raise ValueError(f"invalid workflow agent id: {agent_id}")
+    subagent_dir = session_dir / "subagents" / "workflows" / run_id
+    transcript_path = subagent_dir / f"agent-{agent_id}.jsonl"
+    if not transcript_path.is_file():
+        return None
+
+    events = _read_transcript(transcript_path)
     journal = _read_journal(subagent_dir)
     result_val = None
     for entry in reversed(journal):
@@ -364,3 +369,26 @@ def read_workflow_agent(session_dir: Path, run_id: str, agent_id: str) -> dict |
         "result": result_val,
         "events": events,
     }
+
+
+def _subagent_file(agent_id: str, suffix: str) -> Path | None:
+    """A file the CLI keeps of a subagent, under the session that started it: a rewind or a fork changes the
+    conversation's session. None until the CLI has written it."""
+    if not is_valid_agent_id(agent_id):
+        raise ValueError(f"invalid agent id: {agent_id}")
+    return next(_projects_root().glob(f"*/*/subagents/agent-{agent_id}{suffix}"), None)
+
+
+def read_subagent(agent_id: str) -> list[dict]:
+    """The transcript of a subagent, as of read_workflow_agent. Empty until it has said something."""
+    path = _subagent_file(agent_id, ".jsonl")
+    return [] if path is None else _read_transcript(path)
+
+
+def subagent_model(agent_id: str) -> str | None:
+    """The model a subagent runs on. None until the CLI has noted it."""
+    path = _subagent_file(agent_id, ".meta.json")
+    if path is None:
+        return None
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    return meta["model"] if "model" in meta else None

@@ -3975,6 +3975,127 @@ function conversationItem(drawn, c, open) {
   return li;
 }
 
+// A conversation's row, then its subagents and workflow runs, if its last turn started any.
+function conversationItems(drawn, c, open) {
+  const items = [conversationItem(drawn, c, open)];
+  if (c.agents.length === 0) return items;
+  const more = [c.id, ...c.agents.map((a) => `${c.id}/${a.task_id}`)].filter((key) => railMore.has(key));
+  const li = railItem(drawn, `agents:${c.id}`, [c.agents, more], () => railAgents(c));
+  li.hidden = !open;
+  return [...items, li];
+}
+
+const AGENTS_SHOWN = 5; // under a conversation or a workflow run, before the rest folds into "more"
+const railMore = new Set(); // the conversations and workflow runs that show all of theirs
+const AGENT_STATES = { running: "working", done: "finished", failed: "failed", stopped: "stopped" };
+
+function railAgents(c) {
+  const li = document.createElement("li");
+  li.className = "rail-agents";
+  const list = (key, items, draw) => {
+    for (const item of railMore.has(key) ? items : items.slice(0, AGENTS_SHOWN)) draw(item);
+    if (items.length <= AGENTS_SHOWN) return;
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "rail-more";
+    more.dataset.focus = `more:${key}`;
+    more.textContent = railMore.has(key) ? "Show fewer" : `${items.length - AGENTS_SHOWN} more`;
+    more.onclick = () => {
+      if (!railMore.delete(key)) railMore.add(key);
+      drawHistory();
+    };
+    if (key !== c.id) more.dataset.nested = "";
+    li.append(more);
+  };
+  list(c.id, c.agents, (a) => {
+    const what = agentKind(a).join(" · ");
+    if (a.kind === "subagent") {
+      li.append(agentRow(`${c.id}/${a.task_id}`, a.label, a.state, what, a.ended_at, () => openSubagent(c.id, a)));
+      return;
+    }
+    // An agent the workflow has yet to start has nothing to show.
+    const started = a.agents.filter((agent) => agent.state !== "queued");
+    const count = `${started.length} ${started.length === 1 ? "agent" : "agents"}`;
+    const show = () => {
+      if (c.id === current) closeNav();
+      openConversation(c.id);
+    };
+    li.append(agentRow(`${c.id}/${a.task_id}`, `Workflow ${a.label}`, a.state, count, a.ended_at, show));
+    list(`${c.id}/${a.task_id}`, started, (agent) => {
+      const row = agentRow(`${c.id}/${a.task_id}/${agent.index}`, agent.label, agentState(a, agent), "", null, () => openWorkflowAgent(c.id, a, started, agent));
+      row.dataset.nested = "";
+      li.append(row);
+    });
+  });
+  return li;
+}
+
+// The type and the model of a subagent, as far as they are known.
+function agentKind(a) {
+  return [a.agent_type, a.model === null ? null : modelName(a.model)].filter((part) => part !== null);
+}
+
+// The agents of a workflow run that was stopped say no more of themselves.
+function agentState(run, agent) {
+  return run.state !== "running" && agent.state === "running" ? "stopped" : agent.state;
+}
+
+function agentRow(key, label, state, what, ended, open) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "rail-agent";
+  b.dataset.focus = `agent:${key}`;
+  b.dataset.agent = state;
+  b.title = label;
+  const t = document.createElement("span");
+  t.className = "t";
+  t.textContent = label;
+  const d = document.createElement("span");
+  d.className = "d";
+  d.append([AGENT_STATES[state], what].filter((part) => part !== "").join(" · "));
+  if (ended !== null) d.append(" · ", railTime("ago", ended));
+  b.append(t, d);
+  b.onclick = open;
+  return b;
+}
+
+// What the rail knows of a run now; undefined once a new turn of its conversation has begun.
+function listedAgent(id, taskId) {
+  const c = listed.all.find((row) => row.id === id);
+  return c === undefined ? undefined : c.agents.find((a) => a.task_id === taskId);
+}
+
+function openSubagent(id, a) {
+  PrisWorkflow.openTranscript({
+    label: a.label,
+    details: agentKind(a),
+    url: `/api/conversations/${id}/agents/${a.task_id}`,
+    state: (data) => data.state,
+    renderMarkdown: markdown,
+    onAuthError: () => location.reload(),
+  });
+}
+
+// The rail knows a workflow's agents by their place and label; the run's own files hold the id of each transcript.
+async function openWorkflowAgent(id, run, started, agent) {
+  const r = await call(`/api/conversations/${id}/workflows/${run.run_id}`);
+  if (!r.ok) throw new Error(`workflow ${run.run_id}: HTTP ${r.status}`);
+  const same = (list) => list.filter((other) => other.label === agent.label);
+  const found = same((await r.json()).agents.filter((other) => other.agent_id !== null))[same(started).indexOf(agent)];
+  PrisWorkflow.openTranscript({
+    label: agent.label,
+    details: [found.phase_title, found.model],
+    error: found.error,
+    url: `/api/conversations/${id}/workflows/${run.run_id}/agents/${found.agent_id}`,
+    state: () => {
+      const now = listedAgent(id, run.task_id);
+      return now === undefined ? "done" : agentState(now, now.agents.find((other) => other.index === agent.index));
+    },
+    renderMarkdown: markdown,
+    onAuthError: () => location.reload(),
+  });
+}
+
 function drawHistory() {
   syncSearchStatus();
   // A finger is dragging a row: drawing the list again would take it away. A later reload draws.
@@ -4017,11 +4138,11 @@ function drawHistory() {
       if (rows.length === 0) continue;
       const open = !listPrefs.collapsed.includes(key);
       nodes.push(railItem(drawn, `group:${key}`, [rows.length, open], () => railSection(key, `${title} · ${rows.length}`, open)));
-      nodes.push(...rows.map((c) => conversationItem(drawn, c, open)));
+      nodes.push(...rows.flatMap((c) => conversationItems(drawn, c, open)));
     }
     if (inMessages.length > 0) {
       nodes.push(railItem(drawn, "group:messages", inMessages.length, () => railLabel(`In messages · ${inMessages.length}`)));
-      nodes.push(...inMessages.map((c) => conversationItem(drawn, c, true)));
+      nodes.push(...inMessages.flatMap((c) => conversationItems(drawn, c, true)));
     }
     return nodes;
   });
@@ -4070,7 +4191,7 @@ function drawFound({ description, rows }, all) {
   const count = `${items.length} ${items.length === 1 ? "match" : "matches"}`;
   drawList((drawn) => [
     railLabel(`Deep search · ${count}, most likely first`),
-    ...items.map((c) => conversationItem(drawn, c, true)),
+    ...items.flatMap((c) => conversationItems(drawn, c, true)),
   ]);
 }
 

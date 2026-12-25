@@ -3,6 +3,7 @@ import base64
 import contextlib
 import json
 import logging
+import re
 import shutil
 import time
 import uuid
@@ -10,7 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, decision, naming, push, restart, skills, users
+from pris.core import brain, db, decision, naming, push, restart, skills, users, workflows
 from pris.core.agent import (
     Turn,
     cli_session_exists,
@@ -62,6 +63,11 @@ class Run:
         self.last_tool: str | None = None  # the newest tool call of the main agent
         # How much of brain.accepted the snapshot its current stretch started from already has.
         self.brain_seen: int = len(brain.accepted)
+        # For the rail's rows of subagents and workflow runs (_record_agents): the type each Agent call asked for, by
+        # tool use; the task of each call; and the subagents whose model is not known yet.
+        self.agent_types: dict[str, str] = {}
+        self.agent_tasks: dict[str, str] = {}
+        self.modelless: set[str] = set()
         # Live text deltas for a consumer that speaks the reply while it is generated. Never stored.
         self.delta_queues: list[asyncio.Queue] = []
         # User events of the messages steered in from the web chat, and what a stop found the turn had not taken.
@@ -271,6 +277,43 @@ def _update_active_tasks(active: dict[str, dict], ev: dict) -> None:
         item["workflow_name"] = ev["workflow_name"]
     if ev["workflow"] is not None:
         item["agents"].update((agent["index"], agent["state"]) for agent in ev["workflow"])
+
+
+_AGENT_END = {"completed": "done", "failed": "failed"}  # any other end was a stop
+_RUN_ID_RE = re.compile(r"\bRun ID: (wf_[A-Za-z0-9-]+)")
+
+
+async def _record_agents(conversation_id: str, run: Run, ev: dict) -> None:
+    """Keeps the subagents and workflow runs of the turn for the rail."""
+    etype = ev["type"]
+    if etype == "tool_use" and ev["name"] == "Agent" and "subagent_type" in ev["input"]:
+        run.agent_types[ev["id"]] = ev["input"]["subagent_type"]
+    elif etype == "tool_result" and ev["tool_use_id"] in run.agent_tasks:
+        started = _RUN_ID_RE.search(ev["content"])
+        if started is not None:
+            db.update_agent(conversation_id, run.agent_tasks[ev["tool_use_id"]], run_id=started.group(1))
+    if etype != "task":
+        return
+    task_id, call = ev["task_id"], ev["tool_use_id"]
+    if ev["phase"] == "started":
+        kind = _task_kind(ev["task_type"])
+        if kind not in ("subagent", "workflow"):
+            return
+        label = ev["workflow_name"] if kind == "workflow" else ev["description"]
+        db.start_agent(conversation_id, task_id, kind, label, run.agent_types.get(call))
+        run.agent_tasks[call] = task_id
+        if kind == "subagent":
+            run.modelless.add(task_id)
+        return
+    if ev["workflow"] is not None:
+        db.update_workflow_agents(conversation_id, task_id, ev["workflow"])
+    if task_id in run.modelless:
+        model = await asyncio.to_thread(workflows.subagent_model, task_id)
+        if model is not None:
+            db.update_agent(conversation_id, task_id, model=model)
+            run.modelless.remove(task_id)
+    if ev["phase"] == "done":
+        db.end_agent(conversation_id, task_id, _AGENT_END.get(ev["status"], "stopped"))
 
 
 def list_running_turns() -> list[dict]:
@@ -870,6 +913,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
                         queue.put_nowait(event)
                     continue
                 _update_active_tasks(run.active_tasks, event)
+                await _record_agents(conversation_id, run, event)
                 etype = event["type"]
                 if etype == "tool_use" and event["agent"] is None:
                     run.last_tool = event["name"]
@@ -963,6 +1007,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
             active_ask_user.clear()
         finally:
             run.active_tasks.clear()
+            db.stop_agents(conversation_id)
             for queue in run.delta_queues:
                 queue.put_nowait(None)
             db.cancel_pending_questions_for_conversation(conversation_id)
@@ -1131,6 +1176,7 @@ async def start_or_steer(
     run = RUNS[conversation_id] = Run(turn)
     db.set_turn_profile(conversation_id, profile.model, profile.effort)
     run.told_in_telegram = told_in_telegram or source == "telegram"
+    db.clear_agents(conversation_id)
     db.mark_turn_running(conversation_id)
     run.task = asyncio.create_task(_drive(conversation_id, run))
     run.task.add_done_callback(_log_failure)

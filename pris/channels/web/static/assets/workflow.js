@@ -183,37 +183,54 @@
     }
   }
 
-  function openAgentDialog({ conversationId, runId, agent, renderMarkdown, onAuthError }) {
-    const dlg = ensureDialog();
-    dlg.querySelector(".wf-dialog-title").textContent = agent.label;
-    const metaEl = dlg.querySelector(".wf-dialog-meta");
-    metaEl.replaceChildren();
-    const stateBadge = document.createElement("span");
-    stateBadge.className = `wf-pill wf-pill-${statusKind(agent.state)}`;
-    stateBadge.textContent = agent.state;
-    metaEl.append(stateBadge);
-    for (const piece of [agent.phase_title, agent.model, shortDuration(agent.duration_ms)]) {
-      if (!piece) continue;
-      const span = document.createElement("span");
-      span.className = piece === agent.model ? "mono" : "";
-      span.textContent = piece;
-      metaEl.append(span);
-    }
+  const LIVE_MS = 3000; // how often the window of an agent at work looks for more
+  let watching = null;  // the timer of the window's agent; null while it is closed or its agent has ended
 
+  // Shows what an agent did, and goes on while it works. state: its state now, given what `url` answered.
+  function openTranscript({ label, details, error, url, state, renderMarkdown, onAuthError }) {
+    const dlg = ensureDialog();
+    const badge = document.createElement("span");
+    dlg.querySelector(".wf-dialog-title").textContent = label;
+    dlg.querySelector(".wf-dialog-meta").replaceChildren(badge, ...details.filter(Boolean).map((piece) => {
+      const span = document.createElement("span");
+      span.textContent = piece;
+      return span;
+    }));
     const bodyEl = dlg.querySelector(".wf-dialog-body");
     const refreshBtn = dlg.querySelector(".wf-dialog-refresh");
+    let shown = null; // the answer on screen
+    clearInterval(watching);
+    bodyEl.innerHTML = `<p class="wf-empty">Loading agent transcript…</p>`;
 
     async function load() {
+      const mine = watching;
       refreshBtn.disabled = true;
-      bodyEl.innerHTML = `<p class="wf-empty">Loading agent transcript…</p>`;
       try {
-        const url = `/api/conversations/${encodeURIComponent(conversationId)}/workflows/${encodeURIComponent(runId)}/agents/${encodeURIComponent(agent.agent_id)}`;
         const r = await fetch(url);
         if (r.status === 401 && onAuthError) { onAuthError(); return; }
-        if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text()}`);
-        const data = await r.json();
-        renderAgentEvents(bodyEl, data, agent, renderMarkdown);
+        const answer = await r.text();
+        if (!r.ok) throw new Error(`HTTP ${r.status}: ${answer}`);
+        if (mine !== watching) return; // closed, or another agent's window by now
+        const data = JSON.parse(answer);
+        const now = state(data);
+        badge.className = `wf-pill wf-pill-${statusKind(now)}`;
+        badge.textContent = now;
+        if (now !== "running") clearInterval(watching);
+        if (answer === shown) return;
+        // Drawn again under the reader: what they opened stays open, and a view at the end follows it.
+        const first = shown === null;
+        const open = [...bodyEl.querySelectorAll("details")].map((d) => d.open);
+        const top = bodyEl.scrollTop;
+        const atEnd = bodyEl.scrollHeight - top - bodyEl.clientHeight < 40;
+        shown = answer;
+        renderAgentEvents(bodyEl, data, { error }, renderMarkdown);
+        if (first) return;
+        bodyEl.querySelectorAll("details").forEach((d, n) => { if (n < open.length) d.open = open[n]; });
+        bodyEl.scrollTop = atEnd ? bodyEl.scrollHeight : top;
       } catch (err) {
+        if (mine !== watching) return;
+        clearInterval(watching);
+        shown = null;
         bodyEl.replaceChildren();
         const box = document.createElement("div");
         box.className = "failure";
@@ -229,6 +246,8 @@
     }
 
     refreshBtn.onclick = load;
+    watching = setInterval(load, LIVE_MS);
+    dlg.onclose = () => { clearInterval(watching); watching = null; };
     if (!dlg.open) dlg.showModal();
     load();
   }
@@ -284,7 +303,9 @@
 
     card.append(head, bar, body, extras);
 
+    let latest = null; // the run as last drawn
     function draw(data) {
+      latest = data;
       const st = statusKind(data.status);
       card.dataset.status = st;
       nameEl.textContent = data.workflow_name || fallbackName || "Workflow";
@@ -423,7 +444,15 @@
           }
           btn.append(dot, main, meta);
           if (agent.agent_id) {
-            btn.onclick = () => openAgentDialog({ conversationId, runId, agent, renderMarkdown, onAuthError });
+            btn.onclick = () => openTranscript({
+              label: agent.label,
+              details: [agent.phase_title, agent.model, shortDuration(agent.duration_ms)],
+              error: agent.error,
+              url: `/api/conversations/${encodeURIComponent(conversationId)}/workflows/${encodeURIComponent(runId)}/agents/${encodeURIComponent(agent.agent_id)}`,
+              state: () => latest.agents.find((other) => other.agent_id === agent.agent_id).state,
+              renderMarkdown,
+              onAuthError,
+            });
           }
           list.append(btn);
         }
@@ -481,5 +510,5 @@
     return { el: card, refresh };
   }
 
-  window.PrisWorkflow = { extractRunId, createCard };
+  window.PrisWorkflow = { extractRunId, createCard, openTranscript };
 })();

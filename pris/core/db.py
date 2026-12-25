@@ -88,6 +88,22 @@ CREATE TABLE IF NOT EXISTS cron_job_skills (
     skills TEXT NOT NULL                    -- JSON list of skill names
 );
 
+-- The subagents and workflow runs a conversation's last or running turn started, for the rail. A new turn starts empty.
+CREATE TABLE IF NOT EXISTS conversation_agents (
+    conversation_id TEXT NOT NULL REFERENCES conversations (id),
+    task_id         TEXT NOT NULL, -- the CLI's; a subagent's is also the id of its transcript
+    kind            TEXT NOT NULL, -- subagent or workflow
+    label           TEXT NOT NULL,
+    agent_type      TEXT,          -- NULL: a workflow, or the call named none
+    model           TEXT,          -- NULL: a workflow, or not known yet
+    run_id          TEXT,          -- of a workflow, once its tool has answered
+    agents          TEXT NOT NULL, -- of a workflow: JSON {index: {label, state}}
+    state           TEXT NOT NULL, -- running, done, failed or stopped
+    started_at      REAL NOT NULL,
+    ended_at        REAL,
+    PRIMARY KEY (conversation_id, task_id)
+);
+
 CREATE TABLE IF NOT EXISTS active_turns (
     conversation_id TEXT PRIMARY KEY,
     pid             INTEGER NOT NULL,
@@ -1331,11 +1347,85 @@ def is_turn_active(conversation_id: str) -> bool:
     return row is not None
 
 
+def clear_agents(conversation_id: str) -> None:
+    """Forgets the subagents and workflow runs of the conversation's last turn."""
+    _conn.execute("DELETE FROM conversation_agents WHERE conversation_id = ?", (conversation_id,))
+
+
+def start_agent(conversation_id: str, task_id: str, kind: str, label: str, agent_type: str | None) -> None:
+    """A subagent or workflow run starts, or one that had ended runs on (a subagent sent another message)."""
+    _conn.execute(
+        "INSERT INTO conversation_agents (conversation_id, task_id, kind, label, agent_type, agents, state, started_at) "
+        "VALUES (?, ?, ?, ?, ?, '{}', 'running', ?) "
+        "ON CONFLICT (conversation_id, task_id) DO UPDATE SET state = 'running', ended_at = NULL",
+        (conversation_id, task_id, kind, label, agent_type, time.time()),
+    )
+
+
+def update_agent(conversation_id: str, task_id: str, **columns: str) -> None:
+    """Changes columns (model, run_id) of a subagent or workflow run."""
+    assignments = ", ".join(f"{name} = ?" for name in columns)
+    _conn.execute(
+        f"UPDATE conversation_agents SET {assignments} WHERE conversation_id = ? AND task_id = ?",
+        (*columns.values(), conversation_id, task_id),
+    )
+
+
+def update_workflow_agents(conversation_id: str, task_id: str, changed: list[dict]) -> None:
+    """Merges what a workflow reports of its agents ({index, label, state}), those that changed since the last time."""
+    patch = {str(agent["index"]): {"label": agent["label"], "state": agent["state"]} for agent in changed}
+    _conn.execute(
+        "UPDATE conversation_agents SET agents = json_patch(agents, ?) WHERE conversation_id = ? AND task_id = ?",
+        (json.dumps(patch), conversation_id, task_id),
+    )
+
+
+def end_agent(conversation_id: str, task_id: str, state: str) -> None:
+    _conn.execute(
+        "UPDATE conversation_agents SET state = ?, ended_at = ? "
+        "WHERE conversation_id = ? AND task_id = ? AND ended_at IS NULL",
+        (state, time.time(), conversation_id, task_id),
+    )
+
+
+def stop_agents(conversation_id: str) -> None:
+    """The turn is over: what had not ended by itself was stopped with it."""
+    _conn.execute(
+        "UPDATE conversation_agents SET state = 'stopped', ended_at = ? WHERE conversation_id = ? AND ended_at IS NULL",
+        (time.time(), conversation_id),
+    )
+
+
+def _agent_row(row: sqlite3.Row) -> dict:
+    agents = json.loads(row["agents"])
+    return dict(row) | {"agents": [{"index": int(index)} | agents[index] for index in sorted(agents, key=int)]}
+
+
+def list_agents(conversation_ids: list[str]) -> dict[str, list[dict]]:
+    """The subagents and workflow runs of these conversations, by conversation, in the order they started."""
+    out: dict[str, list[dict]] = {}
+    for row in _conn.execute(
+        "SELECT * FROM conversation_agents WHERE conversation_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY started_at, rowid",
+        (json.dumps(conversation_ids),),
+    ):
+        out.setdefault(row["conversation_id"], []).append(_agent_row(row))
+    return out
+
+
+def get_agent(conversation_id: str, task_id: str) -> dict | None:
+    row = _conn.execute(
+        "SELECT * FROM conversation_agents WHERE conversation_id = ? AND task_id = ?", (conversation_id, task_id)
+    ).fetchone()
+    return None if row is None else _agent_row(row)
+
+
 def clear_active_turns() -> None:
-    """Clears active_turns and cancels orphaned pending_questions from any prior process."""
+    """Clears active_turns, cancels orphaned pending_questions and ends the agents of any prior process."""
     _conn.execute("BEGIN IMMEDIATE")
     try:
         _conn.execute("DELETE FROM active_turns")
+        _conn.execute("UPDATE conversation_agents SET state = 'stopped', ended_at = ? WHERE ended_at IS NULL", (time.time(),))
         rows = _conn.execute(
             "SELECT id, conversation_id FROM pending_questions WHERE status = 'pending' ORDER BY created_at ASC"
         ).fetchall()
