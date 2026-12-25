@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timedelta
 from threading import local
 from zoneinfo import ZoneInfo
@@ -563,82 +563,81 @@ def search_conversations(
     source: str | None = None,
     user_id: str | None = None,
     limit: int = 100,
-    favorites_only: bool = False,
-    unread_only: bool = False,
+    always: Collection[str] = (),
 ) -> list[dict]:
-    """Searches events_fts (same safe phrase quoting as search_sessions) joined with conversations,
-    filtered by optional source, user_id, favorite and unread. Deduplicates by conversation_id keeping the newest
-    matching snippet. Empty/whitespace query delegates to list_conversations(...).
-    Each item has: id, source, user_id, title, model, created_at, last_activity_at, snippet."""
+    """Conversations with a message, or a title, that holds every word of `query`, newest activity first, filtered by
+    optional source and user_id. A word matches anywhere in a message whatever its case (ASCII letters), and at the
+    start of a word whatever its case and accents. `limit` rows are listed, and past it those whose id is in
+    `always`. Empty/whitespace query delegates to list_conversations(...).
+    Each item has: id, source, user_id, title, model, created_at, last_activity_at, snippet (of the newest matching
+    message, the words in [ ]; None when only the title matched)."""
     terms = query.split()
     if not terms:
-        rows = list_conversations(
-            limit=limit, source=source, user_id=user_id, favorites_only=favorites_only, unread_only=unread_only
-        )
+        rows = list_conversations(limit=limit, source=source, user_id=user_id)
         return [row | {"snippet": None} for row in rows]
-    if limit <= 0:
-        return []
-    match = "text : (" + " ".join('"' + t.replace('"', '""') + '"' for t in terms) + ")"
-    clauses = ["events_fts MATCH ?", "c.id NOT IN (SELECT conversation_id FROM resume_searches)"]
-    params: list = [match]
+    # The word index, by prefix: it folds case and accents of any script, which LIKE does not.
+    match = "text : (" + " ".join('"' + t.replace('"', '""') + '"*' for t in terms) + ")"
+    # LIKE finds what is inside a word, which the index cannot. It reads every message, once.
+    likes = ["%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for t in terms]
+    every_like = " AND ".join("text LIKE ? ESCAPE '\\'" for _ in terms)
+    clauses = ["c.id NOT IN (SELECT conversation_id FROM resume_searches)"]
+    params: list = []
     if source is not None:
         clauses.append("c.source = ?")
         params.append(source)
     if user_id is not None:
         clauses.append("c.user_id = ?")
         params.append(user_id)
-    if favorites_only:
-        clauses.append("c.id IN (SELECT conversation_id FROM conversation_favorites)")
-    if unread_only:
-        clauses.append("c.id IN (SELECT conversation_id FROM conversation_unread)")
     where = " AND ".join(clauses)
-    cur = _conn.execute(
-        f"""
-        SELECT c.id, c.source, c.user_id, c.title, c.model, c.created_at, c.last_activity_at,
-               snippet(events_fts, 2, '[', ']', '...', 32) AS snippet
-        FROM events_fts
-        JOIN conversations c ON c.id = events_fts.conversation_id
-        WHERE {where}
-        ORDER BY events_fts.ts DESC
-        """,
-        params,
-    )
-    seen: set[str] = set()
-    out: list[dict] = []
-    try:
-        for row in cur:
-            cid = row["id"]
-            if cid in seen:
-                continue
-            seen.add(cid)
-            out.append(dict(row))
-            if len(out) >= limit:
-                break
-    finally:
-        cur.close()
+    columns = "c.id, c.source, c.user_id, c.title, c.model, c.created_at, c.last_activity_at"
+    # hit: the rowid of the conversation's newest matching message (sqlite takes it from the row of max(ts)).
+    found = {
+        row["id"]: dict(row)
+        for row in _conn.execute(
+            f"SELECT {columns}, m.hit FROM ("
+            "SELECT conversation_id, rowid AS hit, max(ts) FROM events_fts "
+            f"WHERE rowid IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?) OR ({every_like}) "
+            "GROUP BY conversation_id) m "
+            f"JOIN conversations c ON c.id = m.conversation_id WHERE {where}",
+            [match, *likes, *params],
+        )
+    }
     # A title the model wrote is not message text: conversations whose title has every word match too.
-    title_clauses = ["title LIKE ? ESCAPE '\\'" for _ in terms] + ["id NOT IN (SELECT conversation_id FROM resume_searches)"]
-    title_params: list = ["%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for t in terms]
-    if source is not None:
-        title_clauses.append("source = ?")
-        title_params.append(source)
-    if user_id is not None:
-        title_clauses.append("user_id = ?")
-        title_params.append(user_id)
-    if favorites_only:
-        title_clauses.append("id IN (SELECT conversation_id FROM conversation_favorites)")
-    if unread_only:
-        title_clauses.append("id IN (SELECT conversation_id FROM conversation_unread)")
+    every_title = " AND ".join("c.title LIKE ? ESCAPE '\\'" for _ in terms)
     for row in _conn.execute(
-        "SELECT id, source, user_id, title, model, created_at, last_activity_at, NULL AS snippet "
-        f"FROM conversations WHERE {' AND '.join(title_clauses)} ORDER BY last_activity_at DESC LIMIT ?",
-        [*title_params, limit],
+        f"SELECT {columns}, NULL AS hit FROM conversations c WHERE {every_title} AND {where}", [*likes, *params]
     ):
-        if row["id"] not in seen:
-            seen.add(row["id"])
-            out.append(dict(row))
-    out.sort(key=lambda r: r["last_activity_at"], reverse=True)
-    return out[:limit]
+        found.setdefault(row["id"], dict(row))
+    ordered = sorted(found.values(), key=lambda row: row["last_activity_at"], reverse=True)
+    listed = ordered[:limit] + [row for row in ordered[limit:] if row["id"] in always]
+    snippets = _snippets(match, terms, [row["hit"] for row in listed if row["hit"] is not None])
+    for row in listed:
+        hit = row.pop("hit")
+        row["snippet"] = None if hit is None else snippets[hit]
+    return listed
+
+
+def _snippets(match: str, terms: list[str], rowids: list[int]) -> dict[int, str]:
+    """The excerpt of each of these search rows around what matched, by rowid."""
+    marks = ", ".join("?" for _ in rowids)
+    # The + keeps FTS5 from being asked row by row, which takes seconds for a short word.
+    snippets = dict(_conn.execute(
+        "SELECT rowid, snippet(events_fts, 2, '[', ']', '...', 32) FROM events_fts "
+        f"WHERE events_fts MATCH ? AND +rowid IN ({marks})",
+        [match, *rowids],
+    ))
+    # The rest matched inside a word, where FTS5 has nothing to mark.
+    words = re.compile("|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True)), re.IGNORECASE)
+    for rowid, text in _conn.execute(f"SELECT rowid, text FROM events_fts WHERE rowid IN ({marks})", rowids):
+        if rowid in snippets:
+            continue
+        at = words.search(text).start()
+        head = re.sub(r"\s+", " ", text[max(0, at - 200):at])
+        tail = re.sub(r"\s+", " ", text[at:at + 400])
+        head = "..." + head[-30:] if len(head) > 30 else head
+        tail = tail[:90] + "..." if len(tail) > 90 else tail
+        snippets[rowid] = words.sub(lambda m: f"[{m[0]}]", head + tail)
+    return snippets
 
 
 def append_event(conversation_id: str, event: dict) -> int:

@@ -327,15 +327,18 @@ def conversations(source: str | None = None, q: str = "", ident: WebIdentity = D
     # Empty query string (?source=) means unfiltered, same as omitted. An empty q lists without searching.
     source_filter = source if source else None
 
-    def find(**narrow) -> list[dict]:
-        if q.strip():
-            return db.search_conversations(q, source=source_filter, user_id=ident.actor.user_id, **narrow)
+    unread = db.unread_seqs(ident.actor.user_id)
+
+    def newest(**narrow) -> list[dict]:
         return db.list_conversations(source=source_filter, user_id=ident.actor.user_id, **narrow)
 
     # Both stop at the newest rows; a favorite or an unread conversation is listed however old it is.
-    found = find() + find(favorites_only=True, limit=sys.maxsize) + find(unread_only=True, limit=sys.maxsize)
+    if q.strip():
+        keep = db.favorite_markers(ident.actor.user_id).keys() | unread.keys()
+        found = db.search_conversations(q, source=source_filter, user_id=ident.actor.user_id, always=keep)
+    else:
+        found = newest() + newest(favorites_only=True, limit=sys.maxsize) + newest(unread_only=True, limit=sys.maxsize)
     rows = {row["id"]: row for row in found}
-    unread = db.unread_seqs(ident.actor.user_id)
     ordered = sorted(rows.values(), key=lambda row: row["last_activity_at"], reverse=True)
     # "unread" is the seq to report as read; None (no entry) when nothing in the conversation is new.
     return _with_state([row | {"unread": unread.get(row["id"])} for row in ordered])
