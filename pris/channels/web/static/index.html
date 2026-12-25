@@ -174,6 +174,20 @@
   </div>
 </dialog>
 
+<dialog id="share-dialog" class="sheet" aria-labelledby="share-title">
+  <div class="sheet-body">
+    <h2 id="share-title">Share to <span class="brand-name">Pris</span></h2>
+    <p class="sheet-text">Pick where it goes. Nothing is sent until you send it.</p>
+    <ul id="share-items"></ul>
+    <p id="share-error" class="sheet-error" role="alert" hidden></p>
+    <div id="share-targets">
+      <button class="sheet-go" id="share-new" type="button" autofocus>New chat</button>
+      <ol id="share-list" aria-label="Recent conversations"></ol>
+    </div>
+    <button class="edit-cancel" id="share-cancel" type="button">Cancel</button>
+  </div>
+</dialog>
+
 <dialog id="viewer" aria-label="Image">
   <img id="viewer-img" alt="">
   <div class="viewer-bar">

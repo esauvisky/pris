@@ -655,6 +655,16 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 #btw-input::placeholder { color: var(--muted); font-style: italic; opacity: 1; }
 #btw-ask:disabled { opacity: .45; cursor: default; }
 
+/* a share from another app: what was shared, then where it can go */
+#share-dialog .sheet-body { grid-template-columns: minmax(0, 1fr); }
+#share-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 24dvh; overflow-y: auto; }
+#share-items li { padding: 6px 10px; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--code-bg); font-size: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+#share-targets, #share-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+#share-list { list-style: none; margin: 0; padding: 0; max-height: 40dvh; overflow-y: auto; }
+#share-list .choice { width: 100%; display: grid; text-align: left; }
+#share-list .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#share-list .d { font-size: .78rem; font-style: italic; color: var(--muted); }
+
 @media (hover: hover) {
   #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
   #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover { background: var(--hover); }

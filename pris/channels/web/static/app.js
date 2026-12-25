@@ -35,6 +35,11 @@ const linkNote = document.getElementById("link-note");
 const linkCode = document.getElementById("link-code");
 const browserBtn = document.getElementById("browser-btn");
 const adminBtn = document.getElementById("admin-btn");
+const shareDialog = document.getElementById("share-dialog");
+const shareItems = document.getElementById("share-items");
+const shareError = document.getElementById("share-error");
+const shareTargets = document.getElementById("share-targets");
+const shareList = document.getElementById("share-list");
 
 let current = null;   // conversation id
 let opening = null;   // conversation asked for and still loading; null otherwise
@@ -69,6 +74,9 @@ const SWIPE_SLOP_PX = 10;
 const SWIPE_READ_PX = 88;
 const MAX_IMAGES = 5;
 const MAX_FILES = 10;
+// The server takes 64 MB per message (max_body_size in app.py), files base64-encoded in it; the rest is for the text.
+const MAX_UPLOAD = 63 * 1024 * 1024;
+const SHARE_TARGETS = 20; // recent conversations a share can go to
 // What the browser can redraw and the model can see; any other file goes to the agent as a file.
 const RASTER = /^image\/(png|jpeg|webp|gif)$/;
 // The server's own test for a slash command: pris.core.commands.COMMAND_RE (with no attachments).
@@ -1634,7 +1642,7 @@ function collapseAll() {
 }
 
 // Unsent text is kept per conversation on this device ("new" for the empty chat) until it is sent.
-function draftKey() { return `pris.draft.${current === null ? "new" : current}`; }
+function draftKey(id = current) { return `pris.draft.${id === null ? "new" : id}`; }
 
 function saveDraft() {
   if (input.value === "") localStorage.removeItem(draftKey());
@@ -2307,6 +2315,108 @@ function renderTray(overflow) {
   attachBtn.disabled = attachments.length === MAX_IMAGES + MAX_FILES;
   measureDock();
 }
+
+// ---------- shared from another app ----------
+
+// What the service worker kept of the last share to the installed app, or null when nothing is waiting.
+async function readShared() {
+  const kept = await caches.match("/share", { cacheName: "pris-share" });
+  if (kept === undefined) return null;
+  const form = await kept.formData();
+  const text = ["title", "text", "url"].flatMap((name) => form.getAll(name)).filter((line) => line !== "").join("\n");
+  return { text, files: form.getAll("files") };
+}
+
+function failShare(message) {
+  shareError.textContent = message;
+  shareError.hidden = false;
+}
+
+// Puts the share in a conversation's draft and attachments (id null: a new chat). Nothing is sent. A share that
+// does not fit in one message is refused whole and stays kept.
+async function addShared(id, { text, files }) {
+  const images = files.filter((f) => RASTER.test(f.type));
+  const others = files.filter((f) => !RASTER.test(f.type));
+  if (images.length > MAX_IMAGES || others.length > MAX_FILES) {
+    failShare(`Nothing was added. A message takes at most ${MAX_IMAGES} images and ${MAX_FILES} files.`);
+    return;
+  }
+  const prepared = await Promise.all(images.map(prepare));
+  // Sized before the files are read: one far over the limit would not even fit in the page's memory.
+  const size = prepared.reduce((sum, a) => sum + a.data.length, 0) + others.reduce((sum, f) => sum + Math.ceil(f.size / 3) * 4, 0);
+  if (size > MAX_UPLOAD) {
+    failShare("Nothing was added. The files are over the 64 MB a message takes.");
+    return;
+  }
+  const added = [...prepared.map((a) => ({ kind: "image", ...a })), ...await Promise.all(others.map(readFile))];
+  if (!shareDialog.open) return; // cancelled while the files were read: the share stays kept
+  // Opening the conversation restores its draft, so the text goes there first.
+  if (text !== "") {
+    const draft = localStorage.getItem(draftKey(id));
+    localStorage.setItem(draftKey(id), draft === null ? `${text} ` : `${draft.trimEnd()}\n${text} `);
+  }
+  await caches.delete("pris-share");
+  // No way back to /share: it has done its job.
+  history.replaceState(null, "", id === null ? "/" : `/c/${id}`);
+  shareDialog.close();
+  if (id === null) reset();
+  else openConversation(id); // not awaited: it returns only when a turn running there ends
+  attachments = added; // after reset(), which empties them
+  renderTray(false);
+}
+
+// Every button of the picker waits while the files of one choice are read.
+async function pickShared(id, shared) {
+  const buttons = shareTargets.querySelectorAll("button");
+  for (const b of buttons) b.disabled = true;
+  shareError.hidden = true;
+  try {
+    await addShared(id, shared);
+  } catch (err) {
+    failShare(`Nothing was added. ${err}`);
+    throw err;
+  } finally {
+    for (const b of buttons) b.disabled = false;
+  }
+}
+
+function shareRow(c, shared) {
+  const li = document.createElement("li");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "choice";
+  const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
+  const d = document.createElement("span"); d.className = "d"; d.textContent = `${c.source} · ${when(c.last_activity_at)}`;
+  b.append(t, d);
+  b.onclick = () => pickShared(c.id, shared);
+  li.append(b);
+  return li;
+}
+
+async function openShare() {
+  const shared = await readShared();
+  if (shared === null) {
+    shareTargets.hidden = true;
+    failShare("Nothing is waiting to be shared.");
+    shareDialog.showModal();
+    return;
+  }
+  const r = await call("/api/conversations");
+  if (!r.ok) throw new Error(`share: HTTP ${r.status}`);
+  const recent = (await r.json()).slice(0, SHARE_TARGETS);
+  for (const line of [...shared.files.map((f) => f.name), shared.text].filter((line) => line !== "")) {
+    const li = document.createElement("li");
+    li.textContent = line;
+    shareItems.append(li);
+  }
+  document.getElementById("share-new").onclick = () => pickShared(null, shared);
+  shareList.replaceChildren(...recent.map((c) => shareRow(c, shared)));
+  shareDialog.showModal();
+}
+
+document.getElementById("share-cancel").onclick = () => shareDialog.close();
+// Closed without a choice: the share stays kept until it is used or another one replaces it.
+shareDialog.addEventListener("close", () => { if (location.pathname === "/share") history.replaceState(null, "", "/"); });
 
 // ---------- slash completion ----------
 
@@ -3415,6 +3525,7 @@ function route() {
   if (m) openConversation(m[1]);
   else if (current !== null) reset();
   else restoreDraft();
+  if (location.pathname === "/share") openShare();
 }
 window.addEventListener("popstate", route);
 

@@ -143,6 +143,12 @@ def permalink(conversation_id: str) -> HTMLResponse:
     return page(INDEX)
 
 
+# Where a share to the installed app lands. The worker keeps the posted form; the server only serves the page.
+@web_app.get("/share")
+def share() -> HTMLResponse:
+    return page(INDEX)
+
+
 @web_app.get("/style.css")
 def stylesheet() -> FileResponse:
     return FileResponse(STATIC / "style.css")
@@ -173,6 +179,12 @@ def manifest() -> JSONResponse:
         "display": "standalone",
         "theme_color": coast,
         "background_color": water,
+        "share_target": {
+            "action": "/share",
+            "method": "POST",
+            "enctype": "multipart/form-data",
+            "params": {"title": "title", "text": "text", "url": "url", "files": [{"name": "files", "accept": ["*/*"]}]},
+        },
         "icons": [
             {"src": f"/assets/icons/{name}.png", "sizes": f"{size}x{size}", "type": "image/png", "purpose": purpose}
             for name, size, purpose in icons

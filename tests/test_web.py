@@ -107,15 +107,37 @@ def test_the_app_installs_without_a_session(pristine_config):
     assert client.get("/assets/icons/apple-touch-icon.png").status_code == 200
 
 
-def test_the_service_worker_is_at_the_root_and_caches_nothing():
+def test_the_service_worker_is_at_the_root_and_caches_only_a_share():
     from fastapi.testclient import TestClient
 
     from pris.channels.web.app import web_app
     response = TestClient(web_app, follow_redirects=False).get("/sw.js")
     assert response.status_code == 200 and "javascript" in response.headers["content-type"]
-    # No fetch handler and no cache: a page, a script or an API answer can only come from the server.
-    assert re.findall(r'addEventListener\("(\w+)"', response.text) == ["install"]
-    assert "caches" not in response.text and "importScripts" not in response.text
+    # The one request it answers is the share's form, and the one thing it stores is that form: a page, a script
+    # or an API answer can only come from the server.
+    assert re.findall(r'addEventListener\("(\w+)"', response.text) == ["install", "fetch"]
+    assert 'event.request.method !== "POST" || new URL(event.request.url).pathname !== "/share") return;' in response.text
+    assert re.findall(r"cache\w*\.\w+\(.*?,", response.text) == ['cache.put("/share",']
+    assert "importScripts" not in response.text
+
+
+def test_a_share_is_left_to_the_worker():
+    from fastapi.testclient import TestClient
+
+    from pris.channels.web.app import web_app
+    client = TestClient(web_app, follow_redirects=False)
+
+    assert client.get("/manifest.webmanifest").json()["share_target"] == {
+        "action": "/share",
+        "method": "POST",
+        "enctype": "multipart/form-data",
+        "params": {"title": "title", "text": "text", "url": "url", "files": [{"name": "files", "accept": ["*/*"]}]},
+    }
+    page = client.get("/share")
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    assert 'id="share-dialog"' in page.text
+    # The server takes no form there: the worker answers the post before it leaves the device.
+    assert client.post("/share", files={"files": ("a.txt", b"a")}).status_code == 405
 
 
 def test_every_channel_has_an_admin_channel_page_entry(admin_client):
