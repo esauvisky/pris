@@ -298,6 +298,13 @@ def test_a_line_drops_paired_marks_and_keeps_names_and_code(text, line):
     assert push.one_line(text) == (text if line is None else line)
 
 
+@pytest.mark.parametrize("word", ["a *b ", "_a ", "[", "`", "\n"])
+def test_a_line_of_a_long_answer_takes_no_time(word):
+    started = time.monotonic()
+    assert len(push.one_line("Done. " + word * 50_000)) <= push.LINE_CHARS
+    assert time.monotonic() - started < 1
+
+
 def test_a_notification_waits_four_weeks_for_a_device(admin_client, admin, service):
     _subscribe(admin_client)
     _notify(_conversation(admin))

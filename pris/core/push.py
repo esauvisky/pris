@@ -23,6 +23,9 @@ TTL_SECONDS = 28 * 24 * 60 * 60  # how long the push service keeps a notificatio
 SEND_TIMEOUT_SECONDS = 10
 VIEW_SECONDS = 40.0  # a page that shows a conversation says so again every 15 s
 LINE_CHARS = 120
+# What a line is made from, of a whole answer: the patterns of one_line slow down with the square of the length, on
+# the server's event loop.
+HEAD_CHARS = 2000
 # Words between a pair of emphasis or strikethrough marks. A lone * or _ of a glob, a sum or a name is no pair.
 _EMPHASIS = re.compile(r"(?<![\w*~])(\*{1,3}|_{1,3}|~{1,2})(?=\S)(.+?)(?<=\S)\1(?![\w*~]|\.\w)")
 
@@ -71,7 +74,7 @@ def on_screen(conversation_id: str) -> bool:
 
 def one_line(text: str) -> str:
     """Text for one line of a notification: markdown marks dropped, the first sentence, cut to fit."""
-    plain = re.sub(r"^\s*```.*$", " ", text, flags=re.M)
+    plain = re.sub(r"^\s*```.*$", " ", text[:HEAD_CHARS], flags=re.M)
     plain = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", plain)
     plain = re.sub(r"^\s*(?:#+|>|[-*+]|\d+\.)\s+", "", plain, flags=re.M)
     # Code keeps its own stars and underscores: its spans wait outside while the marks around them go.
