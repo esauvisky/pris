@@ -21,6 +21,6 @@ def register(mcp: MCPServer, cfg: Config) -> None:
                 scrub_secrets(state, secrets),
                 {name: scrub_secrets(meaning, secrets) for name, meaning in options.items()},
             )
-        except decision.RateLimited as e:
+        except decision.Unavailable as e:
             raise ToolError(str(e)) from e
         return json.dumps(probabilities, ensure_ascii=False)

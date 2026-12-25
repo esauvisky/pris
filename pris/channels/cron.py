@@ -416,8 +416,8 @@ async def topics_to_review(cfg: Config, work_dir: Path) -> str:
         try:
             for topic in topics:
                 scores[topic["conversation_id"]] = await decision.topic_close_probability(cfg, topic, now)
-        except decision.RateLimited:
-            log.warning("Decision model rate-limited; offering all %d live topics to reflection", len(topics))
+        except decision.Unavailable as e:
+            log.warning("%s; offering all %d live topics to reflection", e, len(topics))
             threshold = None
             scores.clear()
         else:

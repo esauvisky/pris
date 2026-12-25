@@ -165,8 +165,8 @@ async def _expects_reply(cfg: Config, spoken: str) -> bool:
         probabilities = await decision.ask(
             cfg, "voice-follow-up-route", {"YES": "voice-follow-up-yes", "NO": "voice-follow-up-no"}, reply=spoken
         )
-    except decision.RateLimited:
-        log.warning("Decision model rate-limited; falling back to question-mark check for voice follow-up")
+    except decision.Unavailable as e:
+        log.warning("%s; falling back to question-mark check for voice follow-up", e)
         return spoken.endswith("?")
     return probabilities["YES"] >= threshold
 
@@ -190,9 +190,9 @@ async def _delay_message(cfg: Config, slot: _Slot, started_at: float) -> str:
         probabilities = await decision.choose(
             state, {str(m): load_prompt("voice-delay-option", minutes=str(m)) for m in DELAY_MINUTES}
         )
-    except decision.RateLimited:
+    except decision.Unavailable as e:
         minutes = str(DELAY_MINUTES[0])
-        log.warning("Decision model rate-limited; using %s-minute fallback delay for %s", minutes, slot.conversation_id)
+        log.warning("%s; using %s-minute fallback delay for %s", e, minutes, slot.conversation_id)
         return cfg.channels["voice"].opener.delay_message.replace("{{minutes}}", minutes)
     minutes = max(probabilities, key=probabilities.__getitem__)
     log.info("Voice answer of %s is late: about %s more minutes %s", slot.conversation_id, minutes, probabilities)
@@ -205,14 +205,14 @@ def _duration(seconds: int) -> str:
 
 async def _estimate_seconds(cfg: Config, request: str) -> int | None:
     """The decision model's estimate of how many seconds the request takes to answer, of DURATION_SECONDS,
-    or None when rate-limited so the fixed opener rule applies."""
+    or None when the model is unavailable so the fixed opener rule applies."""
     state = scrub_secrets(load_prompt("voice-duration-route", request=request), cfg.secret_values())
     try:
         probabilities = await decision.choose(
             state, {str(s): load_prompt("voice-duration-option", duration=_duration(s)) for s in DURATION_SECONDS}
         )
-    except decision.RateLimited:
-        log.warning("Decision model rate-limited; falling back to fixed voice opener")
+    except decision.Unavailable as e:
+        log.warning("%s; falling back to fixed voice opener", e)
         return None
     seconds = int(max(probabilities, key=probabilities.__getitem__))
     log.info("Voice request estimate: %s s %s", seconds, probabilities)
@@ -222,8 +222,8 @@ async def _estimate_seconds(cfg: Config, request: str) -> int | None:
 async def _starts_new_session(cfg: Config, conv_id: str, prompt: str, threshold: float) -> bool:
     try:
         return await decision.starts_new_session(cfg, conv_id, prompt, threshold)
-    except decision.RateLimited:
-        log.warning("Decision model rate-limited; falling back to %ds idle cutoff for voice session", IDLE_SECONDS)
+    except decision.Unavailable as e:
+        log.warning("%s; falling back to %ds idle cutoff for voice session", e, IDLE_SECONDS)
         return time.time() - db.get_conversation(conv_id)["last_activity_at"] > IDLE_SECONDS
 
 

@@ -35,15 +35,19 @@ REFRESH_LOCK_PATH = DATA_DIR / "decision-refresh.lock"
 _alert_lock = asyncio.Lock()
 # The access token the last signed-out alert was sent for: one alert per login, not one per failing message.
 _alerted_token: str | None = None
-# The access token the last rate-limit alert was sent for: cleared on a successful call or a new sign-in.
-_rate_limit_alerted_token: str | None = None
+# The access token the last outage alert was sent for: cleared on a successful call or a new sign-in.
+_outage_alerted_token: str | None = None
 
 
-class SignedOut(RuntimeError):
+class Unavailable(RuntimeError):
+    """The decision model gave no answer: callers fall back to the rule they follow without it."""
+
+
+class SignedOut(Unavailable):
     """The decision login is no longer valid: an admin has to sign in again."""
 
 
-class RateLimited(RuntimeError):
+class RateLimited(Unavailable):
     """The decision model refused the request with HTTP 429 (quota or rate limit)."""
 
 
@@ -90,8 +94,8 @@ async def _signed_out(dec: DecisionConfig, reason: str) -> SignedOut:
     return SignedOut(f"decision model signed out: {reason}; sign in again in the admin panel")
 
 
-def _rate_limit_detail(r: httpx.Response) -> str:
-    """Extracts a short human-readable reason from an HTTP 429 response body."""
+def _error_detail(r: httpx.Response) -> str:
+    """A short human-readable reason from a refused decision response."""
     try:
         body = r.json()
     except ValueError:
@@ -105,24 +109,24 @@ def _rate_limit_detail(r: httpx.Response) -> str:
         if "message" in body and isinstance(body["message"], str) and body["message"].strip():
             return body["message"].strip()
     text = r.text.strip()
-    return text[:300] if text else "HTTP 429 Too Many Requests"
+    return text[:300] if text else f"HTTP {r.status_code}"
 
 
-async def _rate_limited(dec: DecisionConfig, detail: str) -> RateLimited:
+async def _outage(dec: DecisionConfig, error: Unavailable) -> Unavailable:
     """Tells every admin on Telegram, once per token until a call succeeds or a new sign-in happens, that
-    the decision model is rate-limited. Returns the error for the caller to raise."""
-    global _rate_limit_alerted_token
+    the decision model gives no answers. Returns `error` for the caller to raise."""
+    global _outage_alerted_token
     async with _alert_lock:
         cfg = load_config()
         current = cfg.decision is not None and cfg.decision.access_token == dec.access_token
-        if current and cfg.telegram is not None and _rate_limit_alerted_token != dec.access_token:
+        if current and cfg.telegram is not None and _outage_alerted_token != dec.access_token:
             text = (
-                f"Decision model rate-limited ({detail}). "
-                f"Channels are falling back to fixed rules until it recovers or you sign in again: {_admin_models_where(cfg)}"
+                f"Decision model unavailable ({error}). "
+                f"Channels follow their fixed rules until it recovers or you sign in again: {_admin_models_where(cfg)}"
             )
-            if await _notify_admins(cfg, "rate-limit", text):
-                _rate_limit_alerted_token = dec.access_token
-    return RateLimited(f"decision model rate-limited: {detail}")
+            if await _notify_admins(cfg, "outage", text):
+                _outage_alerted_token = dec.access_token
+    return error
 
 
 async def _current() -> DecisionConfig:
@@ -179,26 +183,30 @@ async def _refresh(dec: DecisionConfig) -> DecisionConfig:
 async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
     """Asks the decision model which option fits `state`. `criteria` maps each option to what it means.
     Returns the probability of every option."""
-    global _rate_limit_alerted_token
+    global _outage_alerted_token
     dec = await _current()
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        r = await client.post(
-            dec.url,
-            headers={"Authorization": f"Bearer {dec.access_token}"},
-            json={
-                "model": dec.model,
-                "state": state,
-                "questions": {"choice": {"type": "choice", "criteria": criteria}},
-            },
-        )
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            r = await client.post(
+                dec.url,
+                headers={"Authorization": f"Bearer {dec.access_token}"},
+                json={
+                    "model": dec.model,
+                    "state": state,
+                    "questions": {"choice": {"type": "choice", "criteria": criteria}},
+                },
+            )
+    except httpx.RequestError as e:
+        raise await _outage(dec, Unavailable(f"decision model unreachable: {type(e).__name__}")) from e
     if r.status_code == 401:
         raise await _signed_out(dec, "access token refused")
     if r.status_code == 429:
-        raise await _rate_limited(dec, _rate_limit_detail(r))
-    r.raise_for_status()
-    if _rate_limit_alerted_token is not None:
+        raise await _outage(dec, RateLimited(f"decision model rate-limited: {_error_detail(r)}"))
+    if not r.is_success:
+        raise await _outage(dec, Unavailable(f"decision model refused (HTTP {r.status_code}): {_error_detail(r)}"))
+    if _outage_alerted_token is not None:
         async with _alert_lock:
-            _rate_limit_alerted_token = None
+            _outage_alerted_token = None
     return r.json()["answers"]["choice"]["probabilities"]
 
 
@@ -206,7 +214,7 @@ async def start_login(dec: DecisionConfig) -> dict:
     """Starts an OAuth device login at refresh.device_url. Returns the device code to poll with, the URL the
     admin opens to approve it, the code shown there, how many seconds it stays valid, and the poll interval."""
     async with httpx.AsyncClient(timeout=30.0) as client:
-        r = await client.post(dec.refresh.device_url, json={"client_id": dec.refresh.client_id})
+        r = await client.post(dec.refresh.device_url, json={"client_id": dec.refresh.client_id, "supports_org_scope": True})
     r.raise_for_status()
     device = r.json()
     return {
@@ -223,7 +231,7 @@ async def poll_login(dec: DecisionConfig, device_code: str) -> str:
     """Asks once whether the device login was approved. Returns 'approved' once it was (storing the new token
     pair and resetting the sign-out alert), 'pending' while waiting, or 'slow_down' when the server asks for a
     longer poll interval. RuntimeError when it was refused or expired."""
-    global _alerted_token, _rate_limit_alerted_token
+    global _alerted_token, _outage_alerted_token
     async with httpx.AsyncClient(timeout=30.0) as client:
         r = await client.post(
             dec.refresh.url,
@@ -242,7 +250,7 @@ async def poll_login(dec: DecisionConfig, device_code: str) -> str:
                 store_decision_tokens(body["access_token"], body["refresh_token"], expires_at)
             async with _alert_lock:
                 _alerted_token = None
-                _rate_limit_alerted_token = None
+                _outage_alerted_token = None
         log.info("Decision login approved, expires %s", expires_at.isoformat(timespec="seconds"))
         return "approved"
     if body["error"] == "authorization_pending":
@@ -303,8 +311,8 @@ async def pick_effort(
             history=_history(conversation_id),
             message=_line(message, MESSAGE_CHARS),
         )
-    except RateLimited:
-        log.warning("Decision model rate-limited; keeping channel effort for conversation %s on %s", conversation_id, model)
+    except Unavailable as e:
+        log.warning("%s; keeping channel effort for conversation %s on %s", e, conversation_id, model)
         return None
     effort = max(probabilities, key=probabilities.__getitem__)
     log.info("Effort for conversation %s on %s: %s %s", conversation_id, model, effort, probabilities)

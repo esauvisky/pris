@@ -66,8 +66,8 @@ async def _retitle(cfg: Config, conversation_id: str, *, first: bool) -> None:
             probabilities = await decision.ask(
                 cfg, "title-route", {"KEEP": "title-keep", "RENAME": "title-rename"}, title=current, messages=messages
             )
-        except decision.RateLimited:
-            log.warning("Decision model rate-limited; skipping keep check for conversation %s title", conversation_id)
+        except decision.Unavailable as e:
+            log.warning("%s; skipping keep check for conversation %s title", e, conversation_id)
         else:
             if probabilities["KEEP"] >= titles.keep_probability:
                 return

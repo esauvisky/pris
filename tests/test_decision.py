@@ -174,10 +174,11 @@ def test_choose_refreshes_a_token_that_is_about_to_expire(monkeypatch):
 
 
 def test_a_failed_refresh_or_decision_raises(monkeypatch):
-    # A server failure is not a sign-out: it raises as it is.
+    # A refused decision call is Unavailable, not a sign-out; a failed refresh raises as it is.
     _serve(monkeypatch, lambda request: httpx.Response(503))
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(decision.Unavailable) as refused:
         asyncio.run(decision.choose("state", {"A": "only"}))
+    assert not isinstance(refused.value, decision.SignedOut)
     raw = copy.deepcopy(load_config().raw)
     raw["decision"]["refresh"]["expires_at"] = "2020-01-01T00:00:00+00:00"
     old = save_config(raw).decision
@@ -511,7 +512,7 @@ def test_admin_sign_in_stores_the_new_tokens(admin_client, monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         if str(request.url) == dec.refresh.device_url:
-            assert body == {"client_id": dec.refresh.client_id}
+            assert body == {"client_id": dec.refresh.client_id, "supports_org_scope": True}
             return httpx.Response(200, json={
                 "device_code": "dev-1", "user_code": "ABCD-EFGH", "expires_in": 600, "interval": 5,
                 "verification_uri_complete": "/device?user_code=ABCD-EFGH",
@@ -1288,7 +1289,7 @@ def test_voice_reuses_frozen_effort_on_continue_and_picks_fresh_on_split(monkeyp
 
 def test_a_rate_limited_decision_alerts_once_and_resets_after_recovery(monkeypatch):
     _telegram(monkeypatch)
-    monkeypatch.setattr(decision, "_rate_limit_alerted_token", None)
+    monkeypatch.setattr(decision, "_outage_alerted_token", None)
     sent = []
     status = {"code": 429}
 
@@ -1399,3 +1400,43 @@ def test_rate_limited_decision_falls_back_across_voice_effort_cron_naming_and_cl
     tool_fn = mcp._tool_manager._tools["classify"].fn
     with pytest.raises(ToolError, match="weekly limit"):
         asyncio.run(tool_fn("state", {"A": "a", "B": "b"}))
+
+
+def test_a_forbidden_or_unreachable_decision_is_unavailable_and_voice_falls_back(monkeypatch):
+    from pris.channels import voice
+
+    _telegram(monkeypatch)
+    monkeypatch.setattr(decision, "_outage_alerted_token", None)
+    sent = []
+    mode = {"fail": "403"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.telegram.org":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True})
+        if mode["fail"] == "connect":
+            raise httpx.ConnectError("down")
+        return httpx.Response(403, json={"type": "error", "error": {"type": "permission_error", "message": "Workspace selection is required"}})
+
+    _serve(monkeypatch, handler)
+    with pytest.raises(decision.Unavailable, match="Workspace selection is required"):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+    mode["fail"] = "connect"
+    with pytest.raises(decision.Unavailable, match="unreachable"):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+    # One alert for the token, whatever the failure.
+    assert len(sent) == 1 and "Workspace selection is required" in sent[0]["text"]
+    assert asyncio.run(voice._estimate_seconds(load_config(), "lights")) is None
+
+
+def test_device_sign_in_asks_for_an_org_scoped_token(monkeypatch):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"device_code": "d", "user_code": "u", "expires_in": 600, "interval": 5, "verification_uri_complete": "/x"})
+
+    _serve(monkeypatch, handler)
+    dec = load_config().decision
+    asyncio.run(decision.start_login(dec))
+    assert seen == [{"client_id": dec.refresh.client_id, "supports_org_scope": True}]
