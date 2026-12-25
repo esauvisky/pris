@@ -9,7 +9,8 @@ html { overscroll-behavior-y: contain; }
 
 /* ---------- the rail: new chat, the conversations, who you are ---------- */
 /* its edge, dragged or stepped with the arrow keys to set its width; drawn like the admin workbench's dividers */
-#rail-resize { position: absolute; top: 0; bottom: 0; right: -6px; width: 9px; cursor: col-resize; touch-action: none; outline: none; }
+/* fixed, not absolute: a rail that scrolls as a whole (a short screen) would clip it and scroll sideways */
+#rail-resize { position: fixed; top: 0; bottom: 0; left: calc(var(--sidebar-w) - 4px); width: 9px; cursor: col-resize; touch-action: none; outline: none; }
 #rail-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background-color .14s var(--ease-out); }
 @media (hover: hover) { #rail-resize:hover::after { background: var(--ctl-line); } }
 #rail-resize:focus-visible::after, #rail-resize.dragging::after { background: var(--ink); }
@@ -800,17 +801,18 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 
 ::view-transition-group(composer) { animation-duration: .55s; animation-timing-function: var(--ease-out); }
 
+/* With the keyboard up, or on a phone held sideways, the rail or drawer is short: the list keeps some rows and it all scrolls. */
+@media (max-height: 640px) {
+  #sidebar { overflow-y: auto; }
+  #history { min-height: 11rem; }
+}
+
 @media (max-width: 860px) {
   body { padding-left: 0; }
   #picker-btn { display: none; } /* the model line of the top bar opens the same picker */
   main { padding-left: env(safe-area-inset-left); }
   body:not(.empty) #dock { left: 0; padding-left: env(safe-area-inset-left); }
   #rail-resize { display: none; }
-  /* With the keyboard up, or on a phone held sideways, the drawer is short: the list keeps some rows and it all scrolls. */
-  @media (max-height: 640px) {
-    #sidebar { overflow-y: auto; }
-    #history { min-height: 11rem; }
-  }
   #examples { width: calc(100vw - 1.5rem); }
   #thread { padding-top: 20px; }
   #thread :is(.turn, .question-card) { scroll-margin-top: max(64px + env(safe-area-inset-top), var(--bar-h, 0px) + 3px); }
@@ -854,7 +856,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }
   #btw-input { padding-block: 10px; }
-  #rail-resize { right: -9px; width: 21px; }
+  #rail-resize { left: calc(var(--sidebar-w) - 13px); width: 21px; }
   #rail-resize::after { left: 11px; }
   /* A smaller text size shrinks neither these targets nor, under the 16px iOS zooms into, a field being typed in. */
   #menu-btn, .foot-link, .theme-switch button { min-width: 40px; min-height: 40px; }
