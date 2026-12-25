@@ -413,9 +413,15 @@ async def topics_to_review(cfg: Config, work_dir: Path) -> str:
     threshold = cfg.channels["reflect"].close_topic_probability
     scores: dict[str, float] = {}
     if threshold is not None:
-        for topic in topics:
-            scores[topic["conversation_id"]] = await decision.topic_close_probability(cfg, topic, now)
-        topics = [t for t in topics if scores[t["conversation_id"]] >= threshold]
+        try:
+            for topic in topics:
+                scores[topic["conversation_id"]] = await decision.topic_close_probability(cfg, topic, now)
+        except decision.RateLimited:
+            log.warning("Decision model rate-limited; offering all %d live topics to reflection", len(topics))
+            threshold = None
+            scores.clear()
+        else:
+            topics = [t for t in topics if scores[t["conversation_id"]] >= threshold]
     if not topics:
         return ""
     sections = [

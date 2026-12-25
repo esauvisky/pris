@@ -62,11 +62,15 @@ async def _retitle(cfg: Config, conversation_id: str, *, first: bool) -> None:
     if not messages:
         return
     if not first and titles.keep_probability is not None:
-        probabilities = await decision.ask(
-            cfg, "title-route", {"KEEP": "title-keep", "RENAME": "title-rename"}, title=current, messages=messages
-        )
-        if probabilities["KEEP"] >= titles.keep_probability:
-            return
+        try:
+            probabilities = await decision.ask(
+                cfg, "title-route", {"KEEP": "title-keep", "RENAME": "title-rename"}, title=current, messages=messages
+            )
+        except decision.RateLimited:
+            log.warning("Decision model rate-limited; skipping keep check for conversation %s title", conversation_id)
+        else:
+            if probabilities["KEEP"] >= titles.keep_probability:
+                return
     prompt = scrub_secrets(
         load_prompt("conversation-title", title="(none yet)" if first else current, messages=messages),
         cfg.secret_values(),

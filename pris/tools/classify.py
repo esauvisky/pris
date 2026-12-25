@@ -16,8 +16,11 @@ def register(mcp: MCPServer, cfg: Config) -> None:
         if len(options) < 2:
             raise ToolError("options needs two or more choices")
         secrets = cfg.secret_values()
-        probabilities = await decision.choose(
-            scrub_secrets(state, secrets),
-            {name: scrub_secrets(meaning, secrets) for name, meaning in options.items()},
-        )
+        try:
+            probabilities = await decision.choose(
+                scrub_secrets(state, secrets),
+                {name: scrub_secrets(meaning, secrets) for name, meaning in options.items()},
+            )
+        except decision.RateLimited as e:
+            raise ToolError(str(e)) from e
         return json.dumps(probabilities, ensure_ascii=False)

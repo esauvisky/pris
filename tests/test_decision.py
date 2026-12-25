@@ -1284,3 +1284,118 @@ def test_voice_reuses_frozen_effort_on_continue_and_picks_fresh_on_split(monkeyp
         assert picked == [(None, "compare five laptops")]
 
     asyncio.run(play())
+
+
+def test_a_rate_limited_decision_alerts_once_and_resets_after_recovery(monkeypatch):
+    _telegram(monkeypatch)
+    monkeypatch.setattr(decision, "_rate_limit_alerted_token", None)
+    sent = []
+    status = {"code": 429}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.telegram.org":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True})
+        if status["code"] == 429:
+            return httpx.Response(429, json={"error": {"type": "GoUsageLimitError", "message": "weekly limit reached"}})
+        return httpx.Response(200, json={"answers": {"choice": {"probabilities": {"A": 1.0}}}})
+
+    _serve(monkeypatch, handler)
+    for _ in range(2):
+        with pytest.raises(decision.RateLimited, match="weekly limit reached"):
+            asyncio.run(decision.choose("state", {"A": "only"}))
+    assert len(sent) == 1 and "weekly limit reached" in sent[0]["text"]
+    assert sent[0]["text"].endswith("https://pris.example.com/admin#models")
+
+    # A successful call clears the alert guard so a later 429 alerts again.
+    status["code"] = 200
+    assert asyncio.run(decision.choose("state", {"A": "only"})) == {"A": 1.0}
+    status["code"] = 429
+    with pytest.raises(decision.RateLimited):
+        asyncio.run(decision.choose("state", {"A": "only"}))
+    assert len(sent) == 2
+
+
+def test_rate_limited_decision_falls_back_across_voice_effort_cron_naming_and_classify(admin, tmp_path, monkeypatch):
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+    from pris.channels import cron, voice
+    from pris.core import naming, runtime
+    from pris.tools import classify
+
+    cfg = load_config()
+    monkeypatch.setattr(decision, "model_efforts", lambda c: asyncio.sleep(0, result={}))
+
+    async def rate_limited(state: str, criteria: dict[str, str]) -> dict[str, float]:
+        raise decision.RateLimited("decision model rate-limited: weekly limit")
+
+    monkeypatch.setattr(decision, "choose", rate_limited)
+
+    # Effort falls back to None (channel default).
+    assert asyncio.run(decision.turn_effort(cfg, "voice", None, "hello", model=None, effort=None)) is None
+
+    # Voice follow-up falls back to question-mark check.
+    assert asyncio.run(voice._expects_reply(cfg, "Want more?")) is True
+    assert asyncio.run(voice._expects_reply(cfg, "Done.")) is False
+
+    # Voice opener estimate falls back to None -> random opener + voice.wait_seconds.
+    assert asyncio.run(voice._estimate_seconds(cfg, "what time is it")) is None
+
+    # Voice delay message falls back to first delay option.
+    cid = str(uuid.uuid4())
+    db.create_conversation(cid, "voice", "voice", "probe", "m")
+    db.append_event(cid, {"type": "user", "text": "check status"})
+    slot = voice._Slot(cid, "check status", None, 30, True, answered_at=None, superseded=False)
+    delay = asyncio.run(voice._delay_message(cfg, slot, 0.0))
+    assert f"{voice.DELAY_MINUTES[0]} more minutes" in delay
+
+    # Voice _begin_turn falls back to IDLE_SECONDS cutoff, channel effort (None), and fixed opener.
+    db.set_chat_state("voice", active_conversation_id=cid)
+    monkeypatch.setattr(voice, "_slots", {cid: voice._Slot(cid, "check status", None, 30, True, answered_at=1.0, superseded=False)})
+    monkeypatch.setattr(voice, "_last_conv_id", cid)
+    started = []
+
+    async def fake_start(c, conv_id, **kw):
+        started.append((conv_id, kw["effort"]))
+        return runtime.Started(conv_id, 0, False, {}, "m", kw["effort"])
+
+    monkeypatch.setattr(voice, "start_or_steer", fake_start)
+    monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
+    # Recent conversation -> continues same cid.
+    new_slot, _, _ = asyncio.run(voice._begin_turn(cfg, "still checking", stream_mode=False))
+    assert started[-1] == (cid, None) and new_slot.opener in cfg.voice.openers and new_slot.wait_seconds == cfg.voice.wait_seconds
+    # Stale conversation (> IDLE_SECONDS) -> opens a fresh cid.
+    db._conn.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (1.0, cid))
+    voice._slots[cid].answered_at = 1.0
+    asyncio.run(voice._begin_turn(cfg, "new question", stream_mode=False))
+    assert started[-1][0] != cid and started[-1][1] is None
+
+    # Cron topics_to_review falls back to offering every live DM topic without scores.
+    raw = copy.deepcopy(load_config().raw)
+    raw["telegram"] = {"bot_token": "123456:tok", "home_channel": "111", "topics": True}
+    cfg_tg = save_config(raw)
+    t_cid = str(uuid.uuid4())
+    db.create_conversation(t_cid, "telegram", admin.id, "Rate limited topic", "m")
+    db.append_event(t_cid, {"type": "user", "text": "hello"})
+    db.upsert_telegram_topic(111, 77777, name="Rate limited topic")
+    db.set_chat_state("111:77777", active_conversation_id=t_cid)
+    block = asyncio.run(cron.topics_to_review(cfg_tg, tmp_path))
+    assert "Rate limited topic" in (tmp_path / "topics.md").read_text(encoding="utf-8") and "CLOSE " not in block
+
+    # Naming falls back to asking the title model directly.
+    raw = copy.deepcopy(load_config().raw)
+    raw["titles"] = {"role": "fast", "keep_probability": 0.8}
+    cfg_titles = save_config(raw)
+    n_cid = str(uuid.uuid4())
+    db.create_conversation(n_cid, "web", admin.id, "Old title", "m")
+    db.append_event(n_cid, {"type": "user", "text": "switch topic to bikes"})
+    _serve(monkeypatch, lambda req: httpx.Response(200, json={"content": [{"type": "text", "text": "Bikes discussion"}]}))
+    asyncio.run(naming._retitle(cfg_titles, n_cid, first=False))
+    assert db.get_conversation(n_cid)["title"] == "Bikes discussion"
+
+    # classify MCP tool translates RateLimited into ToolError.
+    mcp = MCPServer("test")
+    classify.register(mcp, cfg)
+    tool_fn = mcp._tool_manager._tools["classify"].fn
+    with pytest.raises(ToolError, match="weekly limit"):
+        asyncio.run(tool_fn("state", {"A": "a", "B": "b"}))

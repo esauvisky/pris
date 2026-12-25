@@ -35,10 +35,42 @@ REFRESH_LOCK_PATH = DATA_DIR / "decision-refresh.lock"
 _alert_lock = asyncio.Lock()
 # The access token the last signed-out alert was sent for: one alert per login, not one per failing message.
 _alerted_token: str | None = None
+# The access token the last rate-limit alert was sent for: cleared on a successful call or a new sign-in.
+_rate_limit_alerted_token: str | None = None
 
 
 class SignedOut(RuntimeError):
     """The decision login is no longer valid: an admin has to sign in again."""
+
+
+class RateLimited(RuntimeError):
+    """The decision model refused the request with HTTP 429 (quota or rate limit)."""
+
+
+def _admin_models_where(cfg: Config) -> str:
+    # web.url is optional by design: without a public URL the alert names the page instead of linking it.
+    return "the admin panel, Models" if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#models"
+
+
+async def _notify_admins(cfg: Config, kind: str, text: str) -> bool:
+    """Sends `text` to every admin on Telegram. Returns True once it reached at least one admin."""
+    token = cfg.telegram.bot_token
+    # Sent once it reached any admin: one that cannot be reached must not repeat it to the others.
+    delivered = False
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        for chat_id in users.admin_telegram_ids():
+            try:
+                r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": text})
+            except httpx.RequestError as e:
+                # httpx attaches the request (whose URL contains the bot token) to RequestError; strip it.
+                log.error("Failed to send decision %s alert to admin %s (%s): %s", kind, chat_id, type(e).__name__, str(e).replace(token, "<redacted>"))
+                continue
+            if r.is_success:
+                delivered = True
+            else:
+                # Never raise httpx's HTTPStatusError: its message includes the request URL containing the bot token.
+                log.error("Failed to send decision %s alert (HTTP %s for admin %s): %s", kind, r.status_code, chat_id, r.text[:500])
+    return delivered
 
 
 async def _signed_out(dec: DecisionConfig, reason: str) -> SignedOut:
@@ -52,28 +84,45 @@ async def _signed_out(dec: DecisionConfig, reason: str) -> SignedOut:
         current = cfg.decision is not None and cfg.decision.access_token == dec.access_token
         # Telegram is optional by design: without it the error is the only report.
         if current and cfg.telegram is not None and _alerted_token != dec.access_token:
-            # web.url is optional by design: without a public URL the alert names the page instead of linking it.
-            where = "the admin panel, Models" if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#models"
-            text = f"Decision model signed out ({reason}). Every message and voice request fails until you sign in again: {where}"
-            token = cfg.telegram.bot_token
-            # Sent once it reached any admin: one that cannot be reached must not repeat it to the others.
-            delivered = False
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                for chat_id in users.admin_telegram_ids():
-                    try:
-                        r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": text})
-                    except httpx.RequestError as e:
-                        # httpx attaches the request (whose URL contains the bot token) to RequestError; strip it.
-                        log.error("Failed to send decision sign-out alert to admin %s (%s): %s", chat_id, type(e).__name__, str(e).replace(token, "<redacted>"))
-                        continue
-                    if r.is_success:
-                        delivered = True
-                    else:
-                        # Never raise httpx's HTTPStatusError: its message includes the request URL containing the bot token.
-                        log.error("Failed to send decision sign-out alert (HTTP %s for admin %s): %s", r.status_code, chat_id, r.text[:500])
-            if delivered:
+            text = f"Decision model signed out ({reason}). Every message and voice request fails until you sign in again: {_admin_models_where(cfg)}"
+            if await _notify_admins(cfg, "sign-out", text):
                 _alerted_token = dec.access_token
     return SignedOut(f"decision model signed out: {reason}; sign in again in the admin panel")
+
+
+def _rate_limit_detail(r: httpx.Response) -> str:
+    """Extracts a short human-readable reason from an HTTP 429 response body."""
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        err = body["error"] if "error" in body else None
+        if isinstance(err, dict) and "message" in err and isinstance(err["message"], str) and err["message"].strip():
+            return err["message"].strip()
+        if isinstance(err, str) and err.strip():
+            return err.strip()
+        if "message" in body and isinstance(body["message"], str) and body["message"].strip():
+            return body["message"].strip()
+    text = r.text.strip()
+    return text[:300] if text else "HTTP 429 Too Many Requests"
+
+
+async def _rate_limited(dec: DecisionConfig, detail: str) -> RateLimited:
+    """Tells every admin on Telegram, once per token until a call succeeds or a new sign-in happens, that
+    the decision model is rate-limited. Returns the error for the caller to raise."""
+    global _rate_limit_alerted_token
+    async with _alert_lock:
+        cfg = load_config()
+        current = cfg.decision is not None and cfg.decision.access_token == dec.access_token
+        if current and cfg.telegram is not None and _rate_limit_alerted_token != dec.access_token:
+            text = (
+                f"Decision model rate-limited ({detail}). "
+                f"Channels are falling back to fixed rules until it recovers or you sign in again: {_admin_models_where(cfg)}"
+            )
+            if await _notify_admins(cfg, "rate-limit", text):
+                _rate_limit_alerted_token = dec.access_token
+    return RateLimited(f"decision model rate-limited: {detail}")
 
 
 async def _current() -> DecisionConfig:
@@ -130,6 +179,7 @@ async def _refresh(dec: DecisionConfig) -> DecisionConfig:
 async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
     """Asks the decision model which option fits `state`. `criteria` maps each option to what it means.
     Returns the probability of every option."""
+    global _rate_limit_alerted_token
     dec = await _current()
     async with httpx.AsyncClient(timeout=20.0) as client:
         r = await client.post(
@@ -143,7 +193,12 @@ async def choose(state: str, criteria: dict[str, str]) -> dict[str, float]:
         )
     if r.status_code == 401:
         raise await _signed_out(dec, "access token refused")
+    if r.status_code == 429:
+        raise await _rate_limited(dec, _rate_limit_detail(r))
     r.raise_for_status()
+    if _rate_limit_alerted_token is not None:
+        async with _alert_lock:
+            _rate_limit_alerted_token = None
     return r.json()["answers"]["choice"]["probabilities"]
 
 
@@ -168,7 +223,7 @@ async def poll_login(dec: DecisionConfig, device_code: str) -> str:
     """Asks once whether the device login was approved. Returns 'approved' once it was (storing the new token
     pair and resetting the sign-out alert), 'pending' while waiting, or 'slow_down' when the server asks for a
     longer poll interval. RuntimeError when it was refused or expired."""
-    global _alerted_token
+    global _alerted_token, _rate_limit_alerted_token
     async with httpx.AsyncClient(timeout=30.0) as client:
         r = await client.post(
             dec.refresh.url,
@@ -187,6 +242,7 @@ async def poll_login(dec: DecisionConfig, device_code: str) -> str:
                 store_decision_tokens(body["access_token"], body["refresh_token"], expires_at)
             async with _alert_lock:
                 _alerted_token = None
+                _rate_limit_alerted_token = None
         log.info("Decision login approved, expires %s", expires_at.isoformat(timespec="seconds"))
         return "approved"
     if body["error"] == "authorization_pending":
@@ -239,13 +295,17 @@ async def pick_effort(
     if len(options) < 2:
         log.info("Effort for conversation %s on %s: %s without asking", conversation_id, model, options)
         return options[0] if options else None
-    probabilities = await ask(
-        cfg,
-        "effort-route",
-        {effort: f"effort-{effort}" for effort in options},
-        history=_history(conversation_id),
-        message=_line(message, MESSAGE_CHARS),
-    )
+    try:
+        probabilities = await ask(
+            cfg,
+            "effort-route",
+            {effort: f"effort-{effort}" for effort in options},
+            history=_history(conversation_id),
+            message=_line(message, MESSAGE_CHARS),
+        )
+    except RateLimited:
+        log.warning("Decision model rate-limited; keeping channel effort for conversation %s on %s", conversation_id, model)
+        return None
     effort = max(probabilities, key=probabilities.__getitem__)
     log.info("Effort for conversation %s on %s: %s %s", conversation_id, model, effort, probabilities)
     return effort
