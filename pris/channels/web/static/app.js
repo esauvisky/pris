@@ -2297,7 +2297,11 @@ async function follow(r, mine) {
       if (ev.type === "undone") {
         // Another tab may have added the undone turn after this page loaded an empty thread.
         const turns = thread.querySelectorAll(".turn:not([data-command])");
-        if (turns.length > 0) turns[turns.length - 1].remove();
+        if (turns.length > 0) {
+          const last = turns[turns.length - 1];
+          if (editingTurn === last.turn) editingTurn = null; // its editor goes with it
+          last.remove();
+        }
         continue;
       }
       if (ev.type === "user" && mine.turn.asked) {
