@@ -115,3 +115,17 @@ def test_the_picker_says_what_runs_now_and_how_an_effort_the_model_refuses_runs(
     got = admin_client.get(URL, params={"conversation_id": conversation_id}).json()
     assert got["running"] == {"model": "model-a", "effort": "low"} and got["model"]["override"] == "model-b"
     assert {"value": "medium", "runs_as": "high"} in got["efforts"]
+
+
+def test_effort_next_steps_from_what_the_chat_runs_on(admin_client, monkeypatch):
+    levels = list(commands.EFFORTS)
+    start = levels.index(load_config().channels["web"].main.effort)
+    for step in range(1, len(levels) + 1):
+        expected = levels[(start + step) % len(levels)]
+        assert f"effort: {expected} on " in _command(admin_client, "/effort next", None)
+        assert admin_client.get(URL).json()["effort"]["override"] == expected
+
+    # A default left to the decision model starts at the first level.
+    _decided_efforts(monkeypatch, ("low", "high"))
+    _command(admin_client, "/effort default", None)
+    assert f"effort: {levels[0]} on " in _command(admin_client, "/effort next", None)

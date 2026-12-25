@@ -1762,7 +1762,7 @@ function queuedRow(item) {
 // sent or removed meanwhile (404: the conversation is loaded again), or another conversation is on screen.
 async function queueCall(item, method, action) {
   const conversationId = current;
-  const r = await call(`/api/conversations/${conversationId}/queue/${item.id}${action}`, { method });
+  const r = await callAfterEffort(`/api/conversations/${conversationId}/queue/${item.id}${action}`, { method });
   if (current !== conversationId) return null;
   if (r.status === 404) { await openConversation(current); return null; }
   if (!r.ok) throw new Error(`queue: HTTP ${r.status} ${await errorDetail(r)}`);
@@ -1822,7 +1822,7 @@ async function editQueued(item) {
 async function queueMessage(question, images, files) {
   const turn = stream.turn;
   const conversationId = current;
-  const r = await call("/api/chat", {
+  const r = await callAfterEffort("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ conversation_id: conversationId, message: question, images, files, queue: true }),
@@ -1945,7 +1945,7 @@ async function ask(question, images, files) {
   const controller = new AbortController();
   let r;
   try {
-    r = await call("/api/chat", {
+    r = await callAfterEffort("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_id: current, message: question, images, files }),
@@ -1973,7 +1973,7 @@ async function steer(question, images, files) {
   const turn = stream.turn;
   turn.status("Steering");
   const controller = new AbortController();
-  const r = await call("/api/chat", {
+  const r = await callAfterEffort("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ conversation_id: current, message: question, images, files }),
@@ -2007,7 +2007,7 @@ async function command(question, images = [], files = []) {
   turn.el.scrollIntoView({ block: "start", behavior: "smooth" });
   let r;
   try {
-    r = await call("/api/chat", {
+    r = await callAfterEffort("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_id: current, message: question, images, files }),
@@ -2077,7 +2077,7 @@ async function editTurn(turn, message) {
   const conversationId = current;
   let r;
   try {
-    r = await call(`/api/conversations/${encodeURIComponent(conversationId)}/edit`, {
+    r = await callAfterEffort(`/api/conversations/${encodeURIComponent(conversationId)}/edit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seq: turn.seq, message }),
@@ -2710,7 +2710,7 @@ async function askAside(question) {
   };
 
   try {
-    const r = await call(`/api/conversations/${encodeURIComponent(chat.conversation)}/btw`, {
+    const r = await callAfterEffort(`/api/conversations/${encodeURIComponent(chat.conversation)}/btw`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question, earlier: chat.earlier.slice(-20) }), // the most the server takes
@@ -3482,7 +3482,7 @@ async function openPicker(mode) {
   // On a touch screen a focused filter would bring up the keyboard over the list.
   if (!touch.matches) pickerSearch.focus();
   const id = opening !== null ? opening : current;
-  const r = await call(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
+  const r = await callAfterEffort(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
   if (request !== pickerRequest) return;
   if (r.ok) {
     pickerData = await r.json();
@@ -3502,22 +3502,29 @@ function togglePicker() {
 
 // Alt+T: the level after the chat's own, set at once as /effort would be, for all the person's web chats like a pick.
 // The command's reply is not drawn and not stored: the top bar says the effort.
-async function cycleEffort() {
+let effortSet = Promise.resolve(); // settles once the server has answered every Alt+T so far
+
+function cycleEffort() {
   const id = opening !== null ? opening : current;
-  const r = await call(`/api/model-choices${id === null ? "" : `?${new URLSearchParams({ conversation_id: id })}`}`);
-  if (!r.ok) throw new Error(`model choices: HTTP ${r.status} ${await errorDetail(r)}`);
-  const { efforts, effort } = await r.json();
-  // A null default is one the decision model picks from the message: the steps then start at the first level.
-  const now = effort.override === null ? effort.default : effort.override;
-  const next = efforts[(efforts.findIndex((e) => e.value === now) + 1) % efforts.length].value;
-  const sent = await call("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: id, message: `/effort ${next}` }),
-  });
-  if (!sent.ok) throw new Error(`effort: HTTP ${sent.status} ${await errorDetail(sent)}`);
-  await sent.text();
-  await loadModelLine();
+  // One after another, so each steps from the one before. A failure is reported as uncaught, and what waits
+  // behind it still goes out.
+  effortSet = effortSet.then(async () => {
+    const r = await call("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: id, message: "/effort next" }),
+    });
+    if (!r.ok) throw new Error(`effort: HTTP ${r.status} ${await errorDetail(r)}`);
+    await r.text();
+    loadModelLine();
+  }).catch(reportError);
+}
+
+// For what runs or shows an effort: it follows the Alt+T presses made before it. The options, and the conversation
+// they name, are those of the moment of the call.
+async function callAfterEffort(url, options) {
+  await effortSet;
+  return call(url, options);
 }
 
 function pick(row) {

@@ -382,6 +382,13 @@ async def execute_command(
             ) + (Choice(("✓ " if no_override else "") + "default", "/effort default"),)
             return CommandResult(reply=f"effort: {runs_as(cur)} on {model}", choices=choices)
         value = args.lower()
+        # The level after the chat's own, asked for in one message: the web chat's Alt+T.
+        if value == "next":
+            now = None if st is None else st["effort"]
+            if now is None:
+                now = _default_effort(cfg, source, active_conversation_id, accepted)
+            # Still None: the decision model picks from the message, and the steps start at the first level.
+            value = EFFORTS[0 if now is None else (EFFORTS.index(now) + 1) % len(EFFORTS)]
         if value == "default":
             db.clear_chat_override(chat_key, "effort")
             effort = _default_effort(cfg, source, active_conversation_id, accepted)
