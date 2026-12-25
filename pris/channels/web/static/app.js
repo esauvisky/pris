@@ -92,6 +92,7 @@ let deepOn = false;           // deep search is configured, from /api/meta
 let deep = null;
 let favorites = new Map();    // conversation id to favorite marker, as of the last loadHistory
 let historyLoad = 0;          // number of the newest loadHistory; an older response is dropped
+let historyFetching = 0;      // loadHistory requests under way; the timer adds none, which would drop their answers
 let me = null;        // {name, linked, browser, admin} from /api/me; null until this browser has a session
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
@@ -3713,11 +3714,12 @@ async function loadHistory() {
   const params = found === null ? { source, q: query } : {};
   let all, markers, prefs;
   try {
+    historyFetching++;
     [all, markers, prefs] = await Promise.all([
       readList(`/api/conversations?${new URLSearchParams(params)}`, "history"),
       readList("/api/favorites?markers=true", "favorites"),
       readList("/api/list-prefs", "list prefs"),
-    ]);
+    ]).finally(() => historyFetching--);
   } catch (err) {
     if (load === historyLoad) {
       const what = listed === null ? "Cannot load conversations."
@@ -4284,7 +4286,7 @@ async function answerFromRail(conversationId, qid, answer, box) {
 
 // Other conversations change state on their own (a cron turn runs, a question waits): the rail follows while the page
 // is in view, and at once when it comes back into view.
-setInterval(() => { if (!document.hidden && me !== null && me.linked) loadHistory(); }, 5000);
+setInterval(() => { if (!document.hidden && me !== null && me.linked && historyFetching === 0) loadHistory(); }, 5000);
 setInterval(() => { if (!document.hidden && me !== null && me.linked) { loadModelLine(); catchUp(drawnActivity); } }, 15000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && me !== null && me.linked) loadHistory(); });
 
