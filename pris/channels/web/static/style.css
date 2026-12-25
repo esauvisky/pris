@@ -145,13 +145,29 @@ body:not(.empty) #intro, body:not(.empty) #examples { display: none; }
 #model-line:not(:disabled) { display: grid; grid-template-columns: minmax(0, auto) 12px; justify-items: end; align-items: center; column-gap: 6px; }
 #model-line:not(:disabled)::after { content: ""; grid-column: 2; grid-row: 1 / span 2; width: 12px; height: 12px; background: var(--chevron) center / contain no-repeat; }
 #model-used, #model-next { grid-column: 1; }
+/* the other end of a fork, by the model line: its title, or on a phone the branch alone */
+#lineage { display: flex; min-width: 0; margin-left: 4px; }
+#lineage[hidden] { display: none; }
+#lineage > * {
+  display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; padding: 2px 8px;
+  border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--ink); font-size: .8125rem; font-weight: 600; text-decoration: none;
+}
+#lineage .lineage-text { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.branch { flex: none; width: 14px; height: 14px; }
+#history .branch { display: inline-block; margin-right: 5px; vertical-align: -2px; }
+#forks-dialog .sheet-body { grid-template-columns: minmax(0, 1fr); }
+#forks-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 50dvh; overflow-y: auto; }
+#forks-list .choice { display: grid; text-align: left; text-decoration: none; color: var(--ink); }
+#forks-list .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#forks-list .d { font-size: .78rem; font-style: italic; color: var(--muted); }
 @media (min-width: 861px) {
   /* The rail holds the brand and the menu is open: the bar stands on the page's ground, at the column's edge. */
   #topbar.chatbar { display: flex; min-height: 2.75rem; padding: 4px 0; background: var(--water); border-bottom: 1px solid var(--rule); }
   body.empty #topbar.chatbar { border-bottom-color: transparent; }
-  #topbar.chatbar:has(#model-line[hidden]) { display: none; }
+  #topbar.chatbar:has(#model-line[hidden]):has(#lineage[hidden]) { display: none; }
   #topbar.chatbar #menu-btn, #topbar.chatbar .topbar-brand { display: none; }
-  #model-line, #model-line:not(:disabled) { display: flex; flex-direction: row; align-items: center; column-gap: 10px; margin: 0 auto 0 max(0px, calc((100% - var(--column)) / 2)); }
+  #model-line, #model-line:not(:disabled) { display: flex; flex-direction: row; align-items: center; column-gap: 10px; margin: 0 0 0 max(0px, calc((100% - var(--column)) / 2)); }
+  #lineage { margin-right: auto; }
 }
 
 #thread { display: flex; flex-direction: column; gap: 14px; padding: 30px 0 calc(var(--dock-h, 120px) + 28px); }
@@ -702,7 +718,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 
 @media (hover: hover) {
   #new-btn:hover, #send:hover:not(:disabled), .sheet-go:hover:not(:disabled), .edit-save:hover:not(:disabled), .question-send:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
-  #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover { background: var(--hover); }
+  #history button:hover:not([aria-current="true"]), .filter-chip[aria-pressed="false"]:hover, #lineage > :is(a, button):hover { background: var(--hover); }
   #history .rail-answer button:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)), #deep-search-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
@@ -766,6 +782,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #composer:has(#stop:not([hidden])) #stop { margin-left: auto; }
   #commands, #tray { order: -2; }
   .turn > summary { padding: 10px 14px; gap: 8px; }
+  #lineage .lineage-text { display: none; }
   .edit-form { padding: 12px 14px; }
   .edit-hint { flex: 1 0 100%; }
   .turn-body { padding: 8px 14px 14px; }
@@ -781,6 +798,8 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #new-btn, #history button, #deep-search-btn { min-height: 44px; }
   .edit-btn { width: 38px; height: 38px; opacity: .75; }
   #topbar-star { width: 44px; height: 44px; }
+  #lineage > * { min-width: 44px; min-height: 44px; }
+  #forks-list .choice { min-height: 44px; }
   #history .star { width: 44px; height: 44px; }
   #history .history-row > button:first-child { padding-right: 46px; }
   .edit-cancel, .edit-save, .sheet input, .sheet-go, .pill, .choice, .question-input, .question-send, #btw-input { min-height: 44px; }

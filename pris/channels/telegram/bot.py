@@ -763,7 +763,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 own_chat=msg.chat.type == "private",
                 prompt=_wrap_telegram_prompt(msg.chat.type, user, load_prompt("fork", text=prompt), [], quoted),
                 images=[],
-                user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()}
+                user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time(), "fork": True}
                 | ({"quoted": quoted} if quoted else {}),
                 model=model,
                 effort=effort,

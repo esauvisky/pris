@@ -311,6 +311,9 @@ async def execute_command(
                         load_prompt("attached-file", path=str(uploads_dir / f["stored"]), name=f["name"]) for f in files
                     ),
                 )
+            # The prompt a fork was given keeps the notice that it runs in a copy.
+            if "fork" in ev:
+                prompt = load_prompt("fork", text=prompt)
             if rewound.is_first_turn:
                 db.set_conversation_title(active_conversation_id, text[:120])
 
@@ -327,6 +330,8 @@ async def execute_command(
             user_event["image_numbers"] = ev["image_numbers"]
             if new_text is not None:
                 prompt = label_images(prompt, user_event)
+        if "fork" in ev:
+            user_event["fork"] = True
         # A Telegram prompt that replied to something keeps that quote.
         if "quoted" in ev:
             user_event["quoted"] = ev["quoted"]

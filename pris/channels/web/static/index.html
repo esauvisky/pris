@@ -29,6 +29,7 @@
     <span id="model-used"></span>
     <span id="model-next"></span>
   </button>
+  <span id="lineage" hidden></span>
   <button id="topbar-star" class="star" type="button" aria-label="Favorite" aria-pressed="false" hidden></button>
 </header>
 
@@ -194,6 +195,14 @@
       <ol id="share-list" aria-label="Recent conversations"></ol>
     </div>
     <button class="edit-cancel" id="share-cancel" type="button">Cancel</button>
+  </div>
+</dialog>
+
+<dialog id="forks-dialog" class="sheet" aria-labelledby="forks-title">
+  <div class="sheet-body">
+    <h2 id="forks-title">Forks</h2>
+    <ul id="forks-list"></ul>
+    <button class="sheet-go" id="forks-close" type="button">Close</button>
   </div>
 </dialog>
 

@@ -45,6 +45,10 @@ const shareStatus = document.getElementById("share-status");
 const shareTargets = document.getElementById("share-targets");
 const shareList = document.getElementById("share-list");
 const touch = matchMedia("(pointer: coarse)");
+const lineage = document.getElementById("lineage");
+const forksDialog = document.getElementById("forks-dialog");
+const forksList = document.getElementById("forks-list");
+const BRANCH_ICON = '<svg class="branch" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-2.5 3-7 4"/></svg>';
 
 // The one rule for the cursor. The page moves it into the prompt by itself only through focusPrompt(): when a
 // conversation is opened, a new chat started or the page loaded, a message sent, an attachment removed, and the model
@@ -1863,6 +1867,7 @@ function setConversation(id) {
   if (id !== current) {
     answerDrawn(null);
     drawnActivity = null;
+    lineage.hidden = true;
   }
   current = id;
   shareBtn.hidden = id === null;
@@ -2414,6 +2419,66 @@ async function saveAnswer(turn, answer, form, message) {
   answer.nodes = nodes;
 }
 
+// A link to another conversation that opens it here; a modified or middle click is the browser's own.
+function conversationLink(c) {
+  const a = document.createElement("a");
+  a.href = `/c/${c.id}`;
+  a.onclick = (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    forksDialog.close();
+    openConversation(c.id);
+  };
+  return a;
+}
+
+// The other end of a fork, in the top bar: the original (null: not there to open) and the copies, several in a sheet.
+function renderLineage(isFork, original, copies) {
+  const related = original === null ? copies : [original, ...copies];
+  const named = (c) => c.title.replace(/^Fork: /, ""); // the words beside it say so already
+  const span = (className, text) => {
+    const s = document.createElement("span");
+    s.className = className;
+    s.textContent = text;
+    return s;
+  };
+  lineage.hidden = !isFork && related.length === 0;
+  if (lineage.hidden) return;
+  let el;
+  let label;
+  if (related.length === 0) {
+    el = span("", "");
+    label = "Fork of a conversation that is gone";
+    el.append(span("lineage-text", "Fork"));
+  } else if (related.length === 1) {
+    const relation = original === null ? "Fork:" : "Fork of";
+    el = conversationLink(related[0]);
+    label = `${relation} ${named(related[0])}`;
+    el.append(span("lineage-text", label));
+  } else {
+    el = document.createElement("button");
+    el.type = "button";
+    label = `${related.length} forks`;
+    el.append(span("", String(related.length)), span("lineage-text", "forks"));
+    el.onclick = () => {
+      forksList.replaceChildren(...related.map((c) => {
+        const li = document.createElement("li");
+        const a = conversationLink(c);
+        a.className = "choice";
+        a.append(span("d", c === original ? "Fork of" : "Fork"), span("t", named(c)));
+        li.append(a);
+        return li;
+      }));
+      forksDialog.showModal();
+    };
+  }
+  el.insertAdjacentHTML("afterbegin", BRANCH_ICON);
+  el.title = label;
+  el.setAttribute("aria-label", label);
+  lineage.replaceChildren(el);
+}
+document.getElementById("forks-close").onclick = () => forksDialog.close();
+
 // Whether two lists of a turn's stored events say the same as far as both go. A result repeats the answer's text,
 // which an edit rewrites in both: the answer's own event tells.
 function agree(drawn, stored) {
@@ -2530,13 +2595,14 @@ async function openConversation(id, since = null) {
     return;
   }
   if (r.status === 204) return; // nothing new
-  const { events, running, queued, starting, activity } = data;
+  const { events, running, queued, starting, activity, fork, fork_of, forks } = data;
   detach();
   const atEnd = !switched && endOnScreen();
   if (switched) thread.replaceChildren();
   unloaded = false;
   setConversation(id);
   syncSend();
+  renderLineage(fork, fork_of, forks);
   renderQueue(queued);
   const { last, added } = drawThread(events, running);
   drawnActivity = activity;
@@ -3683,6 +3749,13 @@ function railRow(c) {
   b.dataset.state = c.state;
   b.setAttribute("aria-current", String(c.id === current));
   const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
+  // A copy stays told apart after the model or the person renames it.
+  if (c.fork) {
+    t.insertAdjacentHTML("afterbegin", BRANCH_ICON);
+    t.firstElementChild.removeAttribute("aria-hidden");
+    t.firstElementChild.setAttribute("role", "img");
+    t.firstElementChild.setAttribute("aria-label", "Fork of another conversation");
+  }
   const d = document.createElement("span"); d.className = "d";
   const status = { needs_you: "waiting for you", running: "working", idle: when(c.last_activity_at) }[c.state];
   d.textContent = `${c.source} · ${status}`;

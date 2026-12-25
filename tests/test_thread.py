@@ -3,6 +3,7 @@ import time
 import uuid
 
 from pris.core import db
+from test_fork import conversation as cli_conversation, fork, turns  # noqa: F401 (a fixture)
 
 
 def conversation(user) -> str:
@@ -21,3 +22,46 @@ def test_an_open_conversation_is_sent_again_only_after_something_happened(admin,
     again = admin_client.get(f"/api/conversations/{cid}", params={"activity": drawn})
     assert again.status_code == 200 and again.json()["events"][-1]["text"] == "from another surface"
     assert again.json()["activity"] != drawn
+
+
+def test_a_fork_links_both_ways_and_marks_its_row(turns, admin, member, admin_client, member_client):
+    cid = cli_conversation(admin)
+    drawn = admin_client.get(f"/api/conversations/{cid}").json()
+    assert (drawn["fork"], drawn["fork_of"], drawn["forks"]) == (False, None, [])
+    new = fork(admin_client, cid)
+    # The original hears of the copy at its next look.
+    again = admin_client.get(f"/api/conversations/{cid}", params={"activity": drawn["activity"]})
+    assert again.status_code == 200 and again.json()["forks"] == [{"id": new, "title": "Fork: Garden plan"}]
+    copy = admin_client.get(f"/api/conversations/{new}").json()
+    assert (copy["fork"], copy["fork_of"], copy["forks"]) == (True, {"id": cid, "title": "Garden plan"}, [])
+    db.set_conversation_title(new, "Renamed by the model")
+    rows = {row["id"]: row["fork"] for row in admin_client.get("/api/conversations").json()}
+    assert rows[new] is True and rows[cid] is False
+    assert member_client.get(f"/api/conversations/{new}").status_code == 404
+    # A copy of somebody else's conversation says it is one and names nothing.
+    theirs = str(uuid.uuid4())
+    db.copy_conversation(
+        cid, theirs, source="telegram", user_id=member.id, title="Fork", session_id="s", rewrite=lambda ev: ev
+    )
+    copy = member_client.get(f"/api/conversations/{theirs}").json()
+    assert (copy["fork"], copy["fork_of"]) == (True, None)
+    assert [f["id"] for f in admin_client.get(f"/api/conversations/{cid}").json()["forks"]] == [new]
+
+
+def test_edit_and_retry_keep_the_fork_notice(turns, admin, admin_client):
+    cid = cli_conversation(admin)
+    new = fork(admin_client, cid, "/fork try rye")
+
+    def asked() -> tuple[int, dict]:
+        return [(s, e) for s, e in db.conversation_events_with_seq(new) if e["type"] == "user"][-1]
+
+    for message in ("try spelt", "try oats"):
+        response = admin_client.post(f"/api/conversations/{new}/edit", json={"seq": asked()[0], "message": message})
+        assert response.status_code == 200, response.text
+        assert turns[-1].prompt.startswith("This conversation was forked") and turns[-1].prompt.endswith(message)
+        assert asked()[1]["fork"] is True and asked()[1]["text"] == message
+    for command in ("/retry", "/retry try barley", "/retry try corn"):
+        response = admin_client.post("/api/chat", json={"conversation_id": new, "message": command})
+        assert response.status_code == 200, response.text
+        assert turns[-1].prompt.startswith("This conversation was forked") and asked()[1]["fork"] is True
+    assert turns[-1].prompt.endswith("try corn")

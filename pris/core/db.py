@@ -223,6 +223,11 @@ CREATE TABLE IF NOT EXISTS conversation_turn_profiles (
     effort          TEXT NOT NULL,
     served_model    TEXT
 );
+-- The conversation each /fork copy was made from.
+CREATE TABLE IF NOT EXISTS conversation_forks (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations (id),
+    source_id       TEXT NOT NULL REFERENCES conversations (id)
+);
 -- Favorites in the owner's web chat. A favorite without a custom marker is a star.
 CREATE TABLE IF NOT EXISTS conversation_favorites (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations (id)
@@ -766,12 +771,15 @@ def copy_conversation(
     rewrite: Callable[[str], str],
 ) -> None:
     """The rows of a /fork: a new conversation with `source_id`'s events, each as `rewrite` gives it back, their
-    search index and the effort and model it froze. All of it or nothing."""
+    search index, the effort and model it froze and the link between the two. All of it or nothing."""
     _conn.execute("BEGIN IMMEDIATE")
     try:
         model = _conn.execute("SELECT model FROM conversations WHERE id = ?", (source_id,)).fetchone()["model"]
         create_conversation(conversation_id, source, user_id, title, model)
         set_conversation_session(conversation_id, session_id, resume_at=None)
+        _conn.execute(
+            "INSERT INTO conversation_forks (conversation_id, source_id) VALUES (?, ?)", (conversation_id, source_id)
+        )
         rows = _conn.execute("SELECT seq, event FROM events WHERE conversation_id = ?", (source_id,)).fetchall()
         for row in rows:
             _conn.execute(
@@ -792,6 +800,30 @@ def copy_conversation(
     except BaseException:
         _conn.execute("ROLLBACK")
         raise
+
+
+def forked_ids() -> set[str]:
+    """The conversations that are /fork copies."""
+    return {r[0] for r in _conn.execute("SELECT conversation_id FROM conversation_forks")}
+
+
+def fork_links(conversation_id: str, user_id: str) -> tuple[bool, dict | None, list[dict]]:
+    """Both directions of /fork for a conversation of `user_id`: whether it is a copy, what it was copied from (None
+    unless that is the user's too) and the user's copies of it, oldest first."""
+    source = _conn.execute(
+        "SELECT c.id, c.title, c.user_id FROM conversation_forks f JOIN conversations c ON c.id = f.source_id "
+        "WHERE f.conversation_id = ?",
+        (conversation_id,),
+    ).fetchone()
+    copies = _conn.execute(
+        "SELECT c.id, c.title, c.created_at FROM conversation_forks f JOIN conversations c ON c.id = f.conversation_id "
+        "WHERE f.source_id = ? AND c.user_id = ? ORDER BY c.created_at",
+        (conversation_id, user_id),
+    ).fetchall()
+    shown = None
+    if source is not None and source["user_id"] == user_id:
+        shown = {"id": source["id"], "title": source["title"]}
+    return source is not None, shown, [dict(r) for r in copies]
 
 
 def search_sessions(query: str, *, limit: int, user_id: str | None, exclude_conversation_id: str) -> list[dict]:

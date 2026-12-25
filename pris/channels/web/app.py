@@ -389,7 +389,11 @@ def _with_state(rows: list[dict]) -> list[dict]:
         if conv_id in waiting:
             return "needs_you"
         return "running" if is_running(conv_id) else "idle"
-    return [row | {"state": state(row["id"]), "question": _rail_question(waiting.get(row["id"], []))} for row in rows]
+    forked = db.forked_ids()
+    return [
+        row | {"state": state(row["id"]), "question": _rail_question(waiting.get(row["id"], [])), "fork": row["id"] in forked}
+        for row in rows
+    ]
 
 
 def _rail_question(pending: list[dict]) -> dict | None:
@@ -408,8 +412,11 @@ def conversation(
     conversation_id: str, activity: float | None = None, ident: WebIdentity = Depends(require_session)
 ) -> Response:
     conv = _owned(conversation_id, ident)
+    is_fork, fork_of, forks = db.fork_links(conversation_id, ident.actor.user_id)
+    # A copy made elsewhere is news to the original too.
+    latest = max([conv["last_activity_at"], *(f["created_at"] for f in forks)])
     # A page that asks with the activity it has drawn is sent nothing while there is nothing new.
-    if activity == conv["last_activity_at"] and not is_running(conversation_id) and not is_starting(conversation_id):
+    if activity == latest and not is_running(conversation_id) and not is_starting(conversation_id):
         return Response(status_code=204)
     # json.dumps escapes a lone surrogate (tool output can carry one); FastAPI's UTF-8 serialiser raises on it.
     events = [ev | {"seq": seq} for seq, ev in db.conversation_events_with_seq(conversation_id)]
@@ -419,7 +426,10 @@ def conversation(
         "queued": queue_view(conversation_id),
         "starting": is_starting(conversation_id),
         # Read before the events: one stored in between is found by the next look.
-        "activity": conv["last_activity_at"],
+        "activity": latest,
+        "fork": is_fork,
+        "fork_of": fork_of,
+        "forks": [{"id": f["id"], "title": f["title"]} for f in forks],
     }
     return Response(json.dumps(body), media_type="application/json")
 
@@ -602,6 +612,10 @@ async def edit_message(
     if "image_numbers" in ev:
         user_event["image_numbers"] = ev["image_numbers"]
     prompt = label_images(prompt, user_event)
+    # The prompt a fork was given keeps the notice that it runs in a copy.
+    if "fork" in ev:
+        user_event["fork"] = True
+        prompt = load_prompt("fork", text=prompt)
 
     started = await start_or_steer(
         cfg,
@@ -916,6 +930,7 @@ async def chat(body: ChatIn, ident: WebIdentity = Depends(require_session)) -> R
     prompt = label_images(prompt, user_event)
     if fork:
         prompt = load_prompt("fork", text=prompt)
+        user_event["fork"] = True
     if body.queue:
         # Read before the message is stored: a page whose turn has ended has to load the conversation again to
         # follow the message, which goes at once.
