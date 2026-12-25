@@ -1415,5 +1415,7 @@ body.wide .save-bar { right: 24px; }
   .picker-opt { padding-block: 10px; }
   .seg-btn { min-height: 2.25rem; }
   .check-group .check-field { padding-block: 7px; }
+  /* iOS zooms into a field under 16px when it gets focus. The diff's lines wrap as its textarea does. */
+  .admin-body :is(input:not([type="checkbox"]), select, textarea), .admin-body .diff-lines { font-size: max(16px, 1rem); }
 }
 

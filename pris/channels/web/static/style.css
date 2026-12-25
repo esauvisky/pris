@@ -4,6 +4,8 @@
 :root {
   --column: 50rem;
 }
+/* A pull past the top of the page stops there: a phone would reload the app and drop attachments and open editors. */
+html { overscroll-behavior-y: contain; }
 
 /* ---------- the rail: new chat, the conversations, who you are ---------- */
 /* its edge, dragged or stepped with the arrow keys to set its width; drawn like the admin workbench's dividers */
@@ -155,6 +157,8 @@ body:not(.empty) #intro, body:not(.empty) #examples { display: none; }
 #thread { display: flex; flex-direction: column; gap: 14px; padding: 30px 0 calc(var(--dock-h, 120px) + 28px); }
 /* a turn scrolled to stops below the sticky top bar */
 #thread .turn { scroll-margin-top: max(52px, var(--bar-h, 0px) + 3px); }
+/* a field brought into view (app.js, on a resize) clears the top bar and the composer that lie over the page */
+#thread :is(input, textarea) { scroll-margin: 64px 0 var(--dock-h, 120px); }
 body.empty #thread { display: none; }
 
 /* ---------- composer ---------- */
@@ -193,6 +197,8 @@ body:not(.empty) #dock {
 .shots .file-chip { height: 36px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px; }
 /* slash completion: a full row of the composer, above the input */
 #commands { flex: 0 0 100%; list-style: none; margin: 0; padding: 0 0 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; border-bottom: 1px solid var(--rule); }
+/* with a phone's keyboard up the page is short, and the docked composer cannot reach above it */
+#commands { max-height: calc(100dvh - 13rem); overflow-y: auto; }
 #commands li { display: flex; align-items: baseline; gap: 12px; padding: 6px 10px; border-radius: var(--r-ctl); cursor: pointer; }
 #commands li[aria-selected="true"] { background: var(--d2); }
 #commands .name { flex: none; font-weight: 700; }
@@ -739,6 +745,11 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   main { padding-left: env(safe-area-inset-left); }
   body:not(.empty) #dock { left: 0; padding-left: env(safe-area-inset-left); }
   #rail-resize { display: none; }
+  /* With the keyboard up, or on a phone held sideways, the drawer is short: the list keeps some rows and it all scrolls. */
+  @media (max-height: 640px) {
+    #sidebar { overflow-y: auto; }
+    #history { min-height: 11rem; }
+  }
   #examples { width: calc(100vw - 1.5rem); }
   #thread { padding-top: 20px; }
   #thread .turn { scroll-margin-top: max(64px + env(safe-area-inset-top), var(--bar-h, 0px) + 3px); }
@@ -782,5 +793,5 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #rail-resize::after { left: 11px; }
   /* A smaller text size shrinks neither these targets nor, under the 16px iOS zooms into, a field being typed in. */
   #menu-btn, .foot-link, .theme-switch button { min-width: 40px; min-height: 40px; }
-  #input, .edit-input, #btw-input { font-size: max(16px, 1rem); }
+  #input, .edit-input, #btw-input, #history-search, .question-input, .sheet input { font-size: max(16px, 1rem); }
 }

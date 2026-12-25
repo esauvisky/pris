@@ -2884,7 +2884,10 @@ function drawMenu() {
   // The cursor stays in the prompt: a screen reader hears the highlighted row from these.
   input.setAttribute("aria-expanded", String(menu.length > 0));
   if (menu.length === 0) input.removeAttribute("aria-activedescendant");
-  else input.setAttribute("aria-activedescendant", `command-${menu[menuAt].name}`);
+  else {
+    input.setAttribute("aria-activedescendant", `command-${menu[menuAt].name}`);
+    menuBox.children[menuAt].scrollIntoView({ block: "nearest" }); // a short page scrolls the menu
+  }
   measureDock();
 }
 
@@ -4306,6 +4309,28 @@ document.addEventListener("keydown", (e) => {
 });
 // Whatever changes the composer's height: what it holds, or the buttons a running turn brings.
 new ResizeObserver(measureDock).observe(dock, { box: "border-box" });
+// The phone keyboard (index.html has it resize the page) and a smaller window would cover the end of the thread: a
+// view that stands there stays there. Noted as the view or the thread changes, so that a resize knows where it was.
+let atThreadEnd = true;
+function noteThreadEnd() {
+  atThreadEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4;
+}
+window.addEventListener("scroll", noteThreadEnd, { passive: true });
+new ResizeObserver(noteThreadEnd).observe(thread, { box: "border-box" });
+let viewHeight = window.innerHeight;
+window.addEventListener("resize", () => {
+  const before = viewHeight;
+  viewHeight = window.innerHeight;
+  // The empty chat's composer is in the page, not over it: the browser keeps it in sight.
+  if (body.classList.contains("empty")) return;
+  // A field being typed in inside the thread (an editor, an answer) stays in sight if it was, not if the person
+  // had scrolled away from it.
+  const field = document.activeElement;
+  const typing = thread.contains(field) && field.matches("input, textarea")
+    && field.getBoundingClientRect().top < before && field.getBoundingClientRect().bottom > 0;
+  if (atThreadEnd) window.scrollTo(0, document.documentElement.scrollHeight);
+  if (typing) field.scrollIntoView({ block: "nearest" });
+});
 window.addEventListener("resize", watchRead);
 window.addEventListener("scroll", watchRead, { passive: true });
 document.addEventListener("visibilitychange", watchRead);
