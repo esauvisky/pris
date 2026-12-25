@@ -466,7 +466,9 @@ class Turn {
     this.done = false;
     this.events = [];              // the stored events drawn into it, to tell what a reload brings that is new
     this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
-    this.stepList = this.$(".steps"); // actions since the last update or question
+    // A real list under the live status, not part of the hidden footer. Move the same nodes on finish.
+    this.stepList = this.$(".live-tools");
+    this.pendingTools = new Map(); // call id -> displayed tool name, including parallel calls
     this.flow = this.$(".questions"); // where a question or something said goes now, and the answer box under it
     this.answerEl = this.$(".answer");
     this.passed = [];                 // the {flow, answerEl} pairs before that one
@@ -526,7 +528,6 @@ class Turn {
     };
     this.offerCopy();
     if (this.live) {
-      this.stepList.hidden = false;
       this.setWhen(started / 1000);
       this.timer = setInterval(() => {
         const now = Date.now();
@@ -793,6 +794,14 @@ class Turn {
       list.append(li);
     }
     list.hidden = false;
+  }
+
+  toolStatus() {
+    if (!this.live || this.done || this.pendingQuestionId !== null || this.waiting || this.stopping) return;
+    const count = this.pendingTools.size;
+    if (!count) this.status("Thinking");
+    else if (count === 1) this.status(`Running ${this.pendingTools.values().next().value}`);
+    else this.status(`Running ${count} tools`);
   }
 
   trackToolActivity(ev) {
@@ -1396,7 +1405,6 @@ class Turn {
     d.append(s);
     li.append(d);
     this.stepList.append(li);
-    if (this.live && !this.done) this.stepList.hidden = false;
     return d;
   }
 
@@ -1543,7 +1551,7 @@ class Turn {
         return;
       case "thinking":
         // The progress log is made of public messages and tool actions only.
-        if (this.live && !this.done && !ev.agent) this.status("Thinking");
+        if (!ev.agent) this.toolStatus();
         return;
       case "text":
         if (ev.agent) { this.addNote(who, ev.text); this.status(`Subagent: ${ev.text.split("\n")[0]}`); return; }
@@ -1554,7 +1562,7 @@ class Turn {
         // search shows the events of another conversation.
         this.pendingSeq = "seq" in ev && "msg_id" in ev && !("command" in this.el.dataset) ? ev.seq : null;
         if (this.live && !this.done && ev.text.trim() !== "") this.say(ev.text);
-        this.status("Thinking");
+        this.toolStatus();
         return;
       case "choices":
         this.renderChoices(ev.items);
@@ -1607,25 +1615,35 @@ class Turn {
         // The text before a question shows with its card (renderQuestion).
         if (!ev.agent && ev.name !== "mcp__pris__ask_user") this.flushText();
         // Listed under the tool's name first: a label that cannot be built still leaves the call, its input, and later its result in the list.
-        const d = this.addStep(who, ev.name, false);
+        const name = ev.name.replace(/^mcp__/, "").replaceAll("__", ": ");
+        const d = this.addStep(who === null ? name : `${who} · ${name}`, "", false);
         d.dataset.tool = ev.name;
+        const state = document.createElement("span");
+        state.className = "call-state";
+        state.textContent = "Running";
+        d.querySelector("summary").append(state);
         this.steps.set(ev.id, d);
-        this.status(ev.agent ? `Subagent: ${ev.name}` : ev.name);
+        this.pendingTools.set(ev.id, name);
+        this.toolStatus();
         const pre = document.createElement("pre");
         // Bash shows the raw command string when present; malformed or non-Bash inputs fall back to JSON.
         pre.textContent = ev.name === "Bash" && ev.input !== null && typeof ev.input === "object" && typeof ev.input.command === "string"
           ? ev.input.command
           : JSON.stringify(ev.input, null, 2);
         d.append(pre);
+        // The name is always visible, even when a command has a human-readable description.
         const what = label(ev);
-        d.querySelector(".what").textContent = what;
-        this.status(ev.agent ? `Subagent: ${what}` : what);
+        if (what !== ev.name && !ev.name.startsWith("mcp__")) {
+          const detail = what.startsWith(ev.name + " ") ? what.slice(ev.name.length + 1) : what;
+          d.querySelector(".what").textContent = detail;
+        }
         this.trackToolActivity(ev);
         return;
       }
       case "tool_result": {
         const d = this.steps.get(ev.tool_use_id);
         if (d === undefined) throw new Error(`result for unknown step ${ev.tool_use_id}`);
+        d.querySelector(".call-state").textContent = ev.is_error ? "Failed" : "Done";
         if (ev.is_error) d.classList.add("failed");
         const pre = document.createElement("pre");
         pre.className = "out";
@@ -1660,6 +1678,8 @@ class Turn {
           }
         }
         this.finishToolActivity(ev.tool_use_id);
+        this.pendingTools.delete(ev.tool_use_id);
+        this.toolStatus();
         return;
       }
       case "out_files":
@@ -1746,7 +1766,11 @@ class Turn {
     this.pendingQuestionId = null;
     syncComposer();
     this.$(".live").hidden = true;
+    for (const id of this.pendingTools.keys()) this.steps.get(id).querySelector(".call-state").textContent = "No result";
+    this.pendingTools.clear();
     this.stepList.hidden = true;
+    this.stepList.classList.remove("live-tools");
+    this.$(".turn-foot").after(this.stepList);
     this.showAnswer();
     this.renderOutFiles();
     const n = this.stepList.children.length;
