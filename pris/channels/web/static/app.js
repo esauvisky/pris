@@ -4319,7 +4319,7 @@ new ResizeObserver(() => requestAnimationFrame(measureDock)).observe(dock, { box
 // view that stands there stays there. Noted as the view or the thread changes, so that a resize knows where it was.
 let atThreadEnd = true;
 function noteThreadEnd() {
-  atThreadEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4;
+  atThreadEnd = window.scrollY + window.innerHeight > document.documentElement.scrollHeight - FOLLOW_PX;
 }
 window.addEventListener("scroll", noteThreadEnd, { passive: true });
 new ResizeObserver(noteThreadEnd).observe(thread, { box: "border-box" });
