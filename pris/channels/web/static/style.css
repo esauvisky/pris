@@ -172,7 +172,7 @@ body:not(.empty) #intro, body:not(.empty) #examples { display: none; }
 
 #thread { display: flex; flex-direction: column; gap: 14px; padding: 30px 0 calc(var(--dock-h, 120px) + 28px); }
 /* a turn scrolled to stops below the sticky top bar */
-#thread .turn { scroll-margin-top: max(52px, var(--bar-h, 0px) + 3px); }
+#thread :is(.turn, .question-card) { scroll-margin-top: max(52px, var(--bar-h, 0px) + 3px); }
 /* a field brought into view (app.js, on a resize) clears the top bar and the composer that lie over the page */
 #thread :is(input, textarea) { scroll-margin: 64px 0 var(--dock-h, 120px); }
 body.empty #thread { display: none; }
@@ -782,7 +782,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   }
   #examples { width: calc(100vw - 1.5rem); }
   #thread { padding-top: 20px; }
-  #thread .turn { scroll-margin-top: max(64px + env(safe-area-inset-top), var(--bar-h, 0px) + 3px); }
+  #thread :is(.turn, .question-card) { scroll-margin-top: max(64px + env(safe-area-inset-top), var(--bar-h, 0px) + 3px); }
   #intro { padding-top: 64px; }
   #intro h2 { font-size: 2.125rem; }
 }

@@ -91,7 +91,8 @@ let me = null;        // {name, linked, browser, admin} from /api/me; null until
 let inboxUrl = null;   // the admin inbox's address, from /api/meta; null when web.url is unset
 let linkPoll = null;  // interval that asks /api/me while the link dialog shows a code; null otherwise
 let unreported = null; // seq of the newest answer in the thread the server was not told was read; null: none
-let readTimer = null; // runs while that answer's end is on screen
+let readTimer = null; // runs while the end of the thread is on screen
+let attended = false; // the end has been on screen READ_MS: the conversation is being read until it leaves it
 let dockHeight = 0;    // what the thread was last padded by, to stand clear of the composer
 
 // An answer counts as read once the end of the open conversation has been on screen, in a visible page, this long.
@@ -1900,36 +1901,46 @@ function endOnScreen() {
     && last !== null && last.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top;
 }
 
-// Called after whatever can move the end of the thread on or off the screen.
+// Called after whatever can move the end of the thread on or off the screen, and after an answer is drawn. Once the
+// end stood on screen READ_MS, an answer that arrives under it is read at once, however soon the person leaves.
 function watchRead() {
-  if (unreported === null || !endOnScreen()) {
+  if (!endOnScreen()) {
     clearTimeout(readTimer);
     readTimer = null;
+    attended = false;
     return;
   }
-  if (readTimer !== null) return;
+  if (readTimer !== null || (attended && unreported === null)) return;
+  // A reload draws every stored answer in one go: the timer reads the newest one when it fires.
   readTimer = setTimeout(async () => {
+    readTimer = null;
+    attended = true;
+    if (unreported === null) return;
     const seq = unreported;
     unreported = null;
-    readTimer = null;
     await markRead(current, seq);
-  }, READ_MS);
+  }, attended ? 0 : READ_MS);
 }
 
-// A new answer starts the count over; null drops it, for another conversation.
 function answerDrawn(seq) {
   // The newest stays: a turn from elsewhere can be drawn after a later answer, above it.
-  unreported = seq === null ? null : Math.max(unreported, seq);
+  unreported = Math.max(unreported, seq);
+  watchRead();
+}
+
+// For another conversation: nothing of this one is waiting or being watched.
+function forgetRead() {
+  unreported = null;
   clearTimeout(readTimer);
   readTimer = null;
-  watchRead();
+  attended = false;
 }
 
 function setConversation(id) {
   // A side chat is about the conversation it was opened on: the back button must not carry it to another.
   if (btw !== null && btw.conversation !== id) btwDialog.close();
   if (id !== current) {
-    answerDrawn(null);
+    forgetRead();
     drawnActivity = null;
     lineage.hidden = true;
   }
@@ -2688,9 +2699,11 @@ async function openConversation(id, since = null) {
   if (switched) {
     for (const t of [...thread.querySelectorAll(".turn")].slice(0, -1)) t.open = false;
     closeNav();
-    transition(() => setEmpty(false));
-    // A conversation row may exist with zero stored events (for instance if a process died before writing the first event).
-    if (thread.lastElementChild !== null) thread.lastElementChild.scrollIntoView({ block: "start" });
+    // Scrolled in the transition: until it runs, an empty page shows no thread to scroll.
+    transition(() => {
+      setEmpty(false);
+      showEnd();
+    });
   } else if (added !== null && (sentHere.delete(added.text) || (atEnd && editingTurn === null))) {
     added.el.scrollIntoView({ block: "start" });
   } else if (above && atEnd && editingTurn === null) {
@@ -2718,6 +2731,19 @@ async function openConversation(id, since = null) {
 function catchUp(since) {
   if (current !== null && opening === null && stream === null && !busy && !saving) openConversation(current, since);
 }
+
+let landedAt = null; // where showEnd left the page; null until it ran
+
+// The end of the conversation, but never at the cost of the first line of a question that waits there.
+function showEnd() {
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+  const asked = thread.querySelector('.question-card[data-state="pending"]');
+  // 64px: the top bar lies over the page's head.
+  if (asked !== null && asked.getBoundingClientRect().top < 64) asked.scrollIntoView({ block: "start", behavior: "instant" });
+  landedAt = window.scrollY;
+}
+// An image that loads after the conversation is drawn pushes the end down: a page not scrolled since stays on it.
+thread.addEventListener("load", () => { if (window.scrollY === landedAt) showEnd(); }, true);
 
 function reset() {
   opening = null;
