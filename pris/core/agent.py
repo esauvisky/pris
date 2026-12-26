@@ -172,6 +172,66 @@ def rewritten_cli_reply(session_id: str, msg_id: str, texts: list[str], index: i
         raise
 
 
+def sent_prompt(session_id: str, msg_id: str, message: str) -> dict | None:
+    """What the CLI sent to the model with a user message, read from its transcript. msg_id: the first reply of the
+    main agent after the message. "system" is the system prompt, "reminders" the texts the CLI added to the message,
+    in order, and "tools" the tool definitions, None in the part of a session copied by a fork or a rewind, which
+    keeps no requests. None when the transcript is gone or does not hold the message."""
+    if not cli_session_exists(session_id):
+        return None
+    rows = []
+    with _transcript(session_id).open(encoding="utf-8") as lines:
+        for line in lines:
+            # A running CLI may be in the middle of writing its last line.
+            if line.endswith("\n"):
+                rows.append(json.loads(line))
+    numbers = {row["uuid"]: number for number, row in enumerate(rows) if "uuid" in row}
+    if msg_id not in numbers:
+        return None
+
+    reply = number = numbers[msg_id]
+    reminders: list[str] = []
+    while not _is_typed(rows[number]):
+        row = rows[number]
+        if row["type"] == "attachment" and "rendered" in row:
+            reminders[:0] = [part["content"] for part in row["rendered"]]
+        # A compaction starts a new chain and names the message it followed.
+        parent = row["parentUuid"]
+        if parent is None and "logicalParentUuid" in row:
+            parent = row["logicalParentUuid"]
+        if parent not in numbers:
+            return None
+        number = numbers[parent]
+    content = rows[number]["message"]["content"]
+    texts = [content] if isinstance(content, str) else [b["text"] for b in content if b["type"] == "text"]
+    # The reply answers another message when the turn of this one died without a trace.
+    if not any(message.strip() in text for text in texts):
+        return None
+
+    shapes = {row["shapeHash"]: row["shape"] for row in rows[:reply] if row["type"] == "api-request-shape"}
+    requests = [row for row in rows[number:reply] if row["type"] == "api-request"]
+    if requests:
+        shape = shapes[requests[-1]["shapeHash"]]
+        system, tools = [block["text"] for block in shape["system"]], shape["tools"]
+    else:
+        snapshots = [
+            row["attachment"]["systemPrompt"] for row in rows[:reply]
+            if row["type"] == "attachment" and row["attachment"]["type"] == "prompt_snapshot"
+        ]
+        if not snapshots:
+            return None
+        system, tools = snapshots[-1], None
+    return {"system": "\n\n".join(system), "reminders": reminders, "tools": tools}
+
+
+def _is_typed(row: dict) -> bool:
+    """Whether a transcript row is a message given to the CLI: not a tool result, a loaded skill or a summary."""
+    if row["type"] != "user" or ("isMeta" in row and row["isMeta"]) or "isCompactSummary" in row:
+        return False
+    content = row["message"]["content"]
+    return isinstance(content, str) or all(block["type"] != "tool_result" for block in content)
+
+
 def _saved_cost(session_id: str) -> float:
     """What a CLI that resumes the session starts its total_cost_usd at: the total saved in the transcript by
     the last process that closed it, 0 when none has closed yet."""

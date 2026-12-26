@@ -19,6 +19,7 @@ from pris.core.agent import (
     close_warm_clients,
     fork_cli_session,
     rewritten_cli_reply,
+    sent_prompt,
     side_query,
 )
 from pris.core.config import (
@@ -659,6 +660,27 @@ class Recovery:
             rewind_conversation(conversation_id, self.undo_seq)
         db.mark_continued(conversation_id, self.stop_seq)
         return prompt, images
+
+
+def full_prompt(conversation_id: str, seq: int) -> dict:
+    """Everything the model was given with the user message stored as event `seq`: "message" as it was sent, and
+    "sent" with the rest (agent.sent_prompt), None when the CLI's transcript does not have it (nothing answered the
+    message yet, or the transcript was deleted). KeyError when the event is not a user message."""
+    events = db.conversation_events_with_seq(conversation_id, seq - 1)
+    if not events or events[0][0] != seq or events[0][1]["type"] != "user":
+        raise KeyError(f"no user message {seq} in conversation {conversation_id}")
+    user_event = events[0][1]
+    # "prompt" is stored only when it differs from the text.
+    message = user_event["prompt"] if "prompt" in user_event else user_event["text"]
+    session_id = db.get_conversation(conversation_id)["session_id"]
+    sent = None
+    for _, event in events[1:]:
+        if event["type"] in ("result", "error"):
+            break
+        if event["type"] in ("text", "thinking", "tool_use") and event["agent"] is None and "msg_id" in event:
+            sent = sent_prompt(session_id, event["msg_id"], message)
+            break
+    return {"message": message, "sent": sent}
 
 
 async def edit_answer(conversation_id: str, seq: int, text: str) -> None:

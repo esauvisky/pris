@@ -4655,6 +4655,64 @@ function toolStepLabel(ev) {
   }
 }
 
+// One part of a full prompt, folded: its name, its length and its text with a Copy button.
+function promptPart(label, note, text, open) {
+  const box = el("div", { className: "prompt-text" }, el("pre", { textContent: text }));
+  // The clipboard API exists only in a secure context.
+  if (window.isSecureContext) box.append(el("button", { type: "button", className: "copy-btn", textContent: "Copy" }));
+  const size = `${text.length.toLocaleString("en-US")} characters`;
+  return el(
+    "details",
+    { className: "step", open },
+    el("summary", null, el("span", { className: "who", textContent: label }), el("span", { className: "what", textContent: note === null ? size : `${note} · ${size}` })),
+    box,
+  );
+}
+
+// Everything the model was given with one user message, read from the server when it is first opened.
+function fullPrompt(convId, seq) {
+  const body = el("div", { className: "prompt-parts" });
+  const details = el(
+    "details",
+    { className: "step full-prompt" },
+    el("summary", null, el("span", { className: "what", textContent: "Full prompt" })),
+    body,
+  );
+  let state = "unread";
+  details.addEventListener("toggle", async () => {
+    if (!details.open || state !== "unread") return;
+    state = "reading";
+    body.replaceChildren(el("p", { className: "muted", textContent: "Loading..." }));
+    try {
+      const { message, sent } = await api(`/api/admin/history/${encodeURIComponent(convId)}/prompt/${seq}`);
+      const parts = [];
+      if (sent !== null) {
+        parts.push(promptPart("System prompt", null, sent.system, false));
+        if (sent.tools !== null) {
+          const text = sent.tools.map((t) => `# ${t.name}\n\n${t.description}\n\n${JSON.stringify(t.input_schema, null, 2)}`).join("\n\n");
+          parts.push(promptPart("Tools", `${sent.tools.length} definitions`, text, false));
+        }
+        if (sent.reminders.length > 0) {
+          parts.push(promptPart("Reminders", `${sent.reminders.length} added by the CLI`, sent.reminders.join("\n\n"), false));
+        }
+      }
+      parts.push(promptPart("Message", null, message, true));
+      if (sent === null) {
+        parts.push(el("p", { className: "muted", textContent: "Only the message is kept: nothing has answered it, or the CLI's transcript of this conversation is gone." }));
+      } else if (sent.tools === null) {
+        parts.push(el("p", { className: "muted", textContent: "The tool definitions of this message were not kept when its session was copied (/fork, /retry or an edit)." }));
+      }
+      body.replaceChildren(...parts);
+      state = "read";
+    } catch (err) {
+      // Opening it again asks again.
+      state = "unread";
+      body.replaceChildren(el("p", { className: "muted", textContent: `Could not load the prompt: ${err.message}` }));
+    }
+  });
+  return details;
+}
+
 function buildTranscript(convId, events) {
   const container = el("div", { className: "tx-list" });
   if (events.length === 0) {
@@ -4715,6 +4773,7 @@ function buildTranscript(convId, events) {
           }
           turnBody.append(shots);
         }
+        turnBody.append(fullPrompt(convId, ev.seq));
         continue;
       }
 

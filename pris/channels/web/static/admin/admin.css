@@ -1020,6 +1020,11 @@ body.wide .save-bar { right: 24px; }
 .tx-user-text { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .tx-time { flex: none; font-size: .78rem; font-weight: 500; letter-spacing: .01em; color: var(--muted); white-space: nowrap; }
 .tx-body { padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.prompt-parts { padding: 2px 0 4px 18px; }
+.prompt-parts .muted { margin: 4px 8px; font-size: .8125rem; }
+.prompt-text { position: relative; }
+.prompt-text pre { max-height: 60vh; }
+.prompt-text .copy-btn { top: 6px; right: 14px; }
 .tx-subagent { padding-left: 12px; border-left: 1px solid var(--ctl-line); }
 .tx-foot { font-size: .8125rem; font-style: italic; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .tx-question { padding: 10px 12px; border-radius: var(--r-ctl); background: var(--d1); display: grid; gap: 8px; }

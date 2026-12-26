@@ -711,9 +711,19 @@ def install_admin_routes(app: FastAPI) -> None:
         # json.dumps escapes lone surrogates (tool output can carry one); FastAPI's UTF-8 serializer raises on them.
         body = {
             "conversation": conv | {"user_name": users.display_name(conv["user_id"])},
-            "events": db.conversation_events(conversation_id),
+            "events": [ev | {"seq": seq} for seq, ev in db.conversation_events_with_seq(conversation_id)],
             "running": runtime.is_running(conversation_id),
         }
+        return Response(json.dumps(body), media_type="application/json")
+
+    @app.get("/api/admin/history/{conversation_id}/prompt/{seq}")
+    def admin_history_prompt(conversation_id: str, seq: int, admin: User = Depends(require_admin)) -> Response:
+        if db.get_conversation(conversation_id) is None:
+            raise HTTPException(404, "conversation not found")
+        try:
+            body = runtime.full_prompt(conversation_id, seq)
+        except KeyError as e:
+            raise HTTPException(404, _key_detail(e)) from e
         return Response(json.dumps(body), media_type="application/json")
 
     @app.get("/api/admin/cron")
