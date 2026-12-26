@@ -4540,25 +4540,34 @@ function buildTranscript(convId, events) {
   const questionsMap = new Map();
   const approvalsMap = new Map();
 
-  function ensureTurn(headerText, ts) {
-    stepsMap = new Map();
-    taskStepsMap = new Map();
-    turnBody = el("div", { className: "tx-body" });
+  let interrupted = null;
+  function showUser(headerText, ts, steered) {
     const asked = el("div", { className: "tx-user-text question-md typed" });
     asked.innerHTML = renderMarkdown(headerText, convId, QUESTION_MD);
     const head = el(
       "div",
       { className: "tx-user" },
+      steered ? el("strong", { textContent: "You" }) : null,
       asked,
       ts !== null ? stampEl(ts) : null,
     );
+    if (steered) {
+      if (interrupted !== null) interrupted.replaceWith(badge("Steered", "muted"));
+      interrupted = null;
+      turnBody.append(head);
+      return;
+    }
+    interrupted = null;
+    stepsMap = new Map();
+    taskStepsMap = new Map();
+    turnBody = el("div", { className: "tx-body" });
     container.append(el("article", { className: "tx-turn" }, head, turnBody));
   }
 
   for (const ev of events) {
     try {
       if (ev.type === "user") {
-        ensureTurn(ev.text, ev.at !== undefined ? ev.at : null);
+        showUser(ev.text, ev.at !== undefined ? ev.at : null, ev.steered);
         const hasImages = Array.isArray(ev.images) && ev.images.length > 0;
         const hasFiles = Array.isArray(ev.files) && ev.files.length > 0;
         if (hasImages || hasFiles) {
@@ -4580,7 +4589,7 @@ function buildTranscript(convId, events) {
         continue;
       }
 
-      if (turnBody === null) ensureTurn("(Turn)", null);
+      if (turnBody === null) showUser("(Turn)", null, false);
       const who = ev.agent ? "Subagent" : null;
 
       switch (ev.type) {
@@ -4876,7 +4885,9 @@ function buildTranscript(convId, events) {
         case "result": {
           const foot = el("div", { className: "tx-foot" }, el("span", { className: "mono", textContent: `Duration: ${fmtElapsed(ev.duration_ms)}` }));
           if (ev.interrupted) {
-            foot.append(ev.continued ? badge("Continued", "muted") : badge("Stopped", "warn"));
+            const status = ev.continued ? badge("Continued", "muted") : badge("Stopped", "warn");
+            if (!ev.continued) interrupted = status;
+            foot.append(status);
           } else if (ev.is_error) {
             const detail = ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result;
             turnBody.append(

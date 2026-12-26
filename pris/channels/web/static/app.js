@@ -481,7 +481,9 @@ class Turn {
     this.started = started;
     this.text = question;
     this.seq = null;               // event seq of this turn's stored user event; null for commands/unsent
-    this.asked = false;            // its own user event has arrived (later ones are messages that steered it)
+    this.asked = false;
+    this.interruption = null;      // the CLI interrupts for both a stop and a steer; the next user event tells which
+    this.editPrompt = null;        // the user event in the prompt editor, including a steer
     this.done = false;
     this.events = [];              // the stored events drawn into it, to tell what a reload brings that is new
     this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
@@ -507,14 +509,15 @@ class Turn {
     editBtn.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.startEdit();
+      this.startEdit(this.events[0], editBtn);
     };
-    this.$(".edit-cancel").onclick = () => {
+    const cancelEdit = () => {
       this.cancelEdit();
-      editBtn.focus();
+      this.editButton.focus();
     };
+    this.$(".edit-cancel").onclick = cancelEdit;
     // Saving needs a new text: an unchanged one would only drop what followed and ask again (/retry does that).
-    const changed = () => !this.stale && !["", this.text.trim()].includes(editInput.value.trim());
+    const changed = () => !this.stale && !["", this.editPrompt.text.trim()].includes(editInput.value.trim());
     editInput.oninput = () => {
       this.fitEditInput();
       editSave.disabled = !changed();
@@ -522,8 +525,7 @@ class Turn {
     editInput.onkeydown = (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        this.cancelEdit();
-        editBtn.focus();
+        cancelEdit();
       } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         editForm.requestSubmit();
@@ -578,17 +580,20 @@ class Turn {
     ta.style.height = `${ta.scrollHeight}px`;
   }
 
-  startEdit() {
+  startEdit(message, button) {
     if (this.seq === null || current === null) return;
     if (editingTurn !== null) editingTurn.cancelEdit();
     editingTurn = this;
+    this.editPrompt = message;
+    this.editButton = button;
     closeSwipe();
     this.el.open = true;
-    this.el.classList.add("editing");
     const formEl = this.$(".edit-form");
+    if (message.steered) button.closest(".steered").append(formEl);
+    else this.el.classList.add("editing");
     const ta = this.$(".edit-input");
     const err = this.$(".edit-err");
-    ta.value = this.text;
+    ta.value = message.text;
     ta.disabled = false;
     this.$(".edit-cancel").disabled = false;
     this.$(".edit-save").disabled = true; // until the text changes
@@ -608,7 +613,10 @@ class Turn {
 
   cancelEdit() {
     this.el.classList.remove("editing");
-    this.$(".edit-form").hidden = true;
+    const form = this.$(".edit-form");
+    form.hidden = true;
+    this.$("summary").after(form);
+    this.editPrompt = null;
     const err = this.$(".edit-err");
     err.textContent = "";
     err.hidden = true;
@@ -683,18 +691,57 @@ class Turn {
     stampTime(this.$("summary .when"), ts);
   }
 
-  // ev is a user event: the turn's own, shown with what was attached to it.
-  attachments(ev) {
-    this.asked = true;
-    this.text = ev.text;
-    this.seq = ev.seq;
-    if (ev.text === "") showTyped(this.$(".q"), "", ev.images.length, ev.files);
-    else showTyped(this.$(".q"), ev.text);
-    this.offerCopy();
-    this.setWhen(ev.at);
-    this.$(".edit-btn").hidden = false;
-    delete this.el.dataset.command;
-    const box = this.$(".shots");
+  showPrompt(ev) {
+    let words, box;
+    if (ev.steered) {
+      if (this.interruption !== null) {
+        this.resultMs += this.interruption.duration_ms;
+        this.interruption = null;
+        this.renderOutFiles();
+      }
+      this.flushText();
+      const flow = this.openFlow();
+      this.placeSteps();
+      const row = document.createElement("div");
+      row.className = "steered";
+      const meta = document.createElement("div");
+      meta.className = "queued-meta";
+      const who = document.createElement("strong");
+      who.textContent = "You";
+      const time = document.createElement("time");
+      stampTime(time, ev.at);
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "edit-steer";
+      edit.textContent = "Edit";
+      edit.onclick = () => this.startEdit(ev, edit);
+      meta.append(who, time, edit);
+      if (window.isSecureContext && ev.text !== "") {
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.textContent = "Copy";
+        copy.onclick = () => copyText(copy, ev.text);
+        meta.append(copy);
+      }
+      words = document.createElement("div");
+      box = document.createElement("div");
+      box.className = "shots";
+      row.append(meta, words, box);
+      flow.append(row);
+      this.lastSteer = meta;
+    } else {
+      this.asked = true;
+      this.text = ev.text;
+      this.seq = ev.seq;
+      this.offerCopy();
+      this.setWhen(ev.at);
+      this.$(".edit-btn").hidden = false;
+      delete this.el.dataset.command;
+      words = this.$(".q");
+      box = this.$(".shots");
+    }
+    if (ev.text === "") showTyped(words, "", ev.images.length, ev.files);
+    else showTyped(words, ev.text);
     for (const name of ev.images) {
       const a = document.createElement("a");
       a.href = fileUrl("uploads", name); a.target = "_blank"; a.rel = "noopener";
@@ -1042,6 +1089,7 @@ class Turn {
     card.className = "trail-card";
     const trail = document.createElement("details");
     trail.className = "trail";
+    trail.open = parts.some((part) => part.querySelector(".edit-form") !== null);
     const count = document.createElement("summary");
     count.className = "steps-toggle";
     const held = parts.reduce((n, el) => n + (el.classList.contains("steps") ? el.children.length : 1), 0);
@@ -1595,7 +1643,7 @@ class Turn {
     if (!ev.agent && (ev.type === "thinking" || ev.type === "text" || ev.type === "tool_use")) this.waiting = false;
     switch (ev.type) {
       case "user":
-        this.attachments(ev);
+        this.showPrompt(ev);
         return;
       case "thinking":
         if (ev.agent) return;
@@ -1747,9 +1795,13 @@ class Turn {
           this.renderOutFiles();
           return;
         }
+        if (ev.interrupted) {
+          this.interruption = ev;
+          return;
+        }
         // The turn stays open for a background task and answers again when it ends: the answer so far
         // shows now and the live lines go on under it. Results stored before `waiting` existed lack it.
-        if (ev.waiting && !ev.interrupted && !ev.is_error) {
+        if (ev.waiting && !ev.is_error) {
           this.waiting = true;
           this.resultMs += ev.duration_ms;
           this.foldTrail();
@@ -1759,13 +1811,12 @@ class Turn {
           return;
         }
         // The text of a failed request is the CLI's report of the error, which the model never reads.
-        if (ev.is_error && !ev.interrupted) this.pendingSeq = null;
-        if (!ev.is_error && !ev.interrupted) this.foldTrail();
+        if (ev.is_error) this.pendingSeq = null;
+        else this.foldTrail();
         this.finish(this.resultMs + ev.duration_ms);
         if (this.live) loadHistory(); // its row stops saying it works
-        if (ev.interrupted) this.fail("Stopped", "");
         // ResultMessage.errors is optional (null when the error detail is in ev.result instead).
-        else if (ev.is_error) this.fail(`Error (${ev.subtype})`, ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result);
+        if (ev.is_error) this.fail(`Error (${ev.subtype})`, ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result);
         return;
       case "error":
         this.finish(this.elapsed());
@@ -1778,6 +1829,21 @@ class Turn {
       default:
         throw new Error(`unknown event type ${ev.type}`);
     }
+  }
+
+  // Edit and /retry replace one user event, not the work before it in this card.
+  rewind(message) {
+    if (!message.steered) {
+      this.drop();
+      return;
+    }
+    const kept = new Turn(this.text, null);
+    kept.replace(this);
+    for (const ev of this.events) {
+      if (ev === message) break;
+      kept.render(ev);
+    }
+    kept.abandon();
   }
 
   drop() {
@@ -1803,9 +1869,15 @@ class Turn {
     return this.live ? Date.now() - this.started : 0;
   }
 
-  // The next message, or the end of the conversation, came before this turn had a result.
+  // No steer followed the interruption, or the next turn came without a result.
   abandon() {
     if (this.done) return;
+    if (this.interruption !== null) {
+      this.finish(this.resultMs + this.interruption.duration_ms);
+      this.fail("Stopped", "");
+      if (this.live) loadHistory();
+      return;
+    }
     this.finish(this.elapsed());
     // A turn that answered and only waited for a background task lost nothing.
     if (!this.waiting) this.fail("Response incomplete", "");
@@ -2365,19 +2437,20 @@ function syncRecovery() {
   const turns = [...thread.querySelectorAll(":scope > .turn")].map((el) => el.turn).filter((t) => !t.stale && t.seq !== null);
   if (!turns.length) return;
   const last = turns.at(-1);
-  const message = last.events[0];
-  function offer(turn, undo) {
-    const result = turn.events.findLast((ev) => ev.type === "result");
+  const index = last.events.findLastIndex((ev) => ev.type === "user");
+  const message = last.events[index];
+  function offer(events, parent, undo) {
+    const result = events.findLast((ev) => ev.type === "result" || ev.type === "user");
     if (result === undefined || !result.interrupted || result.continued) return;
     const button = document.createElement("button");
     button.className = "recover";
     button.type = "button";
     button.textContent = undo ? "Undo & continue" : "Continue";
     button.onclick = () => recoverTurn(button, result.seq, message, undo);
-    turn.$(".failure").append(button);
+    parent.append(button);
   }
-  if (!busy) offer(last, false);
-  if (turns.length > 1 && message.steered) offer(turns.at(-2), true);
+  if (!busy) offer(last.events, last.$(".failure"), false);
+  if (message.steered) offer(last.events.slice(0, index), last.lastSteer, true);
 }
 
 async function recoverTurn(button, stop, message, undo) {
@@ -2410,7 +2483,7 @@ async function recoverTurn(button, stop, message, undo) {
         for (const attachment of taken) attachment.number += offset;
       }
       await takeBack(key, text, taken);
-      if (id === current && editingTurn !== null && editingTurn.seq === message.seq && editingTurn.answerEdit === null
+      if (id === current && editingTurn !== null && editingTurn.editPrompt === message
           && editingTurn.$(".edit-input").value === message.text) editingTurn.cancelEdit();
     }
   } catch (err) {
@@ -2452,9 +2525,7 @@ async function queueMessage(question, images, files, giveBack) {
   if (idle) await openConversation(current);
 }
 
-// Feeds an SSE response into the running turn until the response ends or its connection drops. A user
-// event after the turn's own is a message that steered it: it opens the next turn. A ping only keeps
-// the connection open.
+// A queued message opens a new turn on this same stream. A steer belongs to the running one.
 async function follow(r, mine) {
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
@@ -2468,7 +2539,10 @@ async function follow(r, mine) {
       if (err.name !== "AbortError") console.warn("SSE stream read failed:", err);
       return;
     }
-    if (chunk.done) return;
+    if (chunk.done) {
+      if (mine.turn.interruption !== null) mine.turn.abandon();
+      return;
+    }
     buffer += chunk.value;
     let i;
     while ((i = buffer.indexOf("\n\n")) >= 0) {
@@ -2498,16 +2572,17 @@ async function follow(r, mine) {
       }
       if (ev.type === "undone") {
         // Another tab may have added the undone turn after this page loaded an empty thread.
-        const turns = thread.querySelectorAll(".turn:not([data-command])");
-        if (turns.length > 0) {
-          const last = turns[turns.length - 1];
-          if (editingTurn === last.turn) editingTurn = null; // its editor goes with it
-          last.remove();
+        const last = [...thread.querySelectorAll(":scope > .turn")].map((el) => el.turn).findLast((t) => !t.stale && t.seq !== null);
+        if (last !== undefined) {
+          if (editingTurn === last) editingTurn = null; // its editor goes with it
+          last.rewind(last.events.findLast((event) => event.type === "user"));
         }
         continue;
       }
-      if (ev.type === "user" && mine.turn.asked) {
+      if (ev.type === "user" && ev.steered) {
         dropSteering(ev.text);
+        sentHere.delete(ev.text);
+      } else if (ev.type === "user" && mine.turn.asked) {
         mine.turn.abandon();
         // Sent from this page, or from elsewhere to a reader at the end with no editor open: the view goes to it.
         // Anybody else stays where they read, and the new turn waits below.
@@ -2520,7 +2595,7 @@ async function follow(r, mine) {
       }
       const rested = ev.type === "result" && endOnScreen();
       // Follow a growing list only for someone already at its foot. Do not steal a scroll back to earlier steps.
-      const followStep = (ev.type === "tool_use" || ev.type === "task") && mine.turn.el.open
+      const followStep = (ev.type === "tool_use" || ev.type === "task" || ev.steered) && mine.turn.el.open
         && editingTurn === null && scrollingTo === null && endOnScreen(FOLLOW_PX);
       mine.turn.render(ev);
       if (ev.type === "user") syncRecovery();
@@ -2642,7 +2717,7 @@ function dropSteering(text) {
   if (card !== undefined) card.remove();
 }
 
-// The running turn's stream shows the message as its own turn once the agent takes it. The answer to a
+// The running turn's stream shows the message inline once the agent takes it. The answer to a
 // steer is the conversation frame alone. Anything after that frame means the turn had already ended when
 // the message arrived and the server started a new one: it is loaded like any running conversation.
 async function steer(question, images, files, giveBack) {
@@ -2764,6 +2839,7 @@ async function stopTurn() {
 }
 
 async function editTurn(turn, message) {
+  const prompt = turn.editPrompt;
   const ta = turn.$(".edit-input");
   const save = turn.$(".edit-save");
   const cancel = turn.$(".edit-cancel");
@@ -2782,7 +2858,7 @@ async function editTurn(turn, message) {
     r = await callAfterEffort(`/api/conversations/${encodeURIComponent(conversationId)}/edit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ seq: turn.seq, message }),
+      body: JSON.stringify({ seq: prompt.seq, message }),
       signal: controller.signal,
     });
   } catch (e) {
@@ -2814,7 +2890,7 @@ async function editTurn(turn, message) {
   detach();
   editingTurn = null;
   while (turn.el.nextElementSibling !== null) turn.el.nextElementSibling.remove();
-  turn.el.remove();
+  turn.rewind(prompt);
   setBusy(true);
   stopBtn.hidden = false;
   const nextTurn = new Turn(message, Date.now());
@@ -2943,9 +3019,9 @@ function agree(drawn, stored) {
 // Returns the turn of the newest message and the first turn added at the end, each null without one, and whether
 // one went in above a turn on screen.
 function drawThread(events, running) {
-  const groups = []; // each user event with what followed it
+  const groups = [];
   for (const ev of events) {
-    if (ev.type === "user") groups.push([ev]);
+    if (ev.type === "user" && !ev.steered) groups.push([ev]);
     else groups.at(-1).push(ev);
   }
   const shown = new Map(); // seq of its user event -> the turn on screen
@@ -2963,7 +3039,9 @@ function drawThread(events, running) {
     const [asked] = group;
     const old = shown.get(asked.seq);
     shown.delete(asked.seq);
-    const same = old !== undefined && agree(old.events, group);
+    // Editing a steer elsewhere starts a new turn at its seq, shortening this group.
+    const same = old !== undefined && agree(old.events, group)
+      && (n === groups.length - 1 || old.events.length <= group.length);
     // A finished turn is drawn again when there is more to it or it turns out to run, unless its editor is open.
     const kept = same && (!old.done || (!live && group.length <= old.events.length) || old === editingTurn);
     let turn = old;

@@ -428,6 +428,10 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 /* with what the running turn says on the way and the steps before each question, in the order they came */
 .questions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 10px 0 12px; }
 .interim.past { color: var(--ink-soft); }
+.steered { border-left: 2px solid var(--ctl-line); padding-left: 10px; overflow-wrap: anywhere; }
+.steered .queued-meta > strong { margin-right: auto; font-style: normal; color: var(--ink); }
+.steered .shots { margin-bottom: 0; }
+.steered:has(> .edit-form) > :is(.typed, .queued-meta), body.readonly .edit-steer { display: none; }
 /* the way to an answer: a faint outline and a trace of ground, the least of what a turn shows */
 .trail-card { padding: 4px 10px; background: color-mix(in srgb, var(--d1) 40%, transparent); border-radius: var(--r-ctl); border: 1px solid var(--row-rule); }
 .trail > .steps-toggle { font-size: .75rem; font-weight: 400; color: var(--muted); text-decoration: none; }
