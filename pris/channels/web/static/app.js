@@ -1075,22 +1075,33 @@ class Turn {
     else this.flow.append(list);
   }
 
-  // Everything on the way to the answer folds into one line, in the order it came. An answer given before a background
-  // task ended has a line of its own; images shown on the way stay out.
+  // Each message from the owner stays between the stretches of work it separates.
   foldTrail() {
     if (this.pendingText === null) return;
     const place = this.pendingEl === null ? null : this.pendingEl.getBoundingClientRect().top;
     this.openFlow();
     this.placeSteps(this.pendingEl);
-    const parts = [...this.passed.map(({ flow }) => flow), this.flow]
-      .flatMap((flow) => [...flow.children])
-      .filter((el) => el !== this.pendingEl && !el.classList.contains("trail-card"));
+    let parts = [];
+    for (const el of [...this.passed, this].flatMap(({ flow }) => [...flow.children])) {
+      if (el === this.pendingEl || el.matches(".steered, .trail-card")) {
+        this.foldParts(parts);
+        parts = [];
+      } else {
+        parts.push(el);
+      }
+    }
+    this.foldParts(parts);
+    this.foldShots();
+    // The newest message stays where it is being read.
+    if (place !== null && place < window.innerHeight) window.scrollBy({ top: this.pendingEl.getBoundingClientRect().top - place, behavior: "instant" });
+  }
+
+  foldParts(parts) {
     if (parts.length === 0) return;
     const card = document.createElement("div");
     card.className = "trail-card";
     const trail = document.createElement("details");
     trail.className = "trail";
-    trail.open = parts.some((part) => part.querySelector(".edit-form") !== null);
     const count = document.createElement("summary");
     count.className = "steps-toggle";
     const held = parts.reduce((n, el) => n + (el.classList.contains("steps") ? el.children.length : 1), 0);
@@ -1103,13 +1114,11 @@ class Turn {
     body.append(...parts);
     trail.append(count, body);
     card.append(trail);
-    this.foldShots(card);
-    // The newest message stays where it is being read.
-    if (place !== null && place < window.innerHeight) window.scrollBy({ top: this.pendingEl.getBoundingClientRect().top - place, behavior: "instant" });
   }
 
-  // The tool images go into the card, in view while it is closed too, but for those the response itself shows.
-  foldShots(card) {
+  // A result can come after a steer, but its images belong with the call.
+  foldShots() {
+    if (!this.toolShots.hasChildNodes()) return;
     const shown = [...this.steps.values()]
       .filter((d) => d.dataset.tool === "mcp__pris__show_image" && d.querySelector(".out") !== null && !d.classList.contains("failed"))
       .map((d) => d.dataset.file);
@@ -1117,11 +1126,12 @@ class Turn {
     const images = [...this.toolShots.children].filter(({ dataset }) => !("file" in dataset) || !shown.some((path) => dataset.file === path || dataset.file.endsWith(`/${path}`)));
     this.toolShots.replaceChildren();
     this.toolShots.hidden = true;
-    if (images.length === 0) return;
-    const strip = document.createElement("div");
-    strip.className = "tool-shots";
-    strip.append(...images);
-    card.append(strip);
+    for (const [card, links] of Map.groupBy(images, (link) => this.steps.get(link.dataset.callId).closest(".trail-card"))) {
+      const strip = document.createElement("div");
+      strip.className = "tool-shots";
+      strip.append(...links);
+      card.append(strip);
+    }
   }
 
   renderQuestion(ev) {
@@ -1790,6 +1800,7 @@ class Turn {
           for (const name of ev.images) {
             inStep.append(thumb(fileUrl("tool-images", name), "Tool image"));
             const link = thumb(fileUrl("tool-images", name), "Tool image");
+            link.dataset.callId = ev.tool_use_id;
             if ("file" in d.dataset) link.dataset.file = d.dataset.file;
             this.toolShots.append(link);
           }
