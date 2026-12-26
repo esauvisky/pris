@@ -263,6 +263,7 @@ _KNOWN_SECTIONS = frozenset(
         "voice",
         "webhook",
         "browser",
+        "bridge",
         "cron",
         "reflection",
         "speech",
@@ -340,6 +341,7 @@ class Config:
     voice: VoiceConfig | None
     webhook: WebhookConfig | None
     browser: BrowserConfig | None
+    bridge: dict[str, str] | None  # helper name -> its bearer token (pris.core.bridge)
     cron_enabled: bool
     reflection: ReflectionConfig | None
     speech: SpeechConfig | None
@@ -387,6 +389,8 @@ class Config:
             candidates.extend(hook.token for hook in self.webhook.hooks.values())
         if self.browser is not None and self.browser.vnc_password is not None:
             candidates.append(self.browser.vnc_password)
+        if self.bridge is not None:
+            candidates.extend(self.bridge.values())
         if self.speech is not None:
             if self.speech.groq_api_key is not None:
                 candidates.append(self.speech.groq_api_key)
@@ -659,6 +663,21 @@ def _parse_browser(raw_browser: dict) -> BrowserConfig:
     )
 
 
+def _parse_bridge(raw_bridge: dict) -> dict[str, str]:
+    if not isinstance(raw_bridge["helpers"], dict) or not raw_bridge["helpers"]:
+        raise ValueError("bridge.helpers must be a non-empty object")
+    helpers: dict[str, str] = {}
+    for name, spec in raw_bridge["helpers"].items():
+        if not _HOOK_NAME_RE.fullmatch(name):
+            raise ValueError(f"bridge.helpers name {name!r} may hold only letters, digits, - and _")
+        if not isinstance(spec["token"], str) or len(spec["token"]) < 32:
+            raise ValueError(f"bridge.helpers.{name}.token must have at least 32 characters")
+        helpers[name] = spec["token"]
+    if len(set(helpers.values())) != len(helpers):
+        raise ValueError("bridge.helpers must each have a token of their own")
+    return helpers
+
+
 def _parse_speech(raw_speech: dict) -> SpeechConfig:
     # STT (Groq) and TTS (ElevenLabs) are independently optional within the speech section.
     groq_api_key = raw_speech["groq_api_key"] if "groq_api_key" in raw_speech else None
@@ -849,6 +868,8 @@ def _parse_config(raw: dict) -> Config:
     raw_voice = raw["voice"] if "voice" in raw else None
     raw_webhook = raw["webhook"] if "webhook" in raw else None
     raw_browser = raw["browser"] if "browser" in raw else None
+    # bridge is optional by design: without it no helper can connect and no turn gets its tools.
+    raw_bridge = raw["bridge"] if "bridge" in raw else None
     raw_cron = raw["cron"] if "cron" in raw else None
     # reflection is optional by design: omitting or setting it to null disables nightly reflection.
     raw_reflection = raw["reflection"] if "reflection" in raw else None
@@ -900,6 +921,7 @@ def _parse_config(raw: dict) -> Config:
         voice=None if raw_voice is None else _parse_voice(raw_voice),
         webhook=None if raw_webhook is None else _parse_webhook(raw_webhook, telegram),
         browser=None if raw_browser is None else _parse_browser(raw_browser),
+        bridge=None if raw_bridge is None else _parse_bridge(raw_bridge),
         cron_enabled=False if raw_cron is None else bool(raw_cron["enabled"]),
         reflection=None if raw_reflection is None else _parse_reflection(raw_reflection),
         speech=None if raw_speech is None else _parse_speech(raw_speech),
@@ -1177,6 +1199,10 @@ def masked_config_view(cfg: Config) -> dict:
         "voice": voice_view,
         "webhook": webhook_section,
         "browser": browser_view,
+        "bridge": {
+            "enabled": cfg.bridge is not None,
+            "helpers": {} if cfg.bridge is None else {name: {"token": SECRET_MASK} for name in cfg.bridge},
+        },
         "cron": {"enabled": cfg.cron_enabled},
         "reflection": (
             {"enabled": False, "at": None, "skill_evals": 0}
@@ -1191,7 +1217,7 @@ def masked_config_view(cfg: Config) -> dict:
 
 _PATCHABLE_SECTIONS = frozenset(
     {
-        "timezone", "session_reset", "titles", "deep_search", "llm", "web", "telegram", "voice", "webhook", "browser", "cron", "reflection",
+        "timezone", "session_reset", "titles", "deep_search", "llm", "web", "telegram", "voice", "webhook", "browser", "bridge", "cron", "reflection",
         "speech", "decision", "mcp_servers", "models", "channels",
     }
 )
@@ -1256,7 +1282,7 @@ def _resolve_voice_webhook(hook, old: VoiceAnnounceConfig | None, path: str) -> 
 
 def update_config_sections(patch: dict) -> Config:
     """Applies a dict containing any subset of
-    {'timezone', 'session_reset', 'titles', 'deep_search', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers', 'models', 'channels'}
+    {'timezone', 'session_reset', 'titles', 'deep_search', 'llm', 'web', 'telegram', 'voice', 'webhook', 'browser', 'bridge', 'cron', 'reflection', 'speech', 'decision', 'mcp_servers', 'models', 'channels'}
     to a copy of cfg.raw, preserves unknown sidecar sections, resolves
     SECRET_MASK against existing secrets, validates via save_config(), and returns the new Config.
     'models' replaces every role; 'channels' replaces the channels it names and keeps the others, so one admin
@@ -1502,6 +1528,25 @@ def _update_config_sections(patch: dict) -> Config:
                     raise ValueError("browser.vnc_password must be a string")
                 new_browser["vnc_password"] = password
             raw["browser"] = new_browser
+
+    if "bridge" in patch:
+        br = patch["bridge"]
+        if _is_disabled_section(br):
+            raw.pop("bridge", None)
+        else:
+            if not isinstance(br, dict) or not isinstance(br.get("helpers"), dict):
+                raise ValueError("bridge must have helpers")
+            helpers = {}
+            for name, spec in br["helpers"].items():
+                if not isinstance(spec, dict) or "token" not in spec:
+                    raise ValueError(f"bridge.helpers.{name} must have a token")
+                token = spec["token"]
+                if token == SECRET_MASK:
+                    if cfg.bridge is None or name not in cfg.bridge:
+                        raise ValueError(f"bridge.helpers.{name}.token has no existing value to preserve")
+                    token = cfg.bridge[name]
+                helpers[name] = {"token": token}
+            raw["bridge"] = {"helpers": helpers}
 
     if "cron" in patch:
         cron = patch["cron"]

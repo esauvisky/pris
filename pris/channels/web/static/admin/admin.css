@@ -1420,3 +1420,8 @@ body.wide .save-bar { right: 24px; }
   .admin-body :is(input:not([type="checkbox"]), select, textarea), .admin-body .diff-lines { font-size: max(16px, 1rem); }
 }
 
+
+/* #bridge */
+.bridge-actions { margin: 8px 0 0; padding-left: 1.2em; font-size: .875rem; }
+.bridge-request { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.bridge-request:last-child { border-bottom: 0; }

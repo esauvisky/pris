@@ -1,0 +1,1 @@
+List the actions a helper on somebody's own computer can run, such as signing in to a website with a login from their password manager. Each has its `parameters` as a JSON Schema and says whether the computer is `online`.

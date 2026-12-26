@@ -15,7 +15,7 @@ async def main() -> None:
 
     from pris.channels.cron import reflection_loop
     from pris.channels.skill_eval import eval_loop
-    from pris.core import brain, db, restart, runtime, skills, status, users
+    from pris.core import brain, bridge, db, restart, runtime, skills, status, users
     from pris.core.config import CHANNELS, load_config
     from pris.core.runtime import (
         RUNS, STOP_SOFT_TIMEOUT, Run, close_warm_clients, collect_turn_output, start_or_steer, stop_side_questions,
@@ -32,6 +32,7 @@ async def main() -> None:
         raise RuntimeError("no channels configured: enable at least one of web, voice, or telegram")
 
     db.clear_active_turns()
+    bridge.cancel_all()
     restart.record_running_commit()
     skills.sync_workspace_skills()
     pending_continuation = restart.consume_request()

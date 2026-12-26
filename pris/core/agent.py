@@ -302,6 +302,7 @@ def _options(
                 f"PRIS_IS_ADMIN={int(actor.is_admin)}",
                 f"PRIS_CONVERSATION_ID={conversation_id}",
                 f"PRIS_CHANNEL={channel}",
+                f"PRIS_OWN_CHAT={int(own_chat)}",
                 sys.executable,
                 "-m",
                 "pris.tools.server",

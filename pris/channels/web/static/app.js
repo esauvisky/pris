@@ -467,6 +467,7 @@ class Turn {
     this.questions = new Map();    // question_id -> rendered question card record
     this.pendingQuestionId = null; // active unanswered question id while live
     this.approvals = new Map();    // approval id -> its line in .approvals
+    this.asks = new Map();         // bridge request id -> its card (assets/bridge.js)
     this.outFiles = [];            // out/ files of an out_files event not yet listed under the answer
     this.shown = new Set();        // out/ files the agent already showed with show_image
     this.stopping = false;
@@ -1359,6 +1360,28 @@ class Turn {
     }
   }
 
+  // A request to run something on somebody's computer. Its buttons show only to the owner (syncAsks).
+  renderAsk(ev) {
+    const atEnd = this.live && !this.done && endOnScreen(FOLLOW_PX);
+    this.flushText();
+    const card = askCard(ev);
+    this.asks.set(ev.id, card);
+    this.openFlow().append(card);
+    if (!this.live || this.done) return;
+    this.status(`Waiting for ${ev.owner} to approve`);
+    loadHistory();
+    if (atEnd) card.scrollIntoView({ block: "nearest" });
+  }
+
+  updateAsk(ev) {
+    const card = this.asks.get(ev.id);
+    if (card === undefined) throw new Error(`update of unknown request ${ev.id}`);
+    settleAsk(card, ev);
+    if (!this.live || this.done || ev.status === "pending") return;
+    this.status(ev.status === "running" ? "Running on the computer" : "Thinking");
+    loadHistory();
+  }
+
   pendingCards() {
     return [...this.questions.values()].filter((rec) => rec.status === "pending").map((rec) => rec.card);
   }
@@ -1673,6 +1696,12 @@ class Turn {
         return;
       case "question_answered":
         this.resolveQuestion(ev.id, ev.answer, ev.status);
+        return;
+      case "bridge_request":
+        this.renderAsk(ev);
+        return;
+      case "bridge_update":
+        this.updateAsk(ev);
         return;
       case "approval": {
         this.flushText();
@@ -4128,11 +4157,14 @@ async function loadHistory() {
   let all, markers, prefs;
   try {
     historyFetching++;
-    [all, markers, prefs] = await Promise.all([
+    let waiting;
+    [all, markers, prefs, waiting] = await Promise.all([
       readList(`/api/conversations?${new URLSearchParams(params)}`, "history"),
       readList("/api/favorites?markers=true", "favorites"),
       readList("/api/list-prefs", "list prefs"),
+      readList("/api/bridge/requests", "approvals"),
     ]).finally(() => historyFetching--);
+    if (load === historyLoad) syncAsks(waiting);
   } catch (err) {
     if (load === historyLoad) {
       const what = listed === null ? "Cannot load conversations."
@@ -4357,7 +4389,7 @@ function drawHistory() {
   ];
   drawList((drawn) => {
     const nodes = [];
-    if (needs.length === 0 && !narrowing) {
+    if (needs.length === 0 && asks.size === 0 && !narrowing) {
       nodes.push(railItem(drawn, "all-clear", null, () => {
         const li = document.createElement("li");
         li.className = "history-empty";

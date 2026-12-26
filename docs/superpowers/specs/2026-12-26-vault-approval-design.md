@@ -63,7 +63,7 @@ This boundary assumes that the server has no login to the owner's computer. On 2
    - **Web UI:** `Approve once` asks for the passkey and signs the challenge. Pris relays the signature. The helper verifies the signature against that owner's keys, and the challenge, origin, relying party id and user verification flag. `Deny` needs no signature.
 5. The first valid answer ends the request in both places. The helper discards the challenge, so it cannot be used again.
 6. After an approval, the helper reads the action's secrets from their sources and runs the action.
-7. The helper returns `{ok, summary, data}` and edits its Telegram message with the outcome.
+7. The helper returns `{summary, data}` and edits its Telegram message with the outcome.
 
 A typed reply never approves or denies. An invalid signature is refused and logged, and the request stays pending until its deadline.
 
@@ -75,7 +75,7 @@ JSON over HTTPS. The helper connects out, so the computer opens no port. Every m
 - **Request**, Pris to helper: `{id, action, parameters, reason, requester_user_id}`.
 - **Card**, helper to Pris: `{challenge, expires_at, passkeys, title, rows}`. `passkeys` are the ids of the owner's keys. `rows` is a list of `{label, value}`, for example Website and Account. Pris shows the rows as they are.
 - **Decision**, Pris to helper: a passkey signature, a denial or a cancellation.
-- **Outcome**, helper to Pris: a status with `{ok, summary, data}`.
+- **Outcome**, helper to Pris: a status with `{summary, data}`. `refused` says that a signature did not count; the request goes on waiting.
 
 ## Pris
 
@@ -89,8 +89,9 @@ Two helpers may not advertise the same action name: the second one is refused.
 
 ### Storage
 
-- `bridge_requests`: `id`, `helper`, `conversation_id`, `requester_user_id`, `owner_user_id`, `action`, `parameters`, `reason`, `status`, `card`, `created_at`, `expires_at`, `decided_at`, `decided_via`, `finished_at`, `summary`.
+- `bridge_requests`: `id`, `helper`, `conversation_id`, `requester_user_id`, `owner_user_id`, `action`, `parameters`, `reason`, `status`, `card`, `created_at`, `expires_at`, `decided_at`, `decided_via`, `finished_at`, `summary`, `data`.
 - `bridge_helpers`: `name`, `last_seen_at`, `actions`.
+- `bridge_messages`: what waits to be fetched by a helper.
 
 Statuses are `waiting`, `pending`, `running`, `completed`, `failed`, `denied`, `expired` and `cancelled`. They are for display: changing one on the server does not make the helper act.
 
@@ -99,7 +100,7 @@ Statuses are `waiting`, `pending`, `running`, `completed`, `failed`, `denied`, `
 - `mcp__pris__bridge_actions()` lists the actions the person may ask for.
 - `mcp__pris__bridge_run(...)` waits for the outcome. A refusal, expiry or failure is a `ToolError` that says which it was.
 
-They are registered only on `web` and `telegram`, in the person's own chat, when an action names them in `requesters`. The tool server learns about the own chat through a new `PRIS_OWN_CHAT` variable. `bridge_run` joins `_WATCHED_TOOLS`, so its events reach open pages at once. Descriptions live in `src/prompts/`.
+They are registered only on `web` and `telegram`, in the person's own chat, when an action names them in `requesters`. The tool server learns about the own chat through a new `PRIS_OWN_CHAT` variable. The helper's reports arrive in the web process, which wakes open pages at once. Descriptions live in `src/prompts/`.
 
 When the helper has not been seen for 60 seconds, `bridge_run` fails at once and says that the computer is offline.
 
@@ -115,7 +116,7 @@ When the helper has not been seen for 60 seconds, `bridge_run` fails at once and
 
 ## Surfaces
 
-- **Web chat:** the owner's pending requests stand under "Needs you" in the rail, with the card's rows, reason, requester, a countdown and the two buttons. They do not depend on the conversation, because an owner cannot open somebody else's. The conversation that asked shows the same card in place, with buttons only for the owner, and keeps the outcome after a reload.
+- **Web chat:** the owner's pending requests stand above the list in the rail, with the card's rows, reason, requester, a countdown and the two buttons. They do not depend on the conversation, because an owner cannot open somebody else's. The conversation that asked shows the same card in place, with buttons only for the owner, and keeps the outcome after a reload.
 - **Telegram:** the helper's bot sends the request, whichever channel it came from. Pris's own bot only shows the tool step.
 - **Admin `#bridge`:** the switch, each helper with its token, rotate button, online state and actions, and the request history with Cancel for open ones. Admin `#history` renders the events.
 - **Not applicable:** voice does not authenticate a speaker. Cron, webhook, reflection and skill evals have nobody present. The decision model is not used, because a person confirms every use. Claudio has no server that acts for the person.

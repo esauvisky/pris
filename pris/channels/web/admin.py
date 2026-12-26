@@ -16,7 +16,7 @@ from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin
 from pris.channels.web.pages import page
 from pris.core import (
-    brain, db, decision, doctor, reflection_evals, restart, runtime, skill_evals, skills, status, users, websessions,
+    brain, bridge, db, decision, doctor, reflection_evals, restart, runtime, skill_evals, skills, status, users, websessions,
 )
 from pris.core.config import (
     BRAIN_ARCHIVE_DIR,
@@ -1169,6 +1169,31 @@ def install_admin_routes(app: FastAPI) -> None:
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return _config_view(cfg)
+
+    @app.get("/api/admin/bridge")
+    def admin_bridge(admin: User = Depends(require_admin)) -> dict:
+        cfg = load_config()
+        return {
+            # The bridge section is optional; requests made while it was on stay listed.
+            "helpers": [] if cfg.bridge is None else bridge.helpers(cfg),
+            "requests": [
+                {key: row[key] for key in ("id", "helper", "conversation_id", "action", "parameters", "reason", "status",
+                                           "created_at", "decided_via", "summary")}
+                | {"requester": users.display_name(row["requester_user_id"]), "owner": users.display_name(row["owner_user_id"]),
+                   "open": row["status"] in bridge.OPEN}
+                for row in db.list_bridge_requests()
+            ],
+        }
+
+    @app.post("/api/admin/bridge/requests/{request_id}/cancel")
+    async def admin_cancel_bridge_request(request_id: str, admin: User = Depends(require_admin)) -> dict:
+        row = db.get_bridge_request(request_id)
+        if row is None:
+            raise HTTPException(404, "request not found")
+        if not bridge.cancel(request_id, "cancelled by an admin"):
+            raise HTTPException(409, "the request is closed")
+        runtime.notify_conversation(row["conversation_id"])
+        return {"cancelled": True, "id": request_id}
 
     @app.get("/api/admin/env")
     def admin_env_list(admin: User = Depends(require_admin)) -> dict:

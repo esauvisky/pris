@@ -6,7 +6,7 @@ from mcp.server.mcpserver import MCPServer
 from pris.core import db
 from pris.core.config import INTERACTIVE_CHANNELS, SKILL_EVAL_CHANNEL, load_config
 from pris.tools import (
-    classify, cron, interaction, reflection_evals, sessions, skill_evals, speech, system, telegram, topics,
+    bridge, classify, cron, interaction, reflection_evals, sessions, skill_evals, speech, system, telegram, topics,
 )
 
 
@@ -39,6 +39,9 @@ def build_server() -> MCPServer:
             sessions.register_resume(
                 mcp, cfg, own_conversation_id=conversation_id, user_id=None if is_admin else user_id
             )
+    # A helper's actions, for the people it accepts and only where nobody else reads the result.
+    if cfg.bridge is not None and channel in INTERACTIVE_CHANNELS and {"1": True, "0": False}[os.environ["PRIS_OWN_CHAT"]]:
+        bridge.register(mcp, cfg, conversation_id=conversation_id, user_id=user_id)
     if is_admin:
         system.register(mcp, cfg, conversation_id=conversation_id, user_name=user_name)
         # Queuing an eval run spends tokens on test turns: admins only.

@@ -480,6 +480,19 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
   min-height: 2.25rem; padding: 6px 14px; border-radius: var(--r-ctl); border: 1px solid var(--ink);
   background: var(--ink); color: var(--white); font: inherit; font-size: .875rem; font-weight: 600; cursor: pointer;
 }
+/* a request to run something on somebody's computer: in the thread, and in the rail while it waits for this person */
+.ask-title { font-weight: 600; overflow-wrap: anywhere; }
+.ask-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0; font-size: .875rem; }
+.ask-rows dt { color: var(--ink-soft); }
+.ask-rows dd { margin: 0; overflow-wrap: anywhere; }
+.ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-buttons[hidden], .ask-outcome[hidden] { display: none; }
+.ask-outcome { margin: 0; overflow-wrap: anywhere; }
+#asks { display: grid; gap: 8px; padding: 0 16px 10px; }
+#asks[hidden] { display: none; }
+#asks .question-card { padding: 10px 12px; gap: 8px; }
+#asks .ask-rows { grid-template-columns: minmax(0, 1fr); gap: 0; }
+#asks .ask-rows dd { margin-bottom: 4px; }
 .question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .question-badge { font-size: .8125rem; font-weight: 700; color: var(--ink-soft); }
 .question-card[data-state="pending"] .question-badge { color: var(--magenta); }

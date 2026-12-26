@@ -2751,6 +2751,134 @@ async function renderVoiceChannel(seq) {
   );
 }
 
+// ---------- #bridge: actions on somebody's own computer ----------
+
+function bridgeBadge(status) {
+  const variants = { waiting: "warn", pending: "warn", running: "accent", completed: "ok", failed: "err", denied: "err", expired: "muted", cancelled: "muted" };
+  if (!(status in variants)) throw new Error(`unexpected request status: ${status}`);
+  return badge(status, variants[status]);
+}
+
+function newBridgeToken() {
+  return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function renderBridge(seq) {
+  const [cfg, state] = await Promise.all([api("/api/admin/config"), api("/api/admin/bridge")]);
+  if (seq !== renderSeq) return;
+  runTeardowns();
+  pageState = state.helpers.map((h) => [h.name, h.online ? "online" : h.last_seen_at === null ? "never connected" : "offline"]);
+  const rerender = () => renderBridge(seq);
+
+  const enabled = el("input", { type: "checkbox", checked: cfg.bridge.enabled });
+  const helpersHost = el("div", { className: "stack tight" });
+  const rows = [];
+  function addHelper(name, token) {
+    const known = state.helpers.find((h) => h.name === name);
+    const nameInput = el("input", { type: "text", className: "mono", value: name, placeholder: "laptop" });
+    const tokenInput = el("input", { type: "text", className: "mono", value: token });
+    const row = { nameInput, tokenInput };
+    const block = el(
+      "div",
+      { className: "hook-block" },
+      known === undefined ? null : el(
+        "div",
+        { className: "badge-row" },
+        known.online ? badge("online", "ok") : badge("offline", "muted"),
+        el("span", { className: "muted" }, "Last seen ", timeEl(known.last_seen_at)),
+      ),
+      el(
+        "div",
+        { className: "form-grid" },
+        field("Name", nameInput, { help: "Names the computer in this list. Letters, digits, - and _." }),
+        field("Token", tokenInput, { help: "The helper connects with it. It cannot approve anything.", hint: token === SECRET_MASK ? `Leave ${SECRET_MASK} to keep the current token.` : "Copy it into the helper's configuration before you save: it is not shown again." }),
+      ),
+      known === undefined || known.actions.length === 0 ? null : el(
+        "ul",
+        { className: "bridge-actions" },
+        known.actions.map((a) => el("li", null, el("code", { textContent: a.name }), ` ${a.title}. Approved by ${a.owner}, asked for by ${a.requesters.join(", ")}.`)),
+      ),
+      el(
+        "div",
+        { className: "hook-foot" },
+        el("button", {
+          type: "button", className: "btn btn-ghost btn-sm", textContent: "New token", "data-edits": true,
+          onClick: () => { tokenInput.value = newBridgeToken(); },
+        }),
+        el("button", {
+          type: "button", className: "btn btn-ghost btn-sm", textContent: "Remove", "data-edits": true,
+          onClick: () => { block.remove(); rows.splice(rows.indexOf(row), 1); },
+        }),
+      ),
+    );
+    rows.push(row);
+    helpersHost.append(block);
+  }
+  for (const [name, spec] of Object.entries(cfg.bridge.helpers)) addHelper(name, spec.token);
+  if (rows.length === 0) addHelper("", newBridgeToken());
+
+  const form = settingsForm(
+    [
+      panel(
+        "Computers",
+        {
+          depth: 0,
+          intro: "Each helper connects from its own computer, so that computer opens no port. What it can run and who approves is set there, not here.",
+          actions: el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Add computer", "data-edits": true, onClick: () => addHelper("", newBridgeToken()) }),
+        },
+        check(enabled, "Accept helpers", { note: "Off: no helper can connect and Pris has no such actions." }),
+        switched(enabled, helpersHost),
+      ),
+    ],
+    () => api("/api/admin/config", {
+      method: "PUT",
+      body: {
+        bridge: enabled.checked
+          ? { enabled: true, helpers: Object.fromEntries(rows.map((r) => [r.nameInput.value.trim(), { token: r.tokenInput.value.trim() }])) }
+          : { enabled: false },
+      },
+    }),
+    rerender,
+  );
+
+  const history = el(
+    "section",
+    { className: "card" },
+    el("div", { className: "card-head" }, el("h2", { textContent: "Requests" })),
+    state.requests.length === 0
+      ? el("div", { className: "empty-state", textContent: "Nothing was asked for yet." })
+      : el("div", { className: "card-body stack tight" }, state.requests.map((r) => {
+          const cancelBtn = el("button", {
+            type: "button", className: "btn btn-ghost btn-sm", textContent: "Cancel", hidden: !r.open,
+            onClick: () => runAction(cancelBtn, async () => {
+              await api(`/api/admin/bridge/requests/${encodeURIComponent(r.id)}/cancel`, { method: "POST" });
+              await rerender();
+            }),
+          });
+          return el(
+            "div",
+            { className: "bridge-request" },
+            el(
+              "div",
+              { className: "badge-row" },
+              bridgeBadge(r.status),
+              el("a", { href: `#history/${encodeURIComponent(r.conversation_id)}`, className: "mono", textContent: r.action }),
+              el("span", { className: "muted" }, `${r.requester} asked ${r.owner}, `, timeEl(r.created_at), r.decided_via !== null ? `, answered by ${r.decided_via}` : ""),
+              cancelBtn,
+            ),
+            el("div", { textContent: r.reason }),
+            r.summary !== null ? el("div", { className: "muted", textContent: r.summary }) : null,
+          );
+        })),
+  );
+
+  view.replaceChildren(
+    pageHead("Bridge", "Lets Pris run chosen actions on a person's own computer, such as signing in with a login from their password manager. The person confirms every single use on Telegram or in the web chat. Pris gets the result, never the login.", null, null),
+    form,
+    history,
+  );
+}
+
 async function renderWebhooksChannel(seq) {
   const [{ cfg, roles, st }, usersData, recent] = await Promise.all([
     loadChannelPage(),
@@ -4539,6 +4667,7 @@ function buildTranscript(convId, events) {
   let taskStepsMap = new Map();
   const questionsMap = new Map();
   const approvalsMap = new Map();
+  const bridgeMap = new Map();
 
   let interrupted = null;
   function showUser(headerText, ts, steered) {
@@ -4771,6 +4900,31 @@ function buildTranscript(convId, events) {
             else rec.answerEl.textContent = ev.answer;
             rec.answerEl.hidden = false;
           }
+          break;
+        }
+        case "bridge_request": {
+          const statusEl = badge("pending", "warn");
+          const outcome = el("div", { className: "tx-question-answer", hidden: true });
+          bridgeMap.set(ev.id, { statusEl, outcome });
+          turnBody.append(el(
+            "div",
+            { className: "tx-question" },
+            el("div", { className: "tx-question-head" }, badge("Approval", "accent"), statusEl),
+            el("div", { className: "tx-question-text", textContent: ev.title }),
+            el("div", { className: "muted" }, ev.rows.map((row) => el("div", { textContent: `${row.label}: ${row.value}` })),
+              el("div", { textContent: `Owner: ${ev.owner}` }), el("div", { textContent: `Reason: ${ev.reason}` })),
+            outcome,
+          ));
+          break;
+        }
+        case "bridge_update": {
+          const rec = bridgeMap.get(ev.id);
+          if (rec === undefined) throw new Error(`update of unknown request ${ev.id}`);
+          const next = bridgeBadge(ev.status);
+          rec.statusEl.replaceWith(next);
+          rec.statusEl = next;
+          rec.outcome.textContent = ev.summary !== null ? ev.summary : "";
+          rec.outcome.hidden = ev.summary === null;
           break;
         }
         case "approval": {
@@ -7423,6 +7577,7 @@ const ROUTES = {
   setup: renderOverview,
   models: renderModels,
   integrations: renderIntegrations,
+  bridge: renderBridge,
   users: renderUsers,
   system: renderSystem,
 };

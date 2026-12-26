@@ -18,6 +18,7 @@
 <script src="/assets/vendor/purify.min.js" defer></script>
 <script src="/assets/workflow.js" defer></script>
 <script src="/assets/brain-diff.js" defer></script>
+<script src="/assets/bridge.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body class="empty">
@@ -64,6 +65,7 @@
     <button type="button" class="filter-chip" data-source="cron" aria-pressed="false">Cron</button>
   </div>
   <p id="history-error" role="alert" hidden></p>
+  <div id="asks" role="group" aria-label="Waiting for your approval" hidden></div>
   <ol id="history" aria-labelledby="history-label"></ol>
   <p id="search-status" role="status" hidden></p>
   <div id="deep-search" hidden>

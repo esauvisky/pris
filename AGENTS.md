@@ -10,14 +10,15 @@ src/
 ├── deploy/                 # systemd unit templates, pris-restart helper and browser-session.sh (run as root)
 ├── prompts/                # shipped terse English default prompts
 ├── templates/              # starter persona files for `pris init`
+├── companion/              # the bridge's helper (`pris-bridge`), a package of its own that runs on a person's computer
 ├── skills/                 # shipped skills (pris-development/, skill-creator/, ...), overridable from the brain
 └── pris/
     ├── __main__.py         # supervisor and CLI: python -m pris, init <root>, useradd <name> <admin|user> [telegram_id]
     ├── init.py             # bootstrap a fresh root (`python -m pris init <root>`)
     ├── passwd.py           # account CLI: add an account (`useradd`)
-    ├── core/               # config, users, db, agent, runtime, commands, speculation, speech, decision, brain, status, restart, websessions, skills, skill_evals
-    ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py, skill_eval.py
-    └── tools/              # built-in MCP server & tool modules (interaction, sessions, cron, telegram, speech, system, classify, topics, skill_evals)
+    ├── core/               # config, users, db, agent, runtime, commands, speculation, speech, decision, bridge, brain, status, restart, websessions, skills, skill_evals
+    ├── channels/           # web/ (app.py, auth.py, identity.py, admin.py, bridge.py, static/, static/admin/), telegram/, voice.py, webhook.py, cron.py, skill_eval.py
+    └── tools/              # built-in MCP server & tool modules (interaction, bridge, sessions, cron, telegram, speech, system, classify, topics, skill_evals)
 ```
 
 ### Import Boundaries
@@ -196,6 +197,16 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 - Hooks are edited in the admin `#webhooks` page; recent webhook conversations show in `#history`; the channel state shows in `#status`.
 - The admin panel refuses to save a hook whose user does not exist, and a user a hook names cannot be deleted or renamed until the hook is changed.
 
+## Bridge (Approved Actions On A Person's Computer)
+
+- Optional `config.json["bridge"]` (`{helpers: {name: {token}}}`; null or absent: off), Admin `#bridge`. A helper (`src/companion`, installed as `pris-bridge` on somebody's computer) connects out to the web app, advertises its actions and runs them, for example signing in to a site with a login from LastPass. Pris gets the result, never the login. Design: `docs/superpowers/specs/2026-12-26-vault-approval-design.md`.
+- **The server cannot approve.** Turns run as root here, so nothing stored or signed on this side counts. The helper asks the action's owner through a Telegram bot of its own, or checks a passkey signature this side only relays. Never move that check, the bot token or a passkey's enrolment to the server, and never add a status or route that makes the helper act without it.
+- `mcp__pris__bridge_actions` and `mcp__pris__bridge_run` (`pris/tools/bridge.py`) are registered on interactive channels, in the person's own chat (`PRIS_OWN_CHAT`), for people an action names in `requesters`. Every run asks the owner once more. Voice, cron, webhook, reflection and evals have nobody there to ask; the decision model is not used, because a person confirms every use.
+- Flow: the tool stores a `bridge_requests` row and a `bridge_messages` entry; the helper's long poll (`GET /api/bridge/helper/next`) takes it; its reports (`POST /api/bridge/helper/requests/{id}`) move the row and store the events `bridge_request` (the card) and `bridge_update`. A session id ties a helper to one start of both sides: after a restart of either, open requests are cancelled and the helper gets 409 and advertises again.
+- Web shows the card in the thread and, for the owner, in the rail above the list (`assets/bridge.js`, `GET /api/bridge/requests`), whoever's conversation asked. Telegram's request comes from the helper's bot; Pris's own bot shows the tool step. Admin `#history` renders the events.
+- The card's rows come from the helper as they are, so a new source or action changes nothing in `pris/`. In the helper, a source type is a file in `sources/`, an action a file in `actions/`, each listed in its `__init__.py`. An action never returns a secret.
+- The helper runs from an installed copy, never from this checkout, which turns can edit. Its suite: `cd companion && PYTHONPATH=. python -m pytest` with its `test` extra; it needs Google Chrome.
+
 ## Users & Access
 
 - Accounts live in the `users` table (`pris/core/users.py`): name, optional Telegram id, `is_admin` and a profile file. There are no permissions, presets or roles beyond that flag. Add the first account with `python -m pris useradd <name> <admin|user> [telegram_id]`.
@@ -217,9 +228,9 @@ Do not force users to retype IDs or aliases when a visual selector can be offere
 
 ## Admin Panel
 
-- `/admin` is a hash-routed SPA backed by `/api/admin/*` and protected by admin session auth. Its sections (`ROUTES` in `admin.js`), one page per thing: Activity (`#status`, `#history`, `#usage`, `#logs`), Brain (`#inbox`, `#doctor`, `#persona`, `#prompts`, `#knowledge`, `#actions`), Channels (`#web`, `#telegram`, `#voice`, `#webhooks`, `#schedule`, `#reflection`) and Setup (`#setup`, `#models`, `#integrations`, `#users`, `#system`).
+- `/admin` is a hash-routed SPA backed by `/api/admin/*` and protected by admin session auth. Its sections (`ROUTES` in `admin.js`), one page per thing: Activity (`#status`, `#history`, `#usage`, `#logs`), Brain (`#inbox`, `#doctor`, `#persona`, `#prompts`, `#knowledge`, `#actions`), Channels (`#web`, `#telegram`, `#voice`, `#webhooks`, `#schedule`, `#reflection`) and Setup (`#setup`, `#models`, `#integrations`, `#bridge`, `#users`, `#system`).
 - `#doctor` (`pris/core/doctor.py`, `/api/admin/doctor*`, `prompts/doctor-apply.md`, `prompts/doctor-run.md`) persists prompt-doctor runs under `$PRIS_ROOT/data/prompt-doctor/runs/<id>.json` and suppressions under `suppressions.json`. Each finding keeps its own triage status (`open`, `queued`, `applying`, `applied`, `ignored`, `failed`) and optional custom instruction across sessions, shows live file context with links to the matching admin editor and `#inbox`, and applies queued findings in batches while leaving remaining findings open for later. Suppressed fingerprints are automatically ignored in future runs. Voice and webhook channels have no prompt-doctor triage surface.
-- A channel page holds everything about its channel, top to bottom: its switch, its connection (the channel's section of `config.json`), its model and effort and its Smart options (its entry in `config.json["channels"]`), then Advanced. `#schedule` also lists the cron jobs. `#models` holds the gateway, the roles and the decision model; `#integrations` the MCP servers, speech, the remote browser and `.env`; `#system` the time zone, session resets and the restart. `#setup` is a checklist of what is required and what is optional, computed in the browser from the other views.
+- A channel page holds everything about its channel, top to bottom: its switch, its connection (the channel's section of `config.json`), its model and effort and its Smart options (its entry in `config.json["channels"]`), then Advanced. `#schedule` also lists the cron jobs. `#models` holds the gateway, the roles and the decision model; `#integrations` the MCP servers, speech, the remote browser and `.env`; `#bridge` the helpers and their requests; `#system` the time zone, session resets and the restart. `#setup` is a checklist of what is required and what is optional, computed in the browser from the other views.
 - The chat and the admin panel share one look, recorded in `DESIGN.md` (a nautical chart: a buff navigation rail, a paper-white page, blue tints for depth, magenta only for what waits for the person). `static/assets/theme.css` holds what they share: the fonts, every colour as a token in a light and a dark scheme (`:root` and `:root[data-theme="dark"]`), the reset and the rail. `style.css` is the chat's, `admin/admin.css` the panel's; the panel also loads `style.css` for the transcript pieces `#history` shows. Neither file names a colour: a new one is a token in `theme.css`, in both schemes. Follow `DESIGN.md` for any new control or page.
 - Light or dark: `static/assets/theme.js` runs in the head of both pages, before anything is drawn, and sets `data-theme` on `<html>`. The device's setting decides until somebody picks Light or Dark in the switch at the foot of either rail (`localStorage["pris.theme"]`, shared by both pages; Auto clears it).
 - Text size, chat only: under the theme switch, `static/assets/text-size.js` (in the head, like `theme.js`) sets the root font size, 13 to 18px (`localStorage["pris.textSize"]`), so all rem text scales; the admin panel stays at 16px. A change fires `textsize` on `window`, where `app.js` refits what it sized in px.
@@ -309,6 +320,7 @@ Keep `pris/` completely free of domain-specific or personal services (no Home As
 - `$PRIS_ROOT/config.json["voice"]["working"]` (optional third generic webhook with the same shape: `{{message}}` is `on` when a late reply starts being worked on and `off` when its turn ends, before the reply is announced; edited with the other two in Admin `#voice`)
 - `$PRIS_ROOT/config.json["decision"]` (decision endpoint and its token refresh, see Decision Model; its uses are `channels` options)
 - `$PRIS_ROOT/config.json["webhook"]` (inbound hooks, see Webhook Channel) and `$PRIS_ROOT/config.json["browser"]` (`novnc_url`, `vnc_password`)
+- `$PRIS_ROOT/config.json["bridge"]` (helpers on people's computers, see Bridge)
 
 ## Testing
 

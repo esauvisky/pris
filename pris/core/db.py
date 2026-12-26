@@ -137,6 +137,43 @@ CREATE TABLE IF NOT EXISTS pending_questions (
 );
 CREATE INDEX IF NOT EXISTS pending_questions_conv ON pending_questions (conversation_id, status);
 
+-- What turns asked a helper to run (pris.core.bridge). The status is for display and for the waiting turn: the
+-- helper decides by itself whether its owner approved, so changing a row here runs nothing.
+CREATE TABLE IF NOT EXISTS bridge_requests (
+    id                TEXT PRIMARY KEY,
+    helper            TEXT NOT NULL,
+    conversation_id   TEXT NOT NULL REFERENCES conversations (id),
+    requester_user_id TEXT NOT NULL,
+    owner_user_id     TEXT NOT NULL,
+    action            TEXT NOT NULL,
+    parameters        TEXT NOT NULL,  -- JSON
+    reason            TEXT NOT NULL,
+    status            TEXT NOT NULL,  -- bridge.OPEN and bridge.CLOSED
+    card              TEXT,           -- JSON, from the helper once it asked the owner
+    created_at        REAL NOT NULL,
+    expires_at        REAL,
+    decided_at        REAL,
+    decided_via       TEXT,           -- telegram | web | system
+    finished_at       REAL,
+    summary           TEXT,
+    data              TEXT            -- JSON
+);
+CREATE INDEX IF NOT EXISTS bridge_requests_status ON bridge_requests (status);
+
+-- The helpers and what each can run, as it advertised it last.
+CREATE TABLE IF NOT EXISTS bridge_helpers (
+    name         TEXT PRIMARY KEY,
+    last_seen_at REAL NOT NULL,
+    actions      TEXT NOT NULL        -- JSON
+);
+
+-- What waits to be fetched by a helper, oldest first.
+CREATE TABLE IF NOT EXISTS bridge_messages (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    helper  TEXT NOT NULL,
+    message TEXT NOT NULL             -- JSON
+);
+
 CREATE TABLE IF NOT EXISTS usage (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id       TEXT NOT NULL REFERENCES conversations (id),
@@ -1448,6 +1485,100 @@ def clear_active_turns() -> None:
     except BaseException:
         _conn.execute("ROLLBACK")
         raise
+
+
+def _decode_bridge_request(row: sqlite3.Row) -> dict:
+    decoded = dict(row)
+    for column in ("parameters", "card", "data"):
+        decoded[column] = None if row[column] is None else json.loads(row[column])
+    return decoded
+
+
+def create_bridge_request(request: dict, message: dict) -> None:
+    """Stores a new request together with the message that brings it to its helper."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        _conn.execute(
+            "INSERT INTO bridge_requests (id, helper, conversation_id, requester_user_id, owner_user_id, action, "
+            "parameters, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
+            (request["id"], request["helper"], request["conversation_id"], request["requester_user_id"],
+             request["owner_user_id"], request["action"], json.dumps(request["parameters"]), request["reason"], time.time()),
+        )
+        add_bridge_message(request["helper"], message)
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+
+
+def get_bridge_request(request_id: str) -> dict | None:
+    row = _conn.execute("SELECT * FROM bridge_requests WHERE id = ?", (request_id,)).fetchone()
+    return None if row is None else _decode_bridge_request(row)
+
+
+def list_bridge_requests(statuses: Collection[str] | None = None, limit: int = 100) -> list[dict]:
+    """The newest requests, newest first; statuses None: of any status."""
+    where = "" if statuses is None else f"WHERE status IN ({', '.join('?' * len(statuses))})"
+    rows = _conn.execute(
+        f"SELECT * FROM bridge_requests {where} ORDER BY created_at DESC LIMIT ?", (*(statuses or ()), limit)
+    ).fetchall()
+    return [_decode_bridge_request(row) for row in rows]
+
+
+def move_bridge_request(request_id: str, before: Collection[str], event: Callable[[dict], dict] | None, **columns) -> bool:
+    """Updates a request that is in one of the statuses `before` and stores event(updated row) in its conversation.
+    False, and nothing changes, when it is in another status."""
+    _conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = _conn.execute(
+            f"UPDATE bridge_requests SET {', '.join(f'{c} = ?' for c in columns)} "
+            f"WHERE id = ? AND status IN ({', '.join('?' * len(before))}) RETURNING *",
+            (*columns.values(), request_id, *before),
+        ).fetchone()
+        if row is not None and event is not None:
+            append_event(row["conversation_id"], event(_decode_bridge_request(row)))
+        _conn.execute("COMMIT")
+    except BaseException:
+        _conn.execute("ROLLBACK")
+        raise
+    return row is not None
+
+
+def add_bridge_message(helper: str, message: dict) -> None:
+    _conn.execute("INSERT INTO bridge_messages (helper, message) VALUES (?, ?)", (helper, json.dumps(message)))
+
+
+def take_bridge_message(helper: str) -> dict | None:
+    """Removes and returns the oldest message for a helper."""
+    # Asked several times a second: only a message there is takes the write lock.
+    if _conn.execute("SELECT 1 FROM bridge_messages WHERE helper = ? LIMIT 1", (helper,)).fetchone() is None:
+        return None
+    row = _conn.execute(
+        "DELETE FROM bridge_messages WHERE id = (SELECT min(id) FROM bridge_messages WHERE helper = ?) RETURNING message",
+        (helper,),
+    ).fetchone()
+    return None if row is None else json.loads(row["message"])
+
+
+def clear_bridge_messages(helper: str) -> None:
+    _conn.execute("DELETE FROM bridge_messages WHERE helper = ?", (helper,))
+
+
+def save_bridge_helper(name: str, actions: list[dict]) -> None:
+    _conn.execute(
+        "INSERT INTO bridge_helpers (name, last_seen_at, actions) VALUES (?, ?, ?) "
+        "ON CONFLICT (name) DO UPDATE SET last_seen_at = excluded.last_seen_at, actions = excluded.actions",
+        (name, time.time(), json.dumps(actions)),
+    )
+
+
+def touch_bridge_helper(name: str) -> None:
+    _conn.execute("UPDATE bridge_helpers SET last_seen_at = ? WHERE name = ?", (time.time(), name))
+
+
+def list_bridge_helpers() -> list[dict]:
+    rows = _conn.execute("SELECT * FROM bridge_helpers ORDER BY name").fetchall()
+    return [dict(row) | {"actions": json.loads(row["actions"])} for row in rows]
 
 
 def _decode_question(row: sqlite3.Row) -> dict:

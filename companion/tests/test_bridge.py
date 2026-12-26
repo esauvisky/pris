@@ -3,6 +3,7 @@ import json
 
 import httpx
 import pytest
+from webauthn.helpers import base64url_to_bytes
 
 from conftest import ORIGIN
 from pris_bridge.approval import Approvals
@@ -93,10 +94,11 @@ def test_a_passkey_approves_through_pris(cfg, keys):
         assert card["passkeys"] == [keys["emi"].id]
         assert {"label": "Account", "value": "Personal (emi-stub)"} in card["rows"]
         await world.bridge.receive({"type": "approve", "id": "r1", "credential": {"id": keys["emi"].id}}, group)
-        await world.bridge.receive({"type": "approve", "id": "r1", "credential": keys["emi"].sign(bytes.fromhex(card["challenge"]))}, group)
+        await world.bridge.receive({"type": "approve", "id": "r1", "credential": keys["emi"].sign(base64url_to_bytes(card["challenge"]))}, group)
 
     world = play(cfg, script)
-    assert world.reports[1] == {"session": "", "status": "running", "via": "web"} and world.reports[-1]["status"] == "completed"
+    assert {"session": "", "status": "running", "via": "web"} in world.reports and world.reports[-1]["status"] == "completed"
+    assert "refused" in [r["status"] for r in world.reports]
 
 
 def test_the_owner_of_the_source_is_asked_not_the_requester(cfg):

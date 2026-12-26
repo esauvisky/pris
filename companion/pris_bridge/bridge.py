@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import jsonschema
+from webauthn.helpers import bytes_to_base64url
 
 from pris_bridge.approval import Approvals, Refused
 from pris_bridge.config import ActionUse, Config
@@ -110,6 +111,7 @@ class Bridge:
                 self.approvals.passkey(request_id, message["credential"])
             except Refused as e:
                 log.warning("approval of %s refused: %s", request_id, e)
+                group.create_task(self._refuse(request_id, str(e)))
         elif kind in ("deny", "cancel"):
             try:
                 self.approvals.withdraw(request_id, "denied" if kind == "deny" else "cancelled", "web" if kind == "deny" else "system")
@@ -119,6 +121,12 @@ class Bridge:
                     self.requests[request_id].cancel()
         else:
             raise ValueError(f"unknown message from Pris: {kind}")
+
+    async def _refuse(self, request_id: str, why: str) -> None:
+        try:
+            await self._report(request_id, "refused", summary=why)
+        except Withdrawn:
+            log.info("request %s was already over", request_id)
 
     def _check(self, message: dict[str, Any]) -> ActionUse:
         use = self.cfg.actions.get(message["action"])
@@ -166,7 +174,7 @@ class Bridge:
         try:
             message_id = await self.bot.ask(chat, f"{text}\n\nExpires in 5 minutes.", pending.token)
             await self._report(request_id, "pending", card={
-                "challenge": pending.challenge.hex(), "expires_at": pending.expires_at,
+                "challenge": bytes_to_base64url(pending.challenge), "expires_at": pending.expires_at,
                 "passkeys": [key.id for key in use.owner.passkeys], "title": use.action.title,
                 "rows": [{"label": k, "value": v} for k, v in rows],
             })

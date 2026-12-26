@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pris.core import brain, db, decision, naming, push, restart, skills, users, workflows
+from pris.core import brain, bridge, db, decision, naming, push, restart, skills, users, workflows
 from pris.core.agent import (
     Turn,
     cli_session_exists,
@@ -360,6 +360,7 @@ async def stop_turn(conversation_id: str) -> bool:
     run = RUNS[conversation_id]
     if db.cancel_pending_questions_for_conversation(conversation_id):
         run.notify()
+    bridge.cancel_for_conversation(conversation_id)
     already_stopping = run.stop_requested
     run.stop_requested = True
     if already_stopping:
@@ -1062,6 +1063,7 @@ async def _drive(conversation_id: str, run: Run) -> None:
             for queue in run.delta_queues:
                 queue.put_nowait(None)
             db.cancel_pending_questions_for_conversation(conversation_id)
+            bridge.cancel_for_conversation(conversation_id)
             # A stopped turn that was cancelled or failed had no result to do this at.
             if run.stop_requested:
                 _hold_untaken(conversation_id, run)
