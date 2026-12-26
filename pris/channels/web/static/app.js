@@ -2281,10 +2281,12 @@ function syncSend() {
   const queue = working && (!waiting || attachments.length > 0);
   sendBtn.classList.toggle("queue", queue);
   sendBtn.setAttribute("aria-label", queue ? "Queue" : "Send");
-  sendBtn.title = `${queue ? "Queue for when this turn ends" : "Send"} (Enter on one line or ${MOD}+Enter)`;
+  sendBtn.value = queue ? "queue" : "send";
+  alternateSend.value = waiting ? "queue" : "send";
+  sendBtn.title = queue ? `Queue for when this turn ends (Enter on one line or ${MOD}+Shift+Enter)` : `Send (Enter on one line or ${MOD}+Enter)`;
   alternateSend.hidden = !working || (waiting && attachments.length > 0);
   alternateSend.textContent = waiting ? "Queue" : "Send now";
-  alternateSend.title = `${waiting ? "Queue instead of answering" : "Interrupt this turn"} (${MOD}+Shift+Enter)`;
+  alternateSend.title = waiting ? `Queue instead of answering (${MOD}+Shift+Enter)` : `Interrupt this turn (${MOD}+Enter)`;
 }
 
 // The end of the thread stands above the composer (or at most slack px under it), in a visible page, without the rail
@@ -4937,7 +4939,11 @@ async function loadMeta() {
 
 form.onsubmit = (e) => {
   e.preventDefault();
-  if (!canSend()) return; // Enter and requestSubmit() get here past a disabled button
+  submitMessage(e.submitter === alternateSend ? alternateSend.value : sendBtn.value);
+};
+
+function submitMessage(action) {
+  if (!canSend()) return; // Keyboard shortcuts can bypass a disabled button.
   const q = input.value.trim();
   const aside = q.match(BTW_RE);
   if (aside !== null) { // never steers, so it does not wait for anything of the running turn
@@ -4947,6 +4953,11 @@ form.onsubmit = (e) => {
   if (busy && (stopBtn.hidden || stream === null)) return; // not yet following the running turn
   if (attachments.length > 0 && RETRY_RE.test(q)) {
     pasteNote("/retry keeps the attachments of your last prompt. Remove the new ones.");
+    return;
+  }
+  const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
+  if (action === "send" && pendingQid !== null && attachments.length > 0 && !FORK_RE.test(q)) {
+    pasteNote(`Attachments cannot answer a question. Use ${MOD}+Shift+Enter to queue them.`);
     return;
   }
   const key = draftKey();
@@ -4961,16 +4972,14 @@ form.onsubmit = (e) => {
   changeTray(key, (items) => items.filter((a) => !sent.some((s) => s.id === a.id)));
   renderTray();
   const isCommand = images.length === 0 && files.length === 0 && COMMAND_RE.test(q);
-  const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
   const giveBack = () => takeBack(key, q, sent);
   if (!busy) ask(q, images, files, giveBack);
   else if (isCommand || FORK_RE.test(q)) command(q, images, files, giveBack); // /fork never steers the running turn
-  else if (pendingQid === null && e.submitter === alternateSend) steer(q, images, files, giveBack);
-  else if (pendingQid !== null && e.submitter !== alternateSend && sent.length === 0) {
-    submitQuestionAnswer(pendingQid, stream.turn.answerWith(pendingQid, q), stream.turn, giveBack);
-  } else queueMessage(q, images, files, giveBack);
+  else if (action === "queue") queueMessage(q, images, files, giveBack);
+  else if (pendingQid === null) steer(q, images, files, giveBack);
+  else submitQuestionAnswer(pendingQid, stream.turn.answerWith(pendingQid, q), stream.turn, giveBack);
   focusPrompt();
-};
+}
 stopBtn.onclick = stopTurn;
 jumpBtn.onclick = () => stream.turn.showQuestion();
 input.oninput = () => { syncMenu(); fitInput(); saveDraft(); };
@@ -5004,7 +5013,7 @@ form.ondrop = (e) => {
 input.onkeydown = (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing) {
     e.preventDefault();
-    form.requestSubmit(e.shiftKey && !alternateSend.hidden ? alternateSend : sendBtn);
+    submitMessage(e.shiftKey ? "queue" : "send");
     return;
   }
   // On a touch screen Enter is a new line: commands are picked and messages sent by tapping.
@@ -5424,9 +5433,10 @@ function toggleShortcuts() {
 // One entry per line of the help dialog; an entry with `match` is also what those keys run, and `dialog` names
 // the dialog they still work in. An `admin` entry exists for admins only.
 const SHORTCUTS = [
-  { keys: [MOD, "Enter"], label: "Send, or queue while working (Enter on one line)" },
+  { keys: ["Enter"], label: "Send one line, or queue while working" },
+  { keys: [MOD, "Enter"], label: "Send now" },
+  { keys: [MOD, "Shift", "Enter"], label: "Queue for when this turn ends" },
   { keys: ["Shift", "Enter"], label: "New line (Enter also adds lines once multi-line)" },
-  { keys: [MOD, "Shift", "Enter"], label: "Send now while working (queue during a question)" },
   {
     keys: ["↑"], label: "Edit the last queued message (empty composer)",
     match: (e) => e.target === input && e.key === "ArrowUp" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
