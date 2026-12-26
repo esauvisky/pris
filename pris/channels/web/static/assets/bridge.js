@@ -1,7 +1,8 @@
 // Requests to run something on somebody's own computer. The page shows them and passes the owner's answer on; the
 // helper on that computer checks the passkey signature itself.
 
-const asks = new Map(); // request id -> the requests that wait for this person, as of the last loadHistory
+const asks = new Map(); // request id -> the requests that wait for this person, as of the last loadAsks
+let asksLoad = 0;       // number of the newest loadAsks; an older response is dropped
 
 // ev: a bridge_request event, or an entry of GET /api/bridge/requests.
 function askCard(ev) {
@@ -112,9 +113,30 @@ function settleAsk(card, ev) {
   status.textContent = ASK_STATUS[ev.status];
 }
 
+async function loadAsks() {
+  if (me === null || !me.linked) return;
+  const load = ++asksLoad;
+  const error = document.getElementById("asks-error");
+  try {
+    const r = await call("/api/bridge/requests", {});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const waiting = await r.json();
+    if (load !== asksLoad) return;
+    error.hidden = true;
+    syncAsks(waiting);
+  } catch (err) {
+    if (load === asksLoad) {
+      error.textContent = `Cannot load approvals. ${err.message}`;
+      error.hidden = false;
+    }
+    throw err;
+  }
+}
+
 // Draws the requests that wait for this person in the rail, but for the open conversation's, whose card is in the
 // thread, and gives the thread's cards their buttons.
 function syncAsks(waiting) {
+  const clear = asks.size === 0;
   asks.clear();
   for (const ask of waiting) asks.set(ask.id, ask);
   for (const card of document.querySelectorAll('#thread .ask[data-state="pending"]')) {
@@ -128,6 +150,8 @@ function syncAsks(waiting) {
   for (const [id, card] of drawn) if (!ids.has(id)) card.remove();
   for (const ask of shown) if (!drawn.has(ask.id)) box.append(askCard(ask));
   box.hidden = shown.length === 0;
+  // The list says when nothing needs this person.
+  if (listed !== null && clear !== (asks.size === 0)) drawHistory();
 }
 
 function tickAsks(clocks) {
@@ -136,4 +160,6 @@ function tickAsks(clocks) {
     clock.textContent = left === 0 ? "Expired" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`;
   }
 }
+setInterval(() => { if (!document.hidden) loadAsks(); }, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAsks(); });
 setInterval(() => tickAsks(document.querySelectorAll(".ask .question-status[data-until]")), 1000);

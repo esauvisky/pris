@@ -1369,7 +1369,7 @@ class Turn {
     this.openFlow().append(card);
     if (!this.live || this.done) return;
     this.status(`Waiting for ${ev.owner} to approve`);
-    loadHistory();
+    loadAsks();
     if (atEnd) card.scrollIntoView({ block: "nearest" });
   }
 
@@ -1379,7 +1379,7 @@ class Turn {
     settleAsk(card, ev);
     if (!this.live || this.done || ev.status === "pending") return;
     this.status(ev.status === "running" ? "Running on the computer" : "Thinking");
-    loadHistory();
+    loadAsks();
   }
 
   pendingCards() {
@@ -4157,14 +4157,11 @@ async function loadHistory() {
   let all, markers, prefs;
   try {
     historyFetching++;
-    let waiting;
-    [all, markers, prefs, waiting] = await Promise.all([
+    [all, markers, prefs] = await Promise.all([
       readList(`/api/conversations?${new URLSearchParams(params)}`, "history"),
       readList("/api/favorites?markers=true", "favorites"),
       readList("/api/list-prefs", "list prefs"),
-      readList("/api/bridge/requests", "approvals"),
     ]).finally(() => historyFetching--);
-    if (load === historyLoad) syncAsks(waiting);
   } catch (err) {
     if (load === historyLoad) {
       const what = listed === null ? "Cannot load conversations."
@@ -5604,6 +5601,7 @@ function start(data) {
   loading.textContent = "Loading conversations…";
   historyList.replaceChildren(loading);
   loadHistory();
+  loadAsks();
   loadModelLine();
   loadPush();
   route();

@@ -79,7 +79,7 @@ html { overscroll-behavior-y: contain; }
 .rail-answer code { font-family: var(--mono); font-size: .9em; }
 .history-empty { padding: 4px 8px; font-style: italic; color: var(--coast-ink); }
 #history .history-empty button { display: block; width: auto; margin-top: 4px; padding: 2px 0; font-style: normal; font-weight: 600; text-decoration: underline; text-decoration-color: var(--ctl-line); }
-#history-error { margin: 0; padding: 0 24px 8px; font-size: .8125rem; color: var(--err-ink); overflow-wrap: anywhere; }
+#history-error, #asks-error { margin: 0; padding: 0 24px 8px; font-size: .8125rem; color: var(--err-ink); overflow-wrap: anywhere; }
 #search-status { margin: 0; padding: 0 24px 10px; font-size: .75rem; color: var(--coast-ink); }
 /* favorites: a marker on each row and for the open conversation; the filter stays a star */
 #favorite-btn { display: inline-flex; align-items: center; gap: 4px; }
