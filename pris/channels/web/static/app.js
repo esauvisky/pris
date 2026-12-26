@@ -2380,6 +2380,7 @@ function queuedRow(item) {
     btn.type = "button";
     btn.textContent = label;
     if (act === sendQueued) btn.className = "send-now";
+    if (act === editQueued) btn.className = "edit-queued";
     btn.onclick = async () => {
       for (const b of meta.querySelectorAll("button")) b.disabled = true;
       await act(item);
@@ -5426,6 +5427,13 @@ const SHORTCUTS = [
   { keys: [MOD, "Enter"], label: "Send, or queue while working (Enter on one line)" },
   { keys: ["Shift", "Enter"], label: "New line (Enter also adds lines once multi-line)" },
   { keys: [MOD, "Shift", "Enter"], label: "Send now while working (queue during a question)" },
+  {
+    keys: ["↑"], label: "Edit the last queued message (empty composer)",
+    match: (e) => e.target === input && e.key === "ArrowUp" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+      && !queueList.hidden && input.value === "" && attachments.length === 0
+      && !unloaded && trayKey === draftKey() && ![...attaching].some((batch) => batch.key === trayKey),
+    run: () => queueList.lastElementChild.querySelector(".edit-queued").click(),
+  },
   {
     keys: ["Alt", "I"], label: "Focus the message",
     match: (e) => altMatch(e, "i", "KeyI"), run: () => { closeNav(); input.focus(); },
