@@ -384,7 +384,8 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .elapsed { flex: none; color: var(--muted); font-size: .875rem; }
 .turn-body > .steps:empty, .turn-body:has(> .live:not([hidden])) .steps > .note { display: none; }
 .turn-body > .live-tools { margin: 2px 0 6px 12px; border-left: 1px solid var(--rule); padding-left: 6px; }
-.step[data-tool] .who { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); }
+.step[data-tool] .who { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-weight: 400; color: var(--muted); }
+.step[data-tool] .what { color: var(--ink); }
 .step[data-tool] .call-state { flex: none; margin-left: auto; font-size: .78rem; color: var(--muted); }
 .step[data-tool].failed .call-state { color: var(--err-ink); }
 .interim:has(.answer-edit) > .edit-answer { display: none; }
