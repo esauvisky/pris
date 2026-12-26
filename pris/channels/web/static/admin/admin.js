@@ -4721,6 +4721,7 @@ function buildTranscript(convId, events) {
   }
 
   let turnBody = null;
+  let pendingReply = null;
   let stepsMap = new Map();
   let taskStepsMap = new Map();
   const questionsMap = new Map();
@@ -4753,6 +4754,11 @@ function buildTranscript(convId, events) {
 
   for (const ev of events) {
     try {
+      if (pendingReply !== null && !ev.agent) {
+        const moreWork = ev.type === "text" || ev.type === "tool_use" || (ev.type === "thinking" && ev.text.trim() !== "");
+        if (moreWork || ev.steered || ev.continued) pendingReply.classList.add("interim", "past");
+        if (moreWork || ev.type === "result" || ev.type === "user") pendingReply = null;
+      }
       if (ev.type === "user") {
         showUser(ev.text, ev.at !== undefined ? ev.at : null, ev.steered);
         const hasImages = Array.isArray(ev.images) && ev.images.length > 0;
@@ -4799,6 +4805,7 @@ function buildTranscript(convId, events) {
           rendered.innerHTML = renderMarkdown(ev.text, convId);
           box.append(rendered);
           turnBody.append(box);
+          if (!ev.agent) pendingReply = box;
           break;
         }
         case "tool_use": {

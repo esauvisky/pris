@@ -427,7 +427,9 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 /* a question Pris asks: while it waits for an answer it is the one magenta thing on the page */
 /* with what the running turn says on the way and the steps before each question, in the order they came */
 .questions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 10px 0 12px; }
-.interim.past { color: var(--ink-soft); }
+.questions:has(> .trail-card) { margin-bottom: 18px; }
+.interim.past { position: relative; color: color-mix(in srgb, var(--ink) 60%, var(--ink-soft)); }
+.interim.past::before { content: ""; position: absolute; left: -9px; top: calc(.5lh - 1px); width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .steered { border-left: 2px solid var(--ctl-line); padding-left: 10px; overflow-wrap: anywhere; }
 .steered .queued-meta > strong { margin-right: auto; font-style: normal; color: var(--ink); }
 .steered .shots { margin-bottom: 0; }
@@ -734,9 +736,9 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 .step.failed .what { color: var(--err-ink); }
 .step pre { margin: 4px 8px 10px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); font: .78rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--ink-soft); }
 .step pre.out { color: var(--ink); }
-.thought { padding: 5px 8px; font-size: .875rem; font-style: italic; line-height: 1.55; color: var(--ink-soft); overflow-wrap: anywhere; }
+.thought, .step.reasoning p { border-left: 2px solid var(--rule); padding: 5px 8px 5px 6px; font-size: .875rem; font-style: italic; line-height: 1.55; color: var(--ink-soft); overflow-wrap: anywhere; }
 .step.reasoning .what { font-style: italic; }
-.step.reasoning p { margin: 4px 8px 10px 22px; font-size: .875rem; font-style: italic; line-height: 1.55; color: var(--ink-soft); }
+.step.reasoning p { margin: 4px 8px 10px 14px; }
 
 /* ---------- dialogs ---------- */
 .sheet {
