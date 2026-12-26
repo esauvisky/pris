@@ -4054,6 +4054,12 @@ async function loadHistory() {
   if (found === null && prefs.source !== source) return loadHistory();
   favorites = new Map(Object.entries(markers));
   syncFavorite();
+  // The server lists an old conversation only while it is a favorite: one just unmarked stays while its place is held.
+  if (listed !== null && listed.query === query) {
+    const sent = new Set(all.map((c) => c.id));
+    const kept = listed.all.filter((c) => favoriteHold.has(c.id) && !sent.has(c.id) && (source === "" || c.source === source));
+    if (kept.length > 0) all = [...all, ...kept].sort((a, b) => b.last_activity_at - a.last_activity_at);
+  }
   // What works or waits keeps the place it had, so a press does not land on a row that just moved: what starts goes
   // on top. A row the search or the channel filter leaves out keeps its place for when it is back.
   const placed = new Set(busyPlaces);
@@ -4228,7 +4234,7 @@ function drawHistory() {
   if (historyList.querySelector(".dragging") !== null) return;
   const { query, all } = listed;
   if (deep !== null && deep.status === "done") { drawFound(deep, all); return; }
-  const items = all.filter((c) => (!listPrefs.favorites || favorites.has(c.id)) && (!listPrefs.unread || c.unread !== null));
+  const items = all.filter((c) => (!listPrefs.favorites || placedAsFavorite(c.id)) && (!listPrefs.unread || c.unread !== null));
   const narrowing = query !== "" || listPrefs.favorites || listPrefs.unread || listPrefs.source !== "";
   if (items.length === 0) {
     drawList((drawn) => [railItem(drawn, "empty", [query, narrowing], () => emptyItem(query, narrowing))]);
@@ -4244,8 +4250,8 @@ function drawHistory() {
   const working = named.filter((c) => c.state === "running").sort((a, b) => busyPlaces.indexOf(a.id) - busyPlaces.indexOf(b.id));
   const settled = named.filter((c) => c.state === "idle");
   const replies = settled.filter((c) => c.unread !== null);
-  const starred = settled.filter((c) => c.unread === null && favorites.has(c.id));
-  const recent = settled.filter((c) => c.unread === null && !favorites.has(c.id));
+  const starred = settled.filter((c) => c.unread === null && placedAsFavorite(c.id));
+  const recent = settled.filter((c) => c.unread === null && !placedAsFavorite(c.id));
   const sections = [
     ["needs", "Needs you", needs], ["working", "Working", working], ["replies", "New replies", replies],
     ["favorites", "Favorites", starred], ["recent", "Recent", recent],
@@ -4373,7 +4379,27 @@ const FAVORITE_CYCLE = [
   { id: "bulb", name: "Light bulb", icon: "💡" },
 ];
 const RETIRED_MARKERS = new Set(["check", "rocket", "eyes", "bug", "target"]);
+const FAVORITE_REPEAT_MS = 2000; // a click this soon after the last one on the same star cycles its marker
 let lastFavoriteClick = null;
+
+// Where the rows clicked just now stay listed: id -> whether it was a favorite before the first click. The marker
+// changes at once, the row moves only when the clicking is over, so it does not leave from under the pointer.
+const favoriteHold = new Map();
+let favoriteHoldTimer = null;
+
+function holdFavorite(id) {
+  if (!favoriteHold.has(id)) favoriteHold.set(id, favorites.has(id));
+  // One timer for all: a row let go while another is being clicked would shift that one.
+  clearTimeout(favoriteHoldTimer);
+  favoriteHoldTimer = setTimeout(() => {
+    favoriteHold.clear();
+    loadHistory();
+  }, FAVORITE_REPEAT_MS);
+}
+
+function placedAsFavorite(id) {
+  return favoriteHold.has(id) ? favoriteHold.get(id) : favorites.has(id);
+}
 
 function favoriteStep(id) {
   const saved = favorites.has(id) ? favorites.get(id) : null;
@@ -4392,12 +4418,13 @@ function markStar(star, id, label) {
   star.title = `Favorite: ${name}. ${action}`;
   star.onclick = async () => {
     const now = performance.now();
-    const repeat = lastFavoriteClick !== null && lastFavoriteClick.id === id && now - lastFavoriteClick.at < 2000;
+    const repeat = lastFavoriteClick !== null && lastFavoriteClick.id === id && now - lastFavoriteClick.at < FAVORITE_REPEAT_MS;
     lastFavoriteClick = { id, at: now };
+    holdFavorite(id);
     const keyboardRow = star.hasAttribute("data-id") && star.matches(":focus-visible");
     await changeFavorite(id, ({ next, toggle }) => repeat ? next : toggle);
     if (!keyboardRow) return;
-    // The row is gone when the favorites filter is on and it just stopped being one.
+    // The row is gone when the list was narrowed meanwhile.
     const drawn = historyList.querySelector(`.star[data-id="${id}"]`);
     if (drawn !== null) drawn.focus();
   };
@@ -5296,6 +5323,7 @@ const SHORTCUTS = [
     match: (e) => current !== null && altMatch(e, "s", "KeyS"),
     run: () => {
       lastFavoriteClick = null;
+      favoriteHold.delete(current); // one press, nothing to repeat: the row moves at once
       return changeFavorite(current, ({ toggle }) => toggle);
     },
   },
