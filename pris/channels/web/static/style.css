@@ -430,7 +430,8 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .interim.past { color: var(--ink-soft); }
 .trail > summary { width: fit-content; cursor: pointer; list-style: none; }
 .trail > summary::-webkit-details-marker { display: none; }
-.trail > .steps { margin-top: 4px; }
+.trail-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 8px; }
+.questions .steps { margin: 0; }
 .question-card { padding: 12px 14px; border-radius: var(--r-panel); background: var(--d1); border: 1px solid var(--d1-line); display: grid; gap: 10px; }
 .question-card[data-state="pending"] { background: var(--white); border: 1.5px solid var(--magenta); }
 .question-options .choice { position: relative; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
@@ -712,6 +713,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 .step.failed .what { color: var(--err-ink); }
 .step pre { margin: 4px 8px 10px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--code-bg); border: 1px solid var(--rule); border-radius: var(--r-ctl); font: .78rem/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--ink-soft); }
 .step pre.out { color: var(--ink); }
+.thought { padding: 5px 8px; font-size: .875rem; font-style: italic; line-height: 1.55; color: var(--ink-soft); overflow-wrap: anywhere; }
 .step.reasoning .what { font-style: italic; }
 .step.reasoning p { margin: 4px 8px 10px 22px; font-size: .875rem; font-style: italic; line-height: 1.55; color: var(--ink-soft); }
 

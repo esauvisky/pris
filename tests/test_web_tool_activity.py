@@ -53,12 +53,20 @@ PROBE = r'''
   await send({type:'tool_use', id:'x', name:'mcp__demo__list_items', input:{}});
   check(visible(row('r')) && row('r').innerText.includes('Failed') && visible(row('x')), 'history after update');
   await send({type:'tool_result', tool_use_id:'x', content:'[]', is_error:false});
+  await send({type:'thinking', agent:null, text:'Weighing it. Then the rest.'});
+  await send({type:'tool_use', id:'q', name:'mcp__pris__ask_user', input:{}});
+  await send({type:'question', id:'ask', question:'Which one?', options:null});
+  const thought = () => mine.turn.$('.thought');
+  const card = () => mine.turn.$('.question-card');
+  await send({type:'question_answered', id:'ask', answer:'This one', status:'answered'});
+  await send({type:'tool_result', tool_use_id:'q', content:'This one', is_error:false});
+  check(visible(thought()) && visible(card()) && visible(mine.turn.$('.interim')), 'all stands while it runs');
   await send({type:'text', text:'Complete.'});
   await send({type:'result', duration_ms:5000, interrupted:false, waiting:false, is_error:false});
-  check(!visible(row('x')) && !visible(row('r')) && visible(mine.turn.$('.interim')), 'fold');
-  mine.turn.$('.turn-foot .steps-toggle').click();
+  const held = () => [row('x'), row('r'), thought(), card(), mine.turn.$('.interim')];
+  check(mine.turn.el.querySelectorAll('.trail').length === 1 && !held().some(visible), 'one line');
   mine.turn.$('.trail summary').click();
-  check(visible(row('x')) && visible(row('r')), 'reopen');
+  check(held().every(visible), 'reopen');
   document.title = 'PASS';
 })().catch(err => { document.title = 'FAIL ' + err.message; });
 '''

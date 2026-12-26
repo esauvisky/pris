@@ -330,6 +330,15 @@ function noteRow(who, text) {
   return li;
 }
 
+// What the model thought, in full: small and italic, so it does not read as an answer.
+function thoughtRow(text) {
+  const li = document.createElement("li");
+  li.className = "thought question-md";
+  li.innerHTML = markdown(text, QUESTION_MD);
+  for (const frame of li.querySelectorAll(".embed")) frame.remove();
+  return li;
+}
+
 // Plain-words label for one step. Bash's description is optional in the tool's schema.
 function label(ev) {
   const i = ev.input;
@@ -440,7 +449,7 @@ function stampTime(el, ts) {
   el.hidden = false;
 }
 
-// One question and its answer. Public actions are open while the turn runs and fold when it ends.
+// One question and its answer. What leads to the answer stands open until it comes, then folds into one line.
 // started is when the question was asked (ms since epoch) for a running turn, null for a finished one.
 class Turn {
   constructor(question, started) {
@@ -476,7 +485,7 @@ class Turn {
     this.done = false;
     this.events = [];              // the stored events drawn into it, to tell what a reload brings that is new
     this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
-    // A real list under the live status, not part of the hidden footer. Move the same nodes on finish.
+    // The steps since the last update or question, under the live status.
     this.stepList = this.$(".live-tools");
     this.pendingTools = new Set(); // call ids awaiting results, including parallel calls
     this.flow = this.$(".questions"); // where a question or something said goes now, and the answer box under it
@@ -484,7 +493,6 @@ class Turn {
     this.passed = [];                 // the {flow, answerEl} pairs before that one
     this.el.turn = this;
     landedAt = null;
-    this.$(".turn-foot .steps-toggle").onclick = () => this.toggleSteps();
     for (const btn of this.el.querySelectorAll(".turn-foot .edit-answer, .edit-reply")) {
       btn.onclick = () => this.startAnswerEdit(this.lastAnswer);
     }
@@ -981,6 +989,14 @@ class Turn {
     if (follow) el.scrollIntoView({ block: "start" });
   }
 
+  think(text) {
+    const follow = this.live && editingTurn === null && scrollingTo === null && endOnScreen(FOLLOW_PX);
+    const li = thoughtRow(text);
+    this.stepList.append(li);
+    for (const block of li.querySelectorAll("pre, .table-scroll")) fits.observe(block);
+    if (follow) li.scrollIntoView({ block: "start" });
+  }
+
   // Only the provisional copy of the final answer goes away.
   clearPending() {
     this.pendingEl?.remove();
@@ -996,30 +1012,46 @@ class Turn {
     }
   }
 
-  // Keep each stretch of work before the update or question it led to. A pending question tool ends later.
-  foldSteps(anchor = null) {
+  // Each stretch of work goes above the update or question it led to. A pending question tool ends later.
+  placeSteps(anchor = null) {
     const before = [...this.stepList.children].filter((li) => {
       const d = li.querySelector(":scope > .step");
-      return d === null || d.dataset.tool !== "mcp__pris__ask_user" || d.querySelector(".out") !== null;
+      return this.done || d === null || d.dataset.tool !== "mcp__pris__ask_user" || d.querySelector(".out") !== null;
     });
     if (before.length === 0) return;
+    const list = document.createElement("ol");
+    list.className = "steps";
+    list.append(...before);
+    if (anchor) anchor.before(list);
+    else this.flow.append(list);
+  }
+
+  // Everything on the way to the answer folds into one line, in the order it came. An answer given before a background
+  // task ended has a line of its own; images shown on the way stay out.
+  foldTrail() {
+    if (this.pendingText === null) return;
+    const place = this.pendingEl === null ? null : this.pendingEl.getBoundingClientRect().top;
+    this.openFlow();
+    this.placeSteps(this.pendingEl);
+    const parts = [...this.passed.map(({ flow }) => flow), this.flow]
+      .flatMap((flow) => [...flow.children])
+      .filter((el) => el !== this.pendingEl && !el.classList.contains("trail"));
+    if (parts.length === 0) return;
     const trail = document.createElement("details");
     trail.className = "trail";
     const count = document.createElement("summary");
     count.className = "steps-toggle";
-    const name = () => { count.textContent = `${trail.open ? "Hide" : "Show"} steps (${before.length})`; };
+    const held = parts.reduce((n, el) => n + (el.classList.contains("steps") ? el.children.length : 1), 0);
+    const name = () => { count.textContent = `${trail.open ? "Hide" : "Show"} steps (${held})`; };
     name();
     trail.ontoggle = name;
-    const list = document.createElement("ol");
-    list.className = "steps";
-    list.append(...before);
-    trail.append(count, list);
-    if (this.live && !this.done) {
-      trail.open = true;
-      name();
-    }
-    if (anchor) anchor.before(trail);
-    else this.flow.append(trail);
+    const body = document.createElement("div");
+    body.className = "trail-body";
+    parts[0].before(trail);
+    body.append(...parts);
+    trail.append(count, body);
+    // The newest message stays where it is being read.
+    if (place !== null && place < window.innerHeight) window.scrollBy({ top: this.pendingEl.getBoundingClientRect().top - place, behavior: "instant" });
   }
 
   renderQuestion(ev) {
@@ -1048,7 +1080,7 @@ class Turn {
     // that grew under the scroll to a new message (Stop, Queue) leaves the end just under it.
     const atEnd = interactive && endOnScreen(FOLLOW_PX);
     const said = this.pendingText;
-    this.foldSteps();
+    this.placeSteps();
     if (said !== null) {
       this.pendingEl?.remove();
       const lead = document.createElement("div");
@@ -1415,7 +1447,7 @@ class Turn {
     if (this.pendingText.trim()) {
       if (this.pendingEl === null) this.say(this.pendingText);
       const el = this.pendingEl;
-      this.foldSteps(el);
+      this.placeSteps(el);
       el.classList.add("past");
       if (this.pendingSeq !== null) {
         const button = document.createElement("button");
@@ -1433,10 +1465,9 @@ class Turn {
   // Shows the newest main-thread text as an answer. A turn that answered while a background task ran has
   // one part per answer, with a rule between them.
   showAnswer() {
-    // Keep the newest message in view as its action groups collapse.
+    // The answer stands where its provisional copy did.
     const place = this.pendingEl === null ? null : this.pendingEl.getBoundingClientRect().top;
     this.clearPending();
-    for (const trail of this.el.querySelectorAll(".trail[open]")) trail.open = false;
     if (this.pendingText === null) return;
     const a = this.answerEl;
     // The foot edits the newest answer: one that another follows gets a button of its own.
@@ -1488,7 +1519,7 @@ class Turn {
   // Files the turn wrote to out/ that neither show_image nor the answer's own links already put on screen.
   renderOutFiles() {
     const box = this.$(".outputs");
-    const onScreen = new Set([...this.el.querySelectorAll(":is(.answer, .question-lead) :is(img[src], a[href])")].map((e) => (e.tagName === "IMG" ? e.src : e.href)));
+    const onScreen = new Set([...this.el.querySelectorAll(":is(.answer, .question-lead):not(.trail *) :is(img[src], a[href])")].map((e) => (e.tagName === "IMG" ? e.src : e.href)));
     for (const name of this.outFiles.splice(0)) {
       const url = fileUrl("out", name);
       if (this.shown.has(name) || onScreen.has(new URL(url, location.href).href)) continue;
@@ -1546,8 +1577,13 @@ class Turn {
         this.attachments(ev);
         return;
       case "thinking":
-        // The progress log is made of public messages and tool actions only.
-        if (!ev.agent) this.toolStatus();
+        if (ev.agent) return;
+        // Summaries can be empty (the model thought but left nothing to summarise).
+        if (ev.text.trim() !== "") {
+          this.flushText();
+          this.think(ev.text);
+        }
+        this.toolStatus();
         return;
       case "text":
         if (ev.agent) { this.addNote(who, ev.text); this.status(`Subagent: ${ev.text.split("\n")[0]}`); return; }
@@ -1692,8 +1728,7 @@ class Turn {
         if (ev.waiting && !ev.interrupted && !ev.is_error) {
           this.waiting = true;
           this.resultMs += ev.duration_ms;
-          this.openFlow();
-          this.foldSteps(this.pendingEl);
+          this.foldTrail();
           this.showAnswer();
           this.renderOutFiles();
           this.status("Working in the background");
@@ -1701,6 +1736,7 @@ class Turn {
         }
         // The text of a failed request is the CLI's report of the error, which the model never reads.
         if (ev.is_error && !ev.interrupted) this.pendingSeq = null;
+        if (!ev.is_error && !ev.interrupted) this.foldTrail();
         this.finish(this.resultMs + ev.duration_ms);
         if (this.live) loadHistory(); // its row stops saying it works
         if (ev.interrupted) this.fail("Stopped", "");
@@ -1729,7 +1765,6 @@ class Turn {
   replace(old) {
     this.el.open = old.el.open;
     if (old.done === this.done) {
-      if (this.done && !old.stepList.hidden) this.toggleSteps();
       const groups = this.el.querySelectorAll(".trail, .brain-diff");
       old.el.querySelectorAll(".trail, .brain-diff").forEach((group, i) => {
         if (groups[i]) groups[i].open = group.open;
@@ -1771,16 +1806,12 @@ class Turn {
       if (this.pendingTools.has(id) || d.dataset.task === "running") this.callStatus(d);
     }
     this.pendingTools.clear();
-    this.stepList.hidden = true;
-    this.stepList.classList.remove("live-tools");
-    this.$(".turn-foot").after(this.stepList);
+    this.openFlow();
+    this.placeSteps(this.pendingEl);
     this.showAnswer();
     this.renderOutFiles();
-    const n = this.stepList.children.length;
-    this.$(".turn-foot .steps-toggle").hidden = n === 0;
-    this.$(".turn-foot .steps-toggle").textContent = `Show steps (${n})`;
     this.$(".stats").textContent = clock(ms);
-    this.$(".turn-foot").hidden = n === 0 && this.answerParts.length === 0;
+    this.$(".turn-foot").hidden = this.steps.size === 0 && this.answerParts.length === 0;
     // A turn that ran on this page may have queued brain changes: admins get the inbox's current count.
     if (me.admin && this.live) this.linkInbox(ms);
   }
@@ -1806,14 +1837,6 @@ class Turn {
     f.append(s);
     if (detail) { const p = document.createElement("pre"); p.textContent = detail; f.append(p); }
     f.hidden = false;
-  }
-
-  toggleSteps() {
-    const list = this.stepList;
-    const b = this.$(".turn-foot .steps-toggle");
-    list.hidden = !list.hidden;
-    b.setAttribute("aria-expanded", String(!list.hidden));
-    b.textContent = `${list.hidden ? "Show" : "Hide"} steps (${list.children.length})`;
   }
 }
 
@@ -3742,31 +3765,6 @@ async function askAside(question) {
     calls.set(ev.id, d);
     addStep(li);
   };
-  const addThought = (text) => {
-    const first = text.split(/(?<=[.!?])\s/)[0];
-    if (first === text) {
-      const li = noteRow("Thinking", text);
-      li.classList.add("reasoning");
-      addStep(li);
-      return;
-    }
-    const li = document.createElement("li");
-    const d = document.createElement("details");
-    d.className = "step reasoning";
-    const summary = document.createElement("summary");
-    const who = document.createElement("span");
-    who.className = "who";
-    who.textContent = "Thinking";
-    const what = document.createElement("span");
-    what.className = "what";
-    what.textContent = `${first} …`;
-    summary.append(who, what);
-    const full = document.createElement("p");
-    full.textContent = text;
-    d.append(summary, full);
-    li.append(d);
-    addStep(li);
-  };
   const addResult = (ev) => follow(() => {
     const d = calls.get(ev.tool_use_id);
     if (ev.is_error) d.classList.add("failed");
@@ -3843,8 +3841,7 @@ async function askAside(question) {
         } else if (ev.type === "thinking") {
           status.textContent = "Thinking";
           // Summaries can be empty (the model thought but left nothing to summarise).
-          const text = plain(ev.text);
-          if (text) addThought(text);
+          if (ev.text.trim() !== "") addStep(thoughtRow(ev.text));
         } else if (ev.type === "tool_use") {
           status.textContent = `Answering · ${label(ev)}`;
           // As in a turn: what was said before a call was on the way to the answer.

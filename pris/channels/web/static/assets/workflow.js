@@ -116,18 +116,11 @@
         pre.textContent = ev.text;
         d.append(s, pre);
         bodyEl.append(d);
-      } else if (ev.type === "thinking") {
-        const d = document.createElement("details");
-        d.className = "step reasoning";
-        const s = document.createElement("summary");
-        const w = document.createElement("span");
-        w.className = "what";
-        w.textContent = "Thinking";
-        s.append(w);
-        const p = document.createElement("p");
-        p.textContent = ev.text;
-        d.append(s, p);
-        bodyEl.append(d);
+      } else if (ev.type === "thinking" && ev.text.trim()) {
+        const box = document.createElement("div");
+        box.className = "thought question-md";
+        box.innerHTML = renderMarkdown(ev.text);
+        bodyEl.append(box);
       } else if (ev.type === "tool_use") {
         const d = document.createElement("details");
         d.className = "step";
