@@ -1,0 +1,12 @@
+[Unit]
+Description=Approved actions for Pris on this computer
+
+[Service]
+ExecStart=%h/.local/bin/pris-bridge run
+Restart=on-failure
+RestartSec=10
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

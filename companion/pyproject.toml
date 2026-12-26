@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pris-bridge"
+version = "0.1.0"
+description = "Runs approved actions for Pris on a person's own computer"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx",
+    "jsonschema",
+    "playwright",
+    "webauthn>=3,<4",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+pris-bridge = "pris_bridge.__main__:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["pris_bridge*"]

@@ -1,17 +1,35 @@
-# Vault Approval: Design
+# Bridge: Approved Actions On A Person's Computer - Design
 
-Date: 2026-12-26. Status: approved.
+Date: 2026-12-26. Status: approved, then generalised on request (sources, owners and actions are replaceable parts).
 
 ## Goal
 
-Pris can ask to use a login from its owner's password manager. The owner confirms every single use, on Telegram or in the web chat. A helper on the owner's computer then signs in and runs one configured task. Pris receives the task's result and never the password.
+Pris can ask a helper on a person's computer to run an action that needs that person's secrets. The person confirms every single use, on Telegram or in the web chat. Pris receives the action's result and never the secret.
+
+The first version signs in to a website with a login from LastPass. The bridge itself knows nothing about LastPass, passwords or websites, so later features are added as parts and not as changes to the approval flow.
+
+## The Parts
+
+| Part | What it is | First version | Later, for example |
+|---|---|---|---|
+| **Helper** | The program on a computer that holds sources and runs actions | One, on Emi's computer | One on Jazz's computer |
+| **Owner** | A person whose approval is needed: Pris account, Telegram id, passkeys | Emi | Jazz |
+| **Source** | A place secrets come from. Has a type and one owner | `lastpass`, Emi's account | Jazz's LastPass, authenticator codes |
+| **Action** | A named task with parameters and the secrets it needs | `demo.order_status` | A real website, an API call |
+
+Rules that hold for every part:
+
+- **The owner of the source approves.** Whoever asks, a request that uses Jazz's source goes to Jazz. Approval cannot be delegated by configuration on the server.
+- **One request, one action, one approval.** An action names its owner, and all its sources belong to that owner. The helper refuses to start otherwise.
+- **One open request per owner.** The helper refuses a second one, so an owner is never flooded with prompts.
+- **No action returns a secret.** This covers passwords and one-time codes.
+- **Pris renders what the helper describes.** A new source or action needs no change in `pris/`.
 
 ## Decisions
 
-- **Use:** one configured task on one website per approval. The first task runs against a local demo site.
 - **Vault location:** `lpass` and the helper run on the owner's computer, never on the NUC that runs Pris. The computer must be on and LastPass unlocked for a request to work.
 - **Approval:** Telegram and Web UI, first valid answer wins, 5 minutes to answer, a new approval for every retry.
-- **Verification:** the helper verifies each approval itself, with means the server does not hold. This replaces the earlier idea of an approval signed by Pris: turns run as root, so a turn could read the signing secret in `config.json` or edit `data/pris.db` and approve its own request.
+- **Verification:** the helper verifies each approval itself, with means the server does not hold. Turns run as root, so an approval signed or stored on the server could be forged by a turn.
 - **No existing MCP server fits:** none of the LastPass MCP servers found has an approval step for each use.
 
 ## Trust Boundary
@@ -21,119 +39,191 @@ The server is untrusted for approvals. It may ask, relay and display. It cannot 
 | Held only on the computer | Held on the server |
 |---|---|
 | Token of the helper's own Telegram bot | Token that lets the helper connect (transport only) |
-| Public key of the owner's passkey | Requests, their status and results |
-| List of sites, accounts and tasks | Names and descriptions of those tasks |
-| LastPass session | Nothing from LastPass |
+| Public keys of the owners' passkeys | Requests, their status and results |
+| Sources, owners and actions | Names and descriptions of the actions |
+| LastPass session | Nothing from any source |
 
 What a hostile turn can still do:
 
-- Send requests the owner did not want. Each still needs a tap.
-- Deny, cancel or hide requests, or fake a result in the chat. None of these uses a password.
+- Send requests the owner did not want, or claim that somebody else asked. Each still needs the owner's tap.
+- Deny, cancel or hide requests, or fake a result in the chat. None of these uses a secret.
 - Change the web page so that a card describes a different request from the one being signed. The helper's Telegram message always shows the real request, and is the reference.
 
 The helper's code is a second way in, because `src/` is on the server and Pris can edit it. The helper therefore runs from a copy installed on the computer, never from the sshfs mount, and never updates itself. The owner reviews the diff before installing a new version.
 
-This boundary assumes that the server has no login to the owner's computer (unverified). Before the first real site, check the computer's `~/.ssh/authorized_keys` for a key the server holds.
+This boundary assumes that the server has no login to the owner's computer. On 2026-12-26 Emi's computer had no `~/.ssh/authorized_keys` and its SSH server was off.
 
 ## Flow
 
-1. A turn calls `mcp__pris__vault_run(task, account, reason, parameters)`. Pris stores a request with status `waiting`.
-2. The helper picks it up through its open long poll. It checks the task, account and parameters against its own list and refuses anything else.
-3. The helper creates a random 32-byte challenge and a deadline 5 minutes away by its own clock, both kept in memory. It sends the request to the owner from its own bot, and returns the challenge to Pris. The status becomes `pending`.
+1. A turn calls `mcp__pris__bridge_run(action, parameters, reason)`. Pris stores a request with status `waiting` for the helper that advertises the action.
+2. The helper picks it up through its open long poll. It checks the action and parameters against its own list, and that the action accepts the requester. It refuses anything else.
+3. The helper looks up the action's owner. It creates a random 32-byte challenge and a deadline 5 minutes away by its own clock, both kept in memory. It sends the request to the owner from its own bot, and returns the challenge and the card's rows to Pris. The status becomes `pending`.
 4. The owner answers in one of two places:
-   - **Telegram:** `Approve once` or `Deny` under the helper's message. The helper accepts a callback only from the configured Telegram id.
-   - **Web UI:** `Approve once` asks for the passkey and signs the challenge. Pris relays the signature. The helper verifies the signature, challenge, origin, relying party id and the user verification flag. `Deny` needs no signature.
+   - **Telegram:** `Approve once` or `Deny` under the helper's message. The helper accepts a callback only from that owner's Telegram id.
+   - **Web UI:** `Approve once` asks for the passkey and signs the challenge. Pris relays the signature. The helper verifies the signature against that owner's keys, and the challenge, origin, relying party id and user verification flag. `Deny` needs no signature.
 5. The first valid answer ends the request in both places. The helper discards the challenge, so it cannot be used again.
-6. After an approval, the helper reads the login with `lpass`, opens a temporary browser context, signs in, runs the task and closes the context.
+6. After an approval, the helper reads the action's secrets from their sources and runs the action.
 7. The helper returns `{ok, summary, data}` and edits its Telegram message with the outcome.
 
 A typed reply never approves or denies. An invalid signature is refused and logged, and the request stays pending until its deadline.
+
+## Protocol
+
+JSON over HTTPS. The helper connects out, so the computer opens no port. Every message carries `protocol: 1`, and either side refuses another version.
+
+- **Advertise**, at start: Pris answers with a session id, which every later call carries. Pris answers 409 to a session it does not know, after its own restart or a newer start of the helper. The helper then drops everything open and advertises again. The message holds the actions, each `{name, title, description, parameters, owner_user_id, requesters}`. `parameters` is a JSON Schema.
+- **Request**, Pris to helper: `{id, action, parameters, reason, requester_user_id}`.
+- **Card**, helper to Pris: `{challenge, expires_at, passkeys, title, rows}`. `passkeys` are the ids of the owner's keys. `rows` is a list of `{label, value}`, for example Website and Account. Pris shows the rows as they are.
+- **Decision**, Pris to helper: a passkey signature, a denial or a cancellation.
+- **Outcome**, helper to Pris: a status with `{ok, summary, data}`.
 
 ## Pris
 
 ### Config
 
-`config.json["vault"]` is optional. Null or absent means off.
+`config.json["bridge"]` is optional. Null or absent means off.
 
-- `provider`: the name shown to people, for example `LastPass`.
-- `user_id`: the one account whose vault this is. Nobody else gets the tools, admins included.
-- `companion_token`: the helper's bearer token, masked in the admin panel.
+- `helpers`: `{name: {token}}`. Each helper has its own bearer token, masked in the admin panel. The first version sets one.
 
-`pris/` holds no code specific to LastPass or to any site.
+Two helpers may not advertise the same action name: the second one is refused.
 
 ### Storage
 
-- `vault_requests`: `id`, `conversation_id`, `user_id`, `task`, `account`, `reason`, `parameters`, `status`, `challenge`, `created_at`, `expires_at`, `decided_at`, `decided_via`, `finished_at`, `summary`.
-- `vault_companion`: one row with `last_seen_at` and the advertised task list.
+- `bridge_requests`: `id`, `helper`, `conversation_id`, `requester_user_id`, `owner_user_id`, `action`, `parameters`, `reason`, `status`, `card`, `created_at`, `expires_at`, `decided_at`, `decided_via`, `finished_at`, `summary`.
+- `bridge_helpers`: `name`, `last_seen_at`, `actions`.
 
 Statuses are `waiting`, `pending`, `running`, `completed`, `failed`, `denied`, `expired` and `cancelled`. They are for display: changing one on the server does not make the helper act.
 
 ### Tools
 
-- `mcp__pris__vault_tasks()` lists the advertised tasks and accounts.
-- `mcp__pris__vault_run(...)` waits for the outcome. A refusal, expiry or failure is a `ToolError` that says which it was.
+- `mcp__pris__bridge_actions()` lists the actions the person may ask for.
+- `mcp__pris__bridge_run(...)` waits for the outcome. A refusal, expiry or failure is a `ToolError` that says which it was.
 
-They are registered only on `web` and `telegram`, in the owner's own chat, for `vault.user_id`. The tool server learns about the own chat through a new `PRIS_OWN_CHAT` variable. `vault_run` joins `_WATCHED_TOOLS`, so its events reach open pages at once. Descriptions live in `src/prompts/`.
+They are registered only on `web` and `telegram`, in the person's own chat, when an action names them in `requesters`. The tool server learns about the own chat through a new `PRIS_OWN_CHAT` variable. `bridge_run` joins `_WATCHED_TOOLS`, so its events reach open pages at once. Descriptions live in `src/prompts/`.
 
-When the helper has not been seen for 60 seconds, `vault_run` fails at once and says that the computer is offline.
+When the helper has not been seen for 60 seconds, `bridge_run` fails at once and says that the computer is offline.
 
 ### Routes
 
-- Helper, with the bearer token: `GET /api/vault/companion/next` (25 s long poll, also the heartbeat), `POST /api/vault/companion/tasks`, `POST /api/vault/companion/requests/{id}`.
-- Owner, with a linked session: `POST /api/vault/requests/{id}/approve` (passkey signature) and `POST /api/vault/requests/{id}/deny`. A request of somebody else answers 404.
+- Helper, with its bearer token: `GET /api/bridge/helper/next` (25 s long poll, also the heartbeat), `POST /api/bridge/helper/actions`, `POST /api/bridge/helper/requests/{id}`.
+- Person, with a linked session: `GET /api/bridge/requests` (pending ones they own), `POST /api/bridge/requests/{id}/approve` and `POST /api/bridge/requests/{id}/deny`. A request of another owner answers 404.
 
 ### Stopping and restarting
 
-- Stopping the turn cancels its request. The helper learns it on its next poll and closes the browser if the task is already running. What the task did by then is not undone.
+- Stopping the turn cancels its request. The helper learns it on its next poll and stops a running action. What the action did by then is not undone.
 - A restart of Pris cancels open requests. A restart of the helper forgets its challenges, so open requests fail.
 
 ## Surfaces
 
-- **Web chat:** a card in the conversation with the site, account, task, parameters, reason and a countdown, and the two buttons. The conversation shows under "Needs you" in the rail, including one that runs on Telegram. The card keeps its outcome after a reload.
+- **Web chat:** the owner's pending requests stand under "Needs you" in the rail, with the card's rows, reason, requester, a countdown and the two buttons. They do not depend on the conversation, because an owner cannot open somebody else's. The conversation that asked shows the same card in place, with buttons only for the owner, and keeps the outcome after a reload.
 - **Telegram:** the helper's bot sends the request, whichever channel it came from. Pris's own bot only shows the tool step.
-- **Admin `#vault`:** the switch, provider name, owner, token with a rotate button, whether the helper is online, its tasks, and the request history with Cancel for open ones. Admin `#history` renders the events.
+- **Admin `#bridge`:** the switch, each helper with its token, rotate button, online state and actions, and the request history with Cancel for open ones. Admin `#history` renders the events.
 - **Not applicable:** voice does not authenticate a speaker. Cron, webhook, reflection and skill evals have nobody present. The decision model is not used, because a person confirms every use. Claudio has no server that acts for the person.
 
 ## Helper
 
-A separate package in `src/companion/` that imports nothing from `pris`. It uses `httpx`, a WebAuthn verification library and Playwright with the installed Google Chrome. It runs as a systemd user service, and connects out to `https://pris.emi.casa`, so the computer opens no port.
+A separate package in `src/companion/` that imports nothing from `pris`. It runs as a systemd user service.
 
-Its configuration is `~/.config/pris-vault/config.json`, mode `600`: Pris's address and token, the bot token, the owner's Telegram id, the passkey's public key, and the tasks. A task names its site, its accepted accounts with their LastPass entry ids, its accepted parameters and the function that runs it.
+```text
+companion/
+├── pyproject.toml
+├── pris-bridge.service
+├── tests/
+└── pris_bridge/
+    ├── parts.py         # Secret, Source, Action, Result
+    ├── config.py        # people, sources, actions
+    ├── approval.py      # challenges, passkey signatures, deadlines, single use
+    ├── bridge.py        # connection to Pris and the life of a request
+    ├── telegram.py      # the helper's own bot
+    ├── browser.py       # temporary Chrome and the origin check
+    ├── enroll.py        # passkey enrolment
+    ├── sources/         # one file per source type: lastpass.py
+    └── actions/         # one file per site or task: demo.py
+```
 
-### Password handling
+The two seams are small on purpose:
 
-- `lpass` output goes straight into memory. It is never a command argument, a log line or a file.
-- A login is typed only when the page's origin is exactly the one configured for the task.
-- Before a result or error leaves the computer, the helper searches it for the password it just used. If the password appears, the helper drops the whole result and reports a failure.
+- **Source:** `check_ref(ref)` when the configuration loads and `read(ref) -> Secret`. A `Secret` holds named fields such as `username` and `password`, and prints as `<secret>`. A source raises `Locked` when its owner has to unlock it.
+- **Action:** a name, a title, a parameter schema, the secret slots it needs, a function that builds the card's rows, and `run(parameters, secrets) -> Result`.
+
+Source types and actions are listed by name in two plain dictionaries. There is no plugin discovery and no loading of code from a path.
+
+### Configuration
+
+`~/.config/pris-bridge/config.json`, mode `600`:
+
+```json
+{
+  "pris": {"url": "https://pris.emi.casa", "token": "..."},
+  "telegram": {"bot_token": "..."},
+  "people": {
+    "emi": {"pris_user_id": "...", "telegram_id": "...", "passkeys": []}
+  },
+  "sources": {
+    "emi-lastpass": {"type": "lastpass", "owner": "emi", "home": "~/.local/share/pris-bridge/lpass/emi"}
+  },
+  "actions": {
+    "demo.order_status": {
+      "owner": "emi",
+      "requesters": ["emi"],
+      "secrets": {"login": {"source": "emi-lastpass", "ref": "<entry id>", "label": "Practice shop"}}
+    }
+  }
+}
+```
+
+The helper checks all of it at start and does not run with an unknown type, person, source or action. `label` is how the owner recognises the account on a request.
+
+### Handling secrets
+
+- Secrets stay in memory. They are never a command argument, a log line or a file.
+- A login is typed only when the page's origin is exactly the one configured for the action.
+- Before a result or error leaves the computer, the helper searches it for every secret field the action marked as confidential. If one appears, the helper drops the whole result and reports a failure.
 - No screenshots, traces or videos are recorded.
-- A locked LastPass session fails the request with "LastPass is locked". The owner unlocks it on the computer. The helper never handles the master password.
+- A locked source fails the request and names the source. The owner unlocks it on the computer. The helper never handles a master password.
+
+### LastPass source
+
+Each account has its own `LPASS_HOME`, which gives it a separate login and agent. `lpass` documents the variable, and its agent socket lives in that folder. The agent forgets the key after one hour unless `LPASS_AGENT_TIMEOUT` says otherwise, so the unlock time is a choice of the owner.
 
 ### Passkey enrolment
 
-A passkey belongs to a web address, here `pris.emi.casa`. If the server delivered the enrolment page, it could enrol a key of its own. So `pris-vault enroll` opens Chrome on the computer and answers that address itself, by request interception. The server takes no part, and the public key goes straight into the helper's configuration.
+A passkey belongs to a web address, here `pris.emi.casa`. If the server delivered the enrolment page, it could enrol a key of its own. So `pris-bridge enroll <owner>` opens Chrome on the computer and answers that address itself, by request interception. The server takes no part, and the public key goes straight into the helper's configuration.
 
-Whether Chrome creates a passkey on an intercepted page is unverified. It is the first thing to build. If it does not work, work stops there and the owner decides how to go on.
+Checked on 2026-12-26 with Chrome's virtual authenticator: Chrome creates the passkey on the intercepted page, and its signature verifies. Enrolment with a real phone or security key is still unverified.
+
+## How Later Features Fit
+
+None of these is built now. They are here to show that the parts are enough.
+
+- **Jazz's LastPass, on this computer:** a second person and a second `lastpass` source with its own `home`. No code. Jazz approves on their own Telegram or passkey. Jazz's unlocked session is then readable by anyone who controls this computer's user.
+- **Jazz's LastPass, on Jazz's computer:** a second helper with its own token and bot. No code. Jazz's session never leaves their computer, so this is the better choice when that computer is usually on.
+- **Authenticator codes:** a `totp` source type whose secret has one field, the current code. An action adds a second slot next to `login`, and one approval covers both. Google Authenticator has no interface to read from, so its accounts would be exported once and their keys kept in the computer's keyring. Password and second factor then sit on one computer, which weakens the second factor. That is a decision for each account.
+- **Another password manager:** a new source type.
+- **Something without a browser:** an action that calls an API with a secret, or one that needs no secret at all.
+
+An action that needs two people, an approval that covers several uses, and an action that returns a secret would each change the rules above. They need a design of their own.
 
 ## Setup By The Owner
 
-1. Install `lpass`, which is missing on the computer today, and sign in.
+1. Install `lpass`, which is missing on the computer today, and sign in with the configured `LPASS_HOME`.
 2. Create a second bot with BotFather and send it `/start`.
 3. Create a LastPass entry for the demo site.
-4. Run `pris-vault enroll`.
+4. Run `pris-bridge enroll emi`.
 
 ## Testing
 
-- Pris suite: who gets the tools, ownership checks, status changes, cancel on stop and restart, helper token check, admin routes.
-- Helper suite: a changed or reused signature, wrong origin, missing user verification, expired request, callback from another Telegram id, unknown task, two answers at once, wrong page origin, password in a result. It uses a stub in place of `lpass`.
-- Web card and `#vault`: headless Chrome with a virtual authenticator, on an isolated root under `/tmp`.
-- With the owner's go-ahead only: the demo task end to end with the real LastPass, bot and passkey.
+- Pris suite: who gets the tools, owner and requester checks, a request whose owner is not the requester, status changes, cancel on stop and restart, helper tokens, a duplicate action name, admin routes.
+- Helper suite: a changed or reused signature, another owner's passkey, wrong origin, missing user verification, expired request, callback from another Telegram id, unknown action, invalid parameters, a requester the action does not accept, an action that uses another owner's source, two answers at once, wrong page origin, a secret in a result. A stub source with two owners takes the place of `lpass`, which also proves the source seam.
+- Web card and `#bridge`: headless Chrome with a virtual authenticator, on an isolated root under `/tmp`.
+- With Emi's go-ahead only: the demo action end to end with the real LastPass, bot and passkey.
 
 ## Build Order
 
 1. Prove passkey enrolment and `lpass` reading on the computer.
-2. Helper: verification, bot, demo site and demo task.
+2. Helper: parts and configuration, verification, bot, demo site and demo action.
 3. Pris: config, storage, routes and tools.
-4. Web card and rail, then admin `#vault`.
+4. Web card and rail, then admin `#bridge`.
 5. `AGENTS.md`, then the end-to-end run.
 
 The first real website is a separate change, once the demo works.
