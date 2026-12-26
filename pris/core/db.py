@@ -720,6 +720,13 @@ def conversation_events_with_seq(conversation_id: str, after: int = 0) -> list[t
     return [(r["seq"], json.loads(r["event"])) for r in rows]
 
 
+def mark_continued(conversation_id: str, seq: int) -> None:
+    _conn.execute(
+        "UPDATE events SET event = json_set(event, '$.continued', json('true')) WHERE conversation_id = ? AND seq = ?",
+        (conversation_id, seq),
+    )
+
+
 def delete_events_from(conversation_id: str, from_seq: int) -> None:
     _conn.execute("BEGIN IMMEDIATE")
     try:

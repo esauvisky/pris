@@ -10,7 +10,7 @@ const menuBox = document.getElementById("commands");
 const attachBtn = document.getElementById("attach");
 const pasteBtn = document.getElementById("paste");
 const stopBtn = document.getElementById("stop");
-const queueBtn = document.getElementById("queue-btn");
+const alternateSend = document.getElementById("alternate-send");
 const sendBtn = document.getElementById("send");
 const queueList = document.getElementById("queued");
 const filesInput = document.getElementById("files");
@@ -1681,6 +1681,12 @@ class Turn {
         this.outFiles.push(...ev.files);
         return;
       case "result":
+        if (ev.continued) {
+          this.resultMs += ev.duration_ms;
+          this.flushText();
+          this.renderOutFiles();
+          return;
+        }
         // The turn stays open for a background task and answers again when it ends: the answer so far
         // shows now and the live lines go on under it. Results stored before `waiting` existed lack it.
         if (ev.waiting && !ev.interrupted && !ev.is_error) {
@@ -1985,8 +1991,6 @@ function fitInput() {
   measureDock();
 }
 
-// While a turn runs, a new message steers it and the stop button cuts it short; both wait for the
-// conversation to exist (the stop button shows once it does).
 function setStopEscalated(escalated) {
   stopBtn.classList.toggle("escalate", escalated);
   const text = escalated ? "Force stop" : "Stop";
@@ -1998,6 +2002,7 @@ function syncComposer() {
   const waiting = stream !== null && stream.turn.pendingQuestionId !== null;
   body.classList.toggle("asking", waiting);
   input.placeholder = waiting ? "Reply to the question..." : "Message...";
+  syncSend();
   syncJump();
 }
 
@@ -2019,6 +2024,7 @@ function setBusy(b) {
     setStopEscalated(false);
   }
   syncComposer();
+  syncRecovery();
 }
 
 // Unsent text and attachments are kept per conversation on this device ("new" for the empty chat) until sent: the text
@@ -2119,7 +2125,18 @@ function canSend() {
 }
 
 function syncSend() {
-  sendBtn.disabled = queueBtn.disabled = !canSend();
+  sendBtn.disabled = alternateSend.disabled = !canSend();
+  const text = input.value.trim();
+  const command = BTW_RE.test(text) || FORK_RE.test(text) || (attachments.length === 0 && COMMAND_RE.test(text));
+  const waiting = stream !== null && stream.turn.pendingQuestionId !== null;
+  const working = busy && !command;
+  const queue = working && (!waiting || attachments.length > 0);
+  sendBtn.classList.toggle("queue", queue);
+  sendBtn.setAttribute("aria-label", queue ? "Queue" : "Send");
+  sendBtn.title = `${queue ? "Queue for when this turn ends" : "Send"} (Enter on one line or ${MOD}+Enter)`;
+  alternateSend.hidden = !working || (waiting && attachments.length > 0);
+  alternateSend.textContent = waiting ? "Queue" : "Send now";
+  alternateSend.title = `${waiting ? "Queue instead of answering" : "Interrupt this turn"} (${MOD}+Shift+Enter)`;
 }
 
 // The end of the thread stands above the composer (or at most slack px under it), in a visible page, without the rail
@@ -2257,9 +2274,7 @@ async function removeQueued(item) {
   if (current === conversationId) renderQueue(data.items);
 }
 
-// Takes a waiting message back into the composer with its attachments, in place of what is there.
-async function editQueued(item) {
-  const conversationId = current;
+async function downloadUploads(conversationId, item) {
   // A message queued from Telegram has no numbers of its own.
   let last = lastNumber([], item.text);
   const download = async (stored) => {
@@ -2269,8 +2284,7 @@ async function editQueued(item) {
     const { data } = await readFile(new File([blob], stored));
     return { id: String(Math.random()).slice(2), media_type: blob.type, data };
   };
-  // Its files first: the message leaves the queue only once all of it is here.
-  const taken = await Promise.all([
+  return Promise.all([
     ...item.images.map(async (stored, i) => {
       const number = "image_numbers" in item ? item.image_numbers[i] : ++last;
       return { kind: "image", number, ...(await download(stored)) };
@@ -2281,6 +2295,12 @@ async function editQueued(item) {
       return { id, kind: "file", number, name: file.name, data };
     }),
   ]);
+}
+
+// Its files first: the message leaves the queue only once all of it is here.
+async function editQueued(item) {
+  const conversationId = current;
+  const taken = await downloadUploads(conversationId, item);
   if (current !== conversationId) return;
   const data = await queueCall(conversationId, item, "DELETE", "");
   if (data === null) return;
@@ -2291,6 +2311,69 @@ async function editQueued(item) {
   if (current !== conversationId) return;
   renderQueue(data.items);
   input.focus();
+}
+
+function syncRecovery() {
+  for (const button of thread.querySelectorAll(".recover")) button.remove();
+  const turns = [...thread.querySelectorAll(":scope > .turn")].map((el) => el.turn).filter((t) => !t.stale && t.seq !== null);
+  if (!turns.length) return;
+  const last = turns.at(-1);
+  const message = last.events[0];
+  function offer(turn, undo) {
+    const result = turn.events.findLast((ev) => ev.type === "result");
+    if (result === undefined || !result.interrupted || result.continued) return;
+    const button = document.createElement("button");
+    button.className = "recover";
+    button.type = "button";
+    button.textContent = undo ? "Undo & continue" : "Continue";
+    button.onclick = () => recoverTurn(button, result.seq, message, undo);
+    turn.$(".failure").append(button);
+  }
+  if (!busy) offer(last, false);
+  if (turns.length > 1 && message.steered) offer(turns.at(-2), true);
+}
+
+async function recoverTurn(button, stop, message, undo) {
+  if (saving) return;
+  if (undo && !confirm("Remove your last message and its reply, stop any work on it and continue the previous task? Your message goes back into the draft. Actions already taken are not undone.")) return;
+  const id = current;
+  const key = draftKey(id);
+  saving = true;
+  button.disabled = true;
+  try {
+    const taken = undo ? await downloadUploads(id, message) : [];
+    if (current !== id) return;
+    if (taken.length && (overCount(attachments, taken) || sizeOf(attachments) + sizeOf(taken) > MAX_UPLOAD)) {
+      pasteNote("The message and draft have too many attachments to combine. Make room in your draft first.");
+      return;
+    }
+    const r = await callAfterEffort(`/api/conversations/${id}/continue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stop_seq: stop, user_at: message.at, undo_seq: undo ? message.seq : null }),
+    });
+    if (!r.ok) throw new Error(`Continue: HTTP ${r.status} ${await errorDetail(r)}`);
+    if (undo) {
+      let text = message.text;
+      if (taken.length) {
+        const held = await changeTray(key);
+        const draft = localStorage.getItem(key);
+        const offset = lastNumber(held, draft === null ? "" : draft);
+        text = text.replace(/(\[(?:Image|File) #)(\d+)/g, (_, prefix, n) => prefix + (Number(n) + offset));
+        for (const attachment of taken) attachment.number += offset;
+      }
+      await takeBack(key, text, taken);
+      if (id === current && editingTurn !== null && editingTurn.seq === message.seq && editingTurn.answerEdit === null
+          && editingTurn.$(".edit-input").value === message.text) editingTurn.cancelEdit();
+    }
+  } catch (err) {
+    if (current === id) pasteNote(String(err));
+    throw err;
+  } finally {
+    saving = false;
+    button.disabled = false;
+  }
+  if (current === id) await openConversation(id);
 }
 
 // Holds a message on the server for when the running turn ends.
@@ -2393,6 +2476,7 @@ async function follow(r, mine) {
       const followStep = (ev.type === "tool_use" || ev.type === "task") && mine.turn.el.open
         && editingTurn === null && scrollingTo === null && endOnScreen(FOLLOW_PX);
       mine.turn.render(ev);
+      if (ev.type === "user") syncRecovery();
       if (followStep) {
         const overflow = mine.turn.el.getBoundingClientRect().bottom - dock.getBoundingClientRect().top;
         if (overflow > 0) window.scrollBy({ top: overflow, behavior: "instant" });
@@ -2803,7 +2887,7 @@ document.getElementById("forks-close").onclick = () => forksDialog.close();
 // Whether two lists of a turn's stored events say the same as far as both go. A result repeats the answer's text,
 // which an edit rewrites in both: the answer's own event tells.
 function agree(drawn, stored) {
-  const said = (ev) => (ev.type === "result" ? `result ${ev.seq}` : JSON.stringify(ev));
+  const said = (ev) => (ev.type === "result" ? `result ${ev.seq} ${ev.continued}` : JSON.stringify(ev));
   return drawn.every((ev, n) => n >= stored.length || said(ev) === said(stored[n]));
 }
 
@@ -4703,7 +4787,7 @@ form.onsubmit = (e) => {
     sideQuestion(aside[1] === undefined ? "" : aside[1].trim());
     return;
   }
-  if (busy && stopBtn.hidden) return; // the running turn has no conversation to steer yet
+  if (busy && (stopBtn.hidden || stream === null)) return; // not yet following the running turn
   if (attachments.length > 0 && RETRY_RE.test(q)) {
     pasteNote("/retry keeps the attachments of your last prompt. Remove the new ones.");
     return;
@@ -4722,13 +4806,12 @@ form.onsubmit = (e) => {
   const isCommand = images.length === 0 && files.length === 0 && COMMAND_RE.test(q);
   const pendingQid = stream !== null ? stream.turn.pendingQuestionId : null;
   const giveBack = () => takeBack(key, q, sent);
-  if (!busy || stream === null) ask(q, images, files, giveBack);
+  if (!busy) ask(q, images, files, giveBack);
   else if (isCommand || FORK_RE.test(q)) command(q, images, files, giveBack); // /fork never steers the running turn
-  else if (e.submitter === queueBtn) queueMessage(q, images, files, giveBack);
-  else if (pendingQid === null) steer(q, images, files, giveBack);
-  else if (images.length === 0 && files.length === 0) submitQuestionAnswer(pendingQid, stream.turn.answerWith(pendingQid, q), stream.turn, giveBack);
-  // Attachments cannot answer a question, and steering them in would cancel it: they wait for the turn to end.
-  else queueMessage(q, images, files, giveBack);
+  else if (pendingQid === null && e.submitter === alternateSend) steer(q, images, files, giveBack);
+  else if (pendingQid !== null && e.submitter !== alternateSend && sent.length === 0) {
+    submitQuestionAnswer(pendingQid, stream.turn.answerWith(pendingQid, q), stream.turn, giveBack);
+  } else queueMessage(q, images, files, giveBack);
   focusPrompt();
 };
 stopBtn.onclick = stopTurn;
@@ -4762,11 +4845,9 @@ form.ondrop = (e) => {
   attach([...e.dataTransfer.files]);
 };
 input.onkeydown = (e) => {
-  // Ctrl/Cmd+Enter sends whatever the menu shows. With Shift it queues while a turn runs: Queue shows with Stop
-  // (style.css).
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing) {
     e.preventDefault();
-    form.requestSubmit(e.shiftKey && !stopBtn.hidden ? queueBtn : undefined);
+    form.requestSubmit(e.shiftKey && !alternateSend.hidden ? alternateSend : sendBtn);
     return;
   }
   // On a touch screen Enter is a new line: commands are picked and messages sent by tapping.
@@ -5186,9 +5267,9 @@ function toggleShortcuts() {
 // One entry per line of the help dialog; an entry with `match` is also what those keys run, and `dialog` names
 // the dialog they still work in. An `admin` entry exists for admins only.
 const SHORTCUTS = [
-  { keys: [MOD, "Enter"], label: "Send message (Enter also sends a single line)" },
+  { keys: [MOD, "Enter"], label: "Send, or queue while working (Enter on one line)" },
   { keys: ["Shift", "Enter"], label: "New line (Enter also adds lines once multi-line)" },
-  { keys: [MOD, "Shift", "Enter"], label: "Queue message (while a turn runs)" },
+  { keys: [MOD, "Shift", "Enter"], label: "Send now while working (queue during a question)" },
   {
     keys: ["Alt", "I"], label: "Focus the message",
     match: (e) => altMatch(e, "i", "KeyI"), run: () => { closeNav(); input.focus(); },
@@ -5255,8 +5336,6 @@ for (const { keys, label, admin } of SHORTCUTS) {
   document.getElementById("keys-list").append(row);
 }
 historySearch.title = `Search conversations (${MOD}+K)`;
-queueBtn.title = `Queue for when this turn ends (${MOD}+Shift+Enter)`;
-document.getElementById("send").title = `Send (Enter on one line, or ${MOD}+Enter)`;
 menuBtn.title = `Conversations (${MOD}+B)`;
 adminBtn.title = `Settings (${MOD}+,)`;
 document.getElementById("keys-btn").onclick = toggleShortcuts;

@@ -23,6 +23,8 @@ from pris.core import db, decision, deep_search, push, status, workflows
 from pris.core.commands import COMMAND_HINTS, RESUME_EFFORT, active_model, commands_for, execute_command, model_choices, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
+    Recovery,
+    RecoveryConflict,
     can_ask_aside,
     check_rewind,
     edit_answer,
@@ -593,6 +595,27 @@ async def ask_aside(
         effort=None if st is None else st["effort"],
         heartbeat=30,
     ))
+
+
+@web_app.post("/api/conversations/{conversation_id}/continue", status_code=204)
+async def continue_turn(
+    conversation_id: str,
+    body: Recovery,
+    ident: WebIdentity = Depends(require_session),
+) -> None:
+    _owned(conversation_id, ident)
+    cfg = load_config()
+    chat_key = f"web:{ident.actor.user_id}"
+    st = db.get_chat_state(chat_key)
+    try:
+        await start_or_steer(
+            cfg, conversation_id, source="web", own_chat=True, actor=ident.actor,
+            prompt=load_prompt("continue"), images=[], user_event=body,
+            model=None if st is None else st["model"], effort=None if st is None else st["effort"],
+        )
+    except RecoveryConflict as e:
+        raise HTTPException(409, str(e)) from e
+    db.ensure_chat_session(chat_key, conversation_id)
 
 
 @web_app.post("/api/conversations/{conversation_id}/edit")

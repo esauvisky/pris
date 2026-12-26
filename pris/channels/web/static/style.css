@@ -272,14 +272,16 @@ body:not(.empty) #dock {
 #stop.escalate { border-color: var(--err-line); background: var(--err-bg); color: var(--err-ink); }
 #stop svg { width: 15px; height: 15px; }
 
-/* Queue stands with Stop: only while a turn runs */
-#queue-btn:disabled { opacity: .35; cursor: default; }
-#queue-btn {
+#send span, #send.queue svg { display: none; }
+#send.queue { width: auto; padding: 0 12px; font-size: .875rem; font-weight: 600; }
+#send.queue span { display: inline; }
+#alternate-send:disabled { opacity: .35; cursor: default; }
+#alternate-send {
   flex: none; height: 2.375rem; padding: 0 13px; border: 1px solid var(--ctl-line); border-radius: var(--r-ctl);
   background: var(--white); color: var(--ink); font-size: .875rem; font-weight: 600;
   transition: background-color .15s var(--ease-out), border-color .15s var(--ease-out);
 }
-#stop[hidden] + #queue-btn { display: none; }
+#stop[hidden] + #alternate-send { display: none; }
 
 /* what waits for the turn to end, above the composer: dashed, since it has not been sent */
 #queued {
@@ -671,6 +673,8 @@ body.asking #queued li[data-attached] .send-now { display: none; }
 .diff-meta { color: var(--muted); }
 
 .failure { margin: 8px 0 0; padding: 10px 14px; border-radius: var(--r-ctl); border: 1px solid var(--err-line); background: var(--err-bg); color: var(--err-ink); }
+.failure:has(.recover) { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.failure .recover { padding: 6px 12px; border: 1px solid var(--ctl-line); border-radius: var(--r-ctl); color: var(--ink); background: var(--white); font-weight: 600; }
 .failure strong { display: block; font-weight: 700; margin-bottom: 2px; }
 .failure pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font: .82rem/1.5 var(--mono); }
 
@@ -792,7 +796,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .turn > summary:hover :is(.edit-btn, .copy-prompt), .turn > summary:focus-within :is(.edit-btn, .copy-prompt) { opacity: 1; }
   .shots a:hover img { box-shadow: 0 0 0 1px var(--ink); }
   .steps-toggle:hover, .queued-meta button:hover:not(:disabled) { text-decoration-color: var(--ink); }
-  #queue-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
+  #alternate-send:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
 }
 
 /* No hover to reveal them: a message's time and actions wait off the card's right edge, and take no room until the
@@ -872,7 +876,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
   .steps-toggle, .edit-answer, .btw-turn .copy-answer { padding: 11px 0; }
   .interim > .edit-answer { min-width: 44px; }
-  #queue-btn { height: 44px; }
+  #alternate-send { height: 44px; }
   .queued-meta button { min-height: 44px; min-width: 44px; }
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }

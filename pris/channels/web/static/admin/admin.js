@@ -4876,7 +4876,7 @@ function buildTranscript(convId, events) {
         case "result": {
           const foot = el("div", { className: "tx-foot" }, el("span", { className: "mono", textContent: `Duration: ${fmtElapsed(ev.duration_ms)}` }));
           if (ev.interrupted) {
-            foot.append(badge("Stopped", "warn"));
+            foot.append(ev.continued ? badge("Continued", "muted") : badge("Stopped", "warn"));
           } else if (ev.is_error) {
             const detail = ev.errors !== null && ev.errors.length > 0 ? ev.errors.join("\n") : ev.result;
             turnBody.append(

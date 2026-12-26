@@ -108,6 +108,46 @@ def _waiting(cid: str) -> list[tuple[str, bool]]:
     return [(q["text"], q["held"]) for q in runtime.queue_view(cid)]
 
 
+def test_undo_a_web_steer_while_its_answer_runs(admin, monkeypatch):
+    cid = _conversation(admin)
+
+    class SteeringTurn(FakeTurn):
+        async def steer(self, prompt, images, user_event):
+            self.pending.append((prompt, images, user_event))
+            self.gate.set()
+
+        async def events(self):
+            await self.gate.wait()
+            if self.pending:
+                yield {"type": "tool_result", "msg_id": "checkpoint", "content": "wet", "tool_use_id": "read"}
+                yield {"type": "result", "interrupted": True, "usage": None, "total_cost_usd": None}
+                self.gate.clear()
+                yield self.pending.pop()[2]
+            async for event in super().events():
+                yield event
+
+    monkeypatch.setattr(runtime, "Turn", SteeringTurn)
+
+    async def play():
+        await _start(cid, admin, "first")
+        first = runtime.RUNS[cid].turn
+        await _start(cid, admin, "oops")
+        await _until(lambda: len(_asked(cid)) == 2)
+        last = db.conversation_events(cid)[-1]
+        assert last["steered"] is True
+        await runtime.start_or_steer(
+            load_config(), cid, source="web", actor=users.actor_for_user(admin), own_chat=True, prompt="resume",
+            images=[], user_event=runtime.Recovery(3, last["at"], 4), model=None, effort=None,
+        )
+        resumed = runtime.RUNS[cid]
+        assert first.stopping and resumed.turn.resume_at == "checkpoint"
+        resumed.turn.gate.set()
+        await resumed.task
+        assert _asked(cid) == ["first"]
+
+    asyncio.run(play())
+
+
 def test_web_queue_routes_keep_a_message_waiting(admin, admin_client):
     cid = _conversation(admin)
     _busy(cid)

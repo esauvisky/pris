@@ -138,3 +138,58 @@ def test_a_prompt_built_anew_wraps_files_images_fork_and_unanswered_in_that_orde
         response = admin_client.post("/api/chat", json={"conversation_id": cid, "message": command})
         assert response.status_code == 200, response.text
         assert turns[-1].prompt == built(text)
+
+
+def test_continue_stays_in_the_stopped_turn(turns, admin, admin_client):
+    cid = conversation(admin)
+    asked = db.conversation_events(cid)[0]
+    stop = db.append_event(cid, {"type": "result", "interrupted": True, "duration_ms": 10})
+    body = {"stop_seq": stop, "user_at": asked["at"]}
+    url = f"/api/conversations/{cid}/continue"
+    response = admin_client.post(url, json=body)
+    assert response.status_code == 204, response.text
+    assert turns[0].prompt == asked["text"]  # stopped before even the first CLI message was saved
+    events = admin_client.get(f"/api/conversations/{cid}").json()["events"]
+    assert [ev["text"] for ev in events if ev["type"] == "user"] == ["plan"]
+    assert events[1]["continued"] is True
+    assert admin_client.post(url, json=body).status_code == 409
+    assert len(turns) == 1
+
+
+def test_undo_steer_resumes_after_the_last_tool_result(turns, admin, admin_client, member_client):
+    cid = cli_conversation(admin)
+    db.append_event(cid, {"type": "user", "text": "water", "images": [], "files": [], "at": time.time()})
+    db.append_event(cid, {"type": "tool_result", "msg_id": "checkpoint", "content": "wet"})
+    stop = db.append_event(cid, {"type": "result", "interrupted": True, "duration_ms": 10})
+    db.append_event(cid, {"type": "brain", "files": []})
+    at = time.time()
+    undo = db.append_event(cid, {"type": "user", "text": "oops", "images": [], "files": [], "at": at, "steered": True})
+    db.append_event(cid, {"type": "text", "text": "unwanted", "agent": None})
+    body = {"stop_seq": stop, "user_at": at, "undo_seq": undo}
+    url = f"/api/conversations/{cid}/continue"
+    assert member_client.post(url, json=body).status_code == 404
+    assert admin_client.post(url, json=body | {"user_at": at - 1}).status_code == 409
+    response = admin_client.post(url, json=body)
+    assert response.status_code == 204, response.text
+    assert turns[0].resume_at == "checkpoint" and turns[0].prompt == load_prompt("continue")
+    events = db.conversation_events(cid)
+    assert [ev["text"] for ev in events if ev["type"] == "user"] == ["plan watering", "water"]
+    assert events[stop - 1]["continued"] is True and events[stop]["type"] == "brain"
+    assert "unwanted" not in str(events) and load_prompt("continue") not in str(events)
+
+
+def test_recovery_refuses_regular_and_superseded_messages(turns, admin, admin_client):
+    cid = conversation(admin)
+    stop = db.append_event(cid, {"type": "result", "interrupted": True, "duration_ms": 10})
+    at = time.time()
+    msg = {"type": "user", "text": "later", "images": [], "files": [], "at": at}
+    undo = db.append_event(cid, msg)
+    body = {"stop_seq": stop, "user_at": at, "undo_seq": undo}
+    url = f"/api/conversations/{cid}/continue"
+    assert admin_client.post(url, json=body).status_code == 409
+    db.delete_events_from(cid, undo)
+    db.append_event(cid, msg | {"steered": True})
+    db.append_event(cid, msg | {"at": at + 1})
+    before = db.conversation_events(cid)
+    assert admin_client.post(url, json=body).status_code == 409
+    assert db.conversation_events(cid) == before and not turns

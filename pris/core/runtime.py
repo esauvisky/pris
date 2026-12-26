@@ -611,6 +611,55 @@ def rewind_conversation(conversation_id: str, user_seq: int | None = None) -> Re
     )
 
 
+class RecoveryConflict(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Recovery:
+    stop_seq: int
+    user_at: float  # edits reuse the seq of the replaced message
+    undo_seq: int | None = None
+
+    def check(self, conversation_id: str) -> list[dict]:
+        events = db.conversation_events(conversation_id)
+        messages = [i for i, ev in enumerate(events) if ev["type"] == "user"]
+        if not messages or events[messages[-1]]["at"] != self.user_at or is_starting(conversation_id):
+            raise RecoveryConflict("The conversation changed. Reload it before continuing.")
+        if self.undo_seq is not None:
+            i = messages.pop()
+            if not messages or i + 1 != self.undo_seq or not events[i].get("steered"):
+                raise RecoveryConflict("Only the last interruption can be undone.")
+            events = events[:i]
+        elif is_running(conversation_id):
+            raise RecoveryConflict("The conversation is already running.")
+        kept = events[messages[-1]:]
+        if not messages[-1] + 1 < self.stop_seq <= len(events):
+            raise RecoveryConflict("That turn is no longer the stopped turn.")
+        stop = events[self.stop_seq - 1]
+        if stop["type"] != "result" or not stop["interrupted"] or stop.get("continued"):
+            raise RecoveryConflict("That turn is not stopped.")
+        return kept
+
+    async def prepare(self, conversation_id: str, prompt: str) -> tuple[str, list[dict]]:
+        kept = self.check(conversation_id)
+        if conversation_id in RUNS:
+            await stop_and_wait(conversation_id)
+            kept = self.check(conversation_id)
+            if conversation_id in RUNS:
+                raise RecoveryConflict("Another turn started while stopping the last one.")
+        images = []
+        # Before the first saved step a rewind has no checkpoint containing the request itself.
+        if not any("msg_id" in ev for ev in kept):
+            original = kept[0]
+            prompt = original.get("prompt", original["text"])
+            images = load_event_images(conversation_id, original["images"])
+        if self.undo_seq is not None:
+            rewind_conversation(conversation_id, self.undo_seq)
+        db.mark_continued(conversation_id, self.stop_seq)
+        return prompt, images
+
+
 async def edit_answer(conversation_id: str, seq: int, text: str) -> None:
     """Rewrites one of the assistant's answers in place, in the stored events and in the CLI session, so the model
     reads the new text from then on. Raises KeyError for an unknown event, ValueError for one that is no answer and
@@ -927,6 +976,8 @@ async def _drive(conversation_id: str, run: Run) -> None:
                         db.append_event(conversation_id, {"type": "out_files", "files": [n for n, _ in new_files]})
                 if etype == "text" and event["agent"] is None:
                     event["at"] = time.time()
+                if etype == "user" and any(event is typed for typed in run.web_steered):
+                    event["steered"] = True
                 seq = db.append_event(conversation_id, event)
                 # Before the followers hear of the result: they read the queue then.
                 if etype == "result" and run.stop_requested:
@@ -1039,7 +1090,7 @@ async def start_or_steer(
     actor: Actor,
     prompt: str,
     images: list[dict],
-    user_event: dict,
+    user_event: dict | Recovery,
     model: str | None,
     effort: str | None,
     title: str | None = None,
@@ -1052,6 +1103,7 @@ async def start_or_steer(
     """Gives a message to the conversation: steers the turn running in it, or starts one. The caller chooses the
     id; a conversation that has no row yet is created here. The turn runs on the roles its channel (`source`)
     picks; model and effort override the main agent's, None meaning this chat or job has no override.
+    A Recovery continues the stopped message after checking and stopping any steer, without storing a new message.
     Each runs its effort snapped to the efforts its model accepts. A steered message does not change the running turn's.
     exclude_skills: skills the turn does not load (a skill eval's run without the skill).
     own_chat: the message was typed where only its author reads the answer (the web chat, a private Telegram chat).
@@ -1093,6 +1145,9 @@ async def start_or_steer(
         )
         profile = replace(profile, effort=main_effort, subagent=replace(profile.subagent, effort=sub_effort))
 
+    recovery = isinstance(user_event, Recovery)
+    if recovery:
+        prompt, images = await user_event.prepare(conversation_id, prompt)
     if db.get_conversation(conversation_id) is None:
         name = user_event["text"] if title is None else title
         # A message of attachments alone has no words to be named by.
@@ -1110,7 +1165,7 @@ async def start_or_steer(
             db.start_titling(conversation_id)
     else:
         db.touch_conversation(conversation_id, profile.model)
-    if cfg.titles is not None:
+    if cfg.titles is not None and not recovery:
         naming.on_message(cfg, conversation_id)
     if channel.efforts is not None and db.conversation_effort(conversation_id) is None:
         db.set_conversation_effort(conversation_id, profile.effort)
@@ -1146,20 +1201,20 @@ async def start_or_steer(
     conv_dir = ensure_conv_dirs(conversation_id)
     out_before = {p.name: p.stat().st_mtime_ns for p in (conv_dir / "out").iterdir() if p.is_file()}
     after = db.event_count(conversation_id)
-    # Stored only when wrapped differently from text so /retry can replay attachments, replies, or sender headers.
-    stored_user = user_event if prompt == user_event["text"] else user_event | {"prompt": prompt}
-
-    if run is not None:
-        if db.cancel_pending_questions_for_conversation(conversation_id):
-            run.notify()
-        # The user event is stored when the agent takes the message.
-        if source == "web":
-            run.web_steered.append(stored_user)
-        await run.turn.steer(prompt, images, stored_user)
-        return Started(conversation_id, after, True, out_before, run.turn.profile.model, run.turn.profile.effort)
+    if not recovery:
+        # Stored only when wrapped differently from text so /retry can replay attachments, replies, or sender headers.
+        stored_user = user_event if prompt == user_event["text"] else user_event | {"prompt": prompt}
+        if run is not None:
+            if db.cancel_pending_questions_for_conversation(conversation_id):
+                run.notify()
+            # The user event is stored when the agent takes the message.
+            if source == "web":
+                run.web_steered.append(stored_user)
+            await run.turn.steer(prompt, images, stored_user)
+            return Started(conversation_id, after, True, out_before, run.turn.profile.model, run.turn.profile.effort)
+        db.append_event(conversation_id, stored_user)
 
     conv = db.get_conversation(conversation_id)
-    db.append_event(conversation_id, stored_user)
     turn = Turn(
         cfg=cfg,
         conversation_id=conversation_id,
