@@ -82,7 +82,12 @@ start() {
   await chromium curl -fsS --max-time 3 "http://127.0.0.1:$CDP_PORT/json/version"
   echo "ready: CDP http://127.0.0.1:$CDP_PORT"
 
-  if ! running x11vnc; then
+  # browser.vnc_password is optional: null means no password, and then the network must keep strangers out.
+  local vnc_auth=(-rfbauth "$VNC_PASSWD_FILE")
+  if [[ "$(jq -r '.browser.vnc_password == null' "$CONFIG")" == true ]]; then
+    vnc_auth=(-nopw)
+    rm -f "$VNC_PASSWD_FILE"
+  elif ! running x11vnc; then
     # rfbauth file from browser.vnc_password. "x11vnc -storepasswd FILE" reads password, password again
     # and "y" from stdin, so the password is never in an argv. VNC passwords are at most 8 bytes, so
     # reject empty or >8-byte values explicitly rather than truncating by characters.
@@ -96,14 +101,19 @@ start() {
   fi
   # NumLock is off in Xvfb, so keypad digits would arrive as End/Down/PgDn: map them to the plain digits.
   start_one x11vnc x11vnc -display "$DISPLAY" -auth "$XAUTH_FILE" -localhost -forever -shared \
-    -rfbauth "$VNC_PASSWD_FILE" -rfbport "$VNC_PORT" \
+    "${vnc_auth[@]}" -rfbport "$VNC_PORT" \
     -remap KP_0-0,KP_1-1,KP_2-2,KP_3-3,KP_4-4,KP_5-5,KP_6-6,KP_7-7,KP_8-8,KP_9-9
   await x11vnc listens x11vnc "$VNC_PORT"
 
-  start_one novnc "$VENV_PY" -m websockify --web "$NOVNC_DIR" "0.0.0.0:$NOVNC_PORT" "127.0.0.1:$VNC_PORT"
+  # Only the noVNC page itself may open the socket: any other site open in a browser on the network could
+  # otherwise connect through it, since browsers do not apply the same-origin policy to WebSockets.
+  local origin
+  origin="$(jq -er '.browser.novnc_url | capture("^(?<o>https?://[^/]+)").o' "$CONFIG")"
+  start_one novnc "$VENV_PY" -m websockify --web "$NOVNC_DIR" \
+    --auth-plugin ExpectOrigin --auth-source "$origin" "0.0.0.0:$NOVNC_PORT" "127.0.0.1:$VNC_PORT"
   await novnc listens novnc "$NOVNC_PORT"
   await novnc curl -fsS --max-time 3 "http://127.0.0.1:$NOVNC_PORT/vnc.html"
-  echo "ready: noVNC on port $NOVNC_PORT, password is browser.vnc_password in $CONFIG"
+  echo "ready: noVNC on port $NOVNC_PORT, opened only from $origin"
 }
 
 stop() {
