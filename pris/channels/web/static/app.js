@@ -487,6 +487,7 @@ class Turn {
     this.stale = false;            // its editor is open on a message that was changed or removed elsewhere
     // The steps since the last update or question, under the live status.
     this.stepList = this.$(".live-tools");
+    this.toolShots = this.$(".tool-shots"); // the images of the steps not folded yet
     this.pendingTools = new Set(); // call ids awaiting results, including parallel calls
     this.flow = this.$(".questions"); // where a question or something said goes now, and the answer box under it
     this.answerEl = this.$(".answer");
@@ -1035,8 +1036,10 @@ class Turn {
     this.placeSteps(this.pendingEl);
     const parts = [...this.passed.map(({ flow }) => flow), this.flow]
       .flatMap((flow) => [...flow.children])
-      .filter((el) => el !== this.pendingEl && !el.classList.contains("trail"));
+      .filter((el) => el !== this.pendingEl && !el.classList.contains("trail-card"));
     if (parts.length === 0) return;
+    const card = document.createElement("div");
+    card.className = "trail-card";
     const trail = document.createElement("details");
     trail.className = "trail";
     const count = document.createElement("summary");
@@ -1047,11 +1050,29 @@ class Turn {
     trail.ontoggle = name;
     const body = document.createElement("div");
     body.className = "trail-body";
-    parts[0].before(trail);
+    parts[0].before(card);
     body.append(...parts);
     trail.append(count, body);
+    card.append(trail);
+    this.foldShots(card);
     // The newest message stays where it is being read.
     if (place !== null && place < window.innerHeight) window.scrollBy({ top: this.pendingEl.getBoundingClientRect().top - place, behavior: "instant" });
+  }
+
+  // The tool images go into the card, in view while it is closed too, but for those the response itself shows.
+  foldShots(card) {
+    const shown = [...this.steps.values()]
+      .filter((d) => d.dataset.tool === "mcp__pris__show_image" && d.querySelector(".out") !== null && !d.classList.contains("failed"))
+      .map((d) => d.dataset.file);
+    for (const [, path] of this.pendingText.matchAll(/!\[[^\]]*\]\(<?([^)>\s]+)/g)) shown.push(path);
+    const images = [...this.toolShots.children].filter(({ dataset }) => !("file" in dataset) || !shown.some((path) => dataset.file === path || dataset.file.endsWith(`/${path}`)));
+    this.toolShots.replaceChildren();
+    this.toolShots.hidden = true;
+    if (images.length === 0) return;
+    const strip = document.createElement("div");
+    strip.className = "tool-shots";
+    strip.append(...images);
+    card.append(strip);
   }
 
   renderQuestion(ev) {
@@ -1664,6 +1685,8 @@ class Turn {
           ? ev.input.command
           : JSON.stringify(ev.input, null, 2);
         d.append(pre);
+        if (ev.name === "Read") d.dataset.file = ev.input.file_path;
+        if (ev.name === "mcp__pris__show_image") d.dataset.file = ev.input.path;
         // The name is always visible, even when a command has a human-readable description.
         const what = label(ev);
         if (what !== ev.name && !ev.name.startsWith("mcp__")) {
@@ -1687,13 +1710,14 @@ class Turn {
         if ("images" in ev && ev.images.length > 0) {
           const inStep = document.createElement("div");
           inStep.className = "shots";
-          const strip = this.$(".tool-shots");
           for (const name of ev.images) {
             inStep.append(thumb(fileUrl("tool-images", name), "Tool image"));
-            strip.append(thumb(fileUrl("tool-images", name), "Tool image"));
+            const link = thumb(fileUrl("tool-images", name), "Tool image");
+            if ("file" in d.dataset) link.dataset.file = d.dataset.file;
+            this.toolShots.append(link);
           }
           d.append(inStep);
-          strip.hidden = false;
+          this.toolShots.hidden = false;
         }
         if (d.dataset.tool === "mcp__pris__show_image" && !ev.is_error) this.showImage(JSON.parse(ev.content));
         if (d.dataset.tool === "Workflow" && !ev.is_error && current !== null) {

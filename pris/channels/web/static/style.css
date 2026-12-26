@@ -384,8 +384,7 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 .elapsed { flex: none; color: var(--muted); font-size: .875rem; }
 .turn-body > .steps:empty, .turn-body:has(> .live:not([hidden])) .steps > .note { display: none; }
 .turn-body > .live-tools { margin: 2px 0 6px 12px; border-left: 1px solid var(--rule); padding-left: 6px; }
-.step[data-tool] .who { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-weight: 400; color: var(--muted); }
-.step[data-tool] .what { color: var(--ink); }
+.step[data-tool] .who { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); color: inherit; }
 .step[data-tool] .call-state { flex: none; margin-left: auto; font-size: .78rem; color: var(--muted); }
 .step[data-tool].failed .call-state { color: var(--err-ink); }
 .interim:has(.answer-edit) > .edit-answer { display: none; }
@@ -429,6 +428,9 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
 /* with what the running turn says on the way and the steps before each question, in the order they came */
 .questions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 10px 0 12px; }
 .interim.past { color: var(--ink-soft); }
+/* the way to an answer, in a card like the question above it */
+.trail-card { padding: 7px 13px; border-radius: var(--r-panel); background: var(--d1); border: 1px solid var(--d1-line); }
+.trail-card > .tool-shots { margin: 8px 0 3px; }
 .trail > summary { width: fit-content; cursor: pointer; list-style: none; }
 .trail > summary::-webkit-details-marker { display: none; }
 .trail-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 8px; }
