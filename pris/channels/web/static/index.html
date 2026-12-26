@@ -7,7 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><rect width=%2224%22 height=%2224%22 rx=%225%22 fill=%22%2314213d%22/><path fill=%22%23f1dfa2%22 d=%22M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3Z%22/></svg>">
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/assets/icons/apple-touch-icon.png">
-<link rel="preload" href="/assets/fonts/source-sans-3-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <meta name="theme-color">
 <link rel="stylesheet" href="/assets/theme.css">
 <script src="/assets/theme.js"></script>
@@ -25,7 +25,7 @@
   <button id="menu-btn" type="button" aria-label="Conversations" aria-expanded="false" aria-controls="sidebar">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
   </button>
-  <span class="topbar-brand"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg><span class="brand-name">Pris</span></span>
+  <span class="topbar-brand"><svg class="wordmark" viewBox="0 0 280 106" aria-hidden="true"><use href="/assets/pris-wordmark.svg#star"/><use href="/assets/pris-wordmark.svg#letters"/></svg><span class="brand-name">pris</span></span>
   <button id="model-line" type="button" hidden>
     <span id="model-used"></span>
     <span id="model-next"></span>
@@ -38,13 +38,14 @@
 
 <aside id="sidebar" aria-label="Conversations">
   <div class="sidebar-head">
-    <span class="brand"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg><span class="brand-name">Pris</span></span>
+    <span class="brand"><svg class="wordmark" viewBox="0 0 280 106" aria-hidden="true"><use href="/assets/pris-wordmark.svg#star"/><use href="/assets/pris-wordmark.svg#letters"/></svg><span class="brand-name">pris</span></span>
   </div>
   <div class="rail-top">
     <button id="new-btn" type="button" title="New chat (Alt+N)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       New chat
     </button>
+    <a id="admin-btn" href="/admin" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 2Q16 5 21 5.5V11Q21 18 12 22Q3 18 3 11V5.5Q8 5 12 2Z"/><path d="M8 11.6l2.8 2.8 5.3-5.3"/></svg>Admin panel</a>
   </div>
   <div class="rail-label" id="history-label">Conversations</div>
   <div class="rail-search">
@@ -82,7 +83,6 @@
       <button class="foot-link star" id="favorite-btn" type="button" hidden>Favorite</button>
       <button class="foot-link" id="link-btn" type="button" hidden>Link Telegram</button>
       <button class="foot-link" id="browser-btn" type="button" hidden>Browser</button>
-      <a class="foot-link" id="admin-btn" href="/admin" hidden>Admin</a>
       <button class="foot-link" id="push-btn" type="button" hidden></button>
       <button class="foot-link" id="keys-btn" type="button" title="Keyboard shortcuts (Alt+/ or ?)">Shortcuts</button>
     </div>
@@ -94,8 +94,7 @@
 <main>
   <h1 class="sr-only" id="sr-title">Pris</h1>
   <section id="intro">
-    <svg id="mark" class="mark spin" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/></svg>
-    <h2 id="intro-title">Pris</h2>
+    <h2><svg class="wordmark" viewBox="0 0 280 106" aria-hidden="true"><use id="mark" class="mark spin" href="/assets/pris-wordmark.svg#star"/><use href="/assets/pris-wordmark.svg#letters"/></svg><span id="intro-title">pris</span></h2>
   </section>
 
   <div id="thread"></div>

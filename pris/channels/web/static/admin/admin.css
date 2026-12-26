@@ -20,9 +20,9 @@
 .nav-group + .nav-group { margin-top: 12px; }
 .nav-label {
   padding: 0 8px 4px;
-  font-size: .75rem;
-  font-weight: 700;
-  letter-spacing: .08em;
+  font-size: .71rem;
+  font-weight: 660;
+  letter-spacing: .065em;
   text-transform: uppercase;
   color: var(--coast-ink);
 }
@@ -172,9 +172,9 @@ body.wide #page { padding-bottom: 24px; }
 .page-head h1 {
   margin: 0;
   font-size: 2.75rem;
-  font-weight: 700;
+  font-weight: 650;
+  letter-spacing: -.034em;
   line-height: 1.1;
-  letter-spacing: -.01em;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
@@ -228,7 +228,8 @@ body.wide .page-intro { max-width: 96ch; }
 .card-head h2, .card-head h3 {
   margin: 0;
   font-size: 1.5rem;
-  font-weight: 700;
+  font-weight: 650;
+  letter-spacing: -.034em;
   line-height: 1.2;
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -402,7 +403,7 @@ p.inline-notice { margin: 0 0 6px; }
 .note, .field .hint {
   display: block;
   font-size: .84375rem;
-  font-style: italic;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-soft);
   text-wrap: pretty;
 }

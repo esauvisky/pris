@@ -36,49 +36,49 @@ colors:
   accent: "#1668a8"
 typography:
   page-title:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "2.75rem"
     fontWeight: 700
     lineHeight: 1.1
     letterSpacing: "-0.01em"
   section:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "1.5rem"
     fontWeight: 700
     lineHeight: 1.2
   lede:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "1.0625rem"
     fontWeight: 400
     lineHeight: 1.5
   text:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "0.9375rem"
     fontWeight: 400
     lineHeight: 1.5
     fontFeature: "tnum"
   name:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "0.9375rem"
     fontWeight: 600
     lineHeight: 1.5
   note:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "0.84375rem"
     fontWeight: 400
     lineHeight: 1.5
   control:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "0.875rem"
     fontWeight: 600
     lineHeight: 1.2
   group-label:
-    fontFamily: "Source Sans 3, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Geist, Segoe UI, system-ui, sans-serif"
     fontSize: "0.75rem"
     fontWeight: 700
     letterSpacing: "0.08em"
   mono:
-    fontFamily: "ui-monospace, SF Mono, JetBrains Mono, Menlo, Consolas, monospace"
+    fontFamily: "Geist Mono, ui-monospace, SF Mono, JetBrains Mono, Menlo, Consolas, monospace"
     fontSize: "0.8125rem"
     fontWeight: 400
     lineHeight: 1.6
@@ -243,12 +243,12 @@ The panel is a tool for an owner who has forgotten what each option does. It is 
 - Full-width bands, white for what the thing needs and three blues that deepen with optionality.
 - Magenta appears only where the admin has something to do.
 - State is drawn as a dot or a mark: green running, amber on but not running, hollow ring off.
-- One family, Source Sans 3: upright names, slanted explanations, tabular figures.
+- Geist for UI and reading, Geist Mono for code. Use tabular figures for times and counts.
 - Flat surfaces separated by rules; shadows only under the two things that float.
 
 ## The Chat
 
-The chat is the same chart. Its rail holds New chat, the channel filters, the favorites and new replies filters and the conversations in folding sections under group labels (a chevron, the count), with the open one inked in and a star on each; a fork's title starts with a branch mark, and the model line's bar links the other end of a fork beside it (on a phone the branch alone); a new reply is an accent dot, "new reply" and a bold title (a working row has no room for the words: its pulsing dot takes the accent), and on touch that row swipes to either side off "Mark as read" (accent ground once far enough); the foot has the Auto / Light / Dark switch, the text size under it (Smaller / Text 100% / Larger, drawn as a second segmented row), the person's name and the links (Copy link, Favorite, Link Telegram, Browser, Admin, and Shortcuts where the pointer is fine). Nothing floats over the page. On a wide screen the rail's edge drags from 220 to 520px (at most 45% of the window), as the workbench's dividers do: a column-resize cursor, a 2px line under the pointer, in ink while dragged or focused from the keyboard, arrow keys step 16px (also right after a click), double-click resets. The drawer of a narrow screen keeps its own width. On a short screen (640px, as with the keyboard up) the rail or drawer scrolls as a whole, the list keeping some rows.
+The chat is the same chart. Its rail holds New chat, a shield-marked Admin panel button for admins, the channel filters, the favorites and new replies filters and the conversations in folding sections under group labels (a chevron, the count), with the open one inked in and a star on each; a fork's title starts with a branch mark, and the model line's bar links the other end of a fork beside it (on a phone the branch alone); a new reply is an accent dot, "new reply" and a bold title (a working row has no room for the words: its pulsing dot takes the accent), and on touch that row swipes to either side off "Mark as read" (accent ground once far enough); the foot has the Auto / Light / Dark switch, the text size under it (Smaller / Text 100% / Larger, drawn as a second segmented row), the person's name and the links (Copy link, Favorite, Link Telegram, Browser, Admin, and Shortcuts where the pointer is fine). Nothing floats over the page. On a wide screen the rail's edge drags from 220 to 520px (at most 45% of the window), as the workbench's dividers do: a column-resize cursor, a 2px line under the pointer, in ink while dragged or focused from the keyboard, arrow keys step 16px (also right after a click), double-click resets. The drawer of a narrow screen keeps its own width. On a short screen (640px, as with the keyboard up) the rail or drawer scrolls as a whole, the list keeping some rows.
 
 - **Subagents in the rail:** under their conversation, indented behind a coast-line rule, one step smaller than its title; a pulsing dot and ink while at work, coast ink once ended. The agents of a workflow run stand one step further in.
 - **Turn:** a 6px panel with a 1px rule. What was asked lies on the shallow tint (`d1`) as the panel's head, its markdown drawn with line breaks kept and `<name>` as typed; the answer is on the surface colour below it.
@@ -323,9 +323,11 @@ A printed chart's inks: navy on paper white, a buff land mass, three soundings o
 
 ## Typography
 
-**Display Font:** Source Sans 3 (variable, weights 200 to 900, self-hosted, SIL OFL; fallback Segoe UI, system-ui, sans-serif)
-**Body Font:** Source Sans 3, the same family
-**Label/Mono Font:** the system monospace stack (ui-monospace, SF Mono, JetBrains Mono, Menlo, Consolas) for file names, model ids, tokens, code, diffs and logs
+The lowercase pris wordmark pairs a hollow four-point star with drawn lettering. The admin header adds a contrasting shield badge.
+
+**Display Font:** Geist (variable, weights 100 to 900, self-hosted, SIL OFL; fallback Segoe UI, system-ui, sans-serif)
+**Body Font:** Geist, the same family
+**Label/Mono Font:** Geist Mono (self-hosted, SIL OFL; fallback ui-monospace, SF Mono, JetBrains Mono, Menlo, Consolas) for file names, model ids, tokens, code, diffs and logs
 
 **Character:** One humanist sans does every job. Its upright cut is the voice that names; its true italic is the voice that explains. Figures are tabular everywhere. The panel's root size is fixed at 16px: a tool is read at one size. The chat's is 16px until the person picks one from 13 to 18px for the device, and every size in rem follows.
 

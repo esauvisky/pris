@@ -4746,6 +4746,7 @@ async function loadMeta() {
   const meta = await r.json();
   document.title = `${meta.title} ✦`;
   document.getElementById("sr-title").textContent = meta.title;
+  body.classList.toggle("custom-title", meta.title.toLowerCase() !== "pris");
   document.getElementById("intro-title").textContent = meta.title;
   for (const name of document.querySelectorAll(".brand-name")) name.textContent = meta.title;
   inboxUrl = meta.admin_url !== null ? `${meta.admin_url.replace(/\/+$/, "")}/admin#inbox` : null;
