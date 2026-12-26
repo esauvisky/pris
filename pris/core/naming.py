@@ -16,6 +16,7 @@ TITLE_MAX_CHARS = 80
 
 # Running title writers: the event loop keeps only weak references to tasks.
 _TASKS: set[asyncio.Task] = set()
+AWAITING_TITLE: set[str] = set()
 
 
 def due(count: int) -> bool:
@@ -45,6 +46,9 @@ def on_message(cfg: Config, conversation_id: str) -> None:
         return
     task = asyncio.create_task(_retitle(cfg, conversation_id, first=count == 1))
     _TASKS.add(task)
+    if count == 1:
+        AWAITING_TITLE.add(conversation_id)
+        task.add_done_callback(lambda _: AWAITING_TITLE.remove(conversation_id))
     task.add_done_callback(_finished)
 
 

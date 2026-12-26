@@ -50,6 +50,7 @@ html { overscroll-behavior-y: contain; }
 }
 #history button[aria-current="true"] { background: var(--ink); color: var(--white); }
 #history .t { font-weight: 490; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#history button[data-awaiting-title] .t { -webkit-line-clamp: 1; white-space: pre-line; }
 #history button[aria-current="true"] .t { font-weight: 600; }
 #history .d { font-size: .75rem; font-variant-numeric: tabular-nums; color: var(--coast-ink); }
 #history .history-group { padding: 10px 8px 4px; font-size: .71rem; font-weight: 660; letter-spacing: .065em; text-transform: uppercase; color: var(--muted); }

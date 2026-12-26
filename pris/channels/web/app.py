@@ -20,7 +20,7 @@ from pris.channels.web.auth import current_admin, install_admin_auth
 from pris.channels.web.bridge import install_bridge_routes
 from pris.channels.web.identity import WebIdentity, install_identity_routes, require_session
 from pris.channels.web.pages import STATIC, page
-from pris.core import db, decision, deep_search, push, status, workflows
+from pris.core import db, decision, deep_search, naming, push, status, workflows
 from pris.core.commands import COMMAND_HINTS, RESUME_EFFORT, active_model, commands_for, execute_command, model_choices, parse_command
 from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
@@ -425,6 +425,7 @@ def _with_state(rows: list[dict]) -> list[dict]:
             "question": _rail_question(asked),
             "waiting_since": asked[0]["created_at"] if asked else None,
             "activity": activity,
+            "awaiting_title": row["id"] in naming.AWAITING_TITLE,
             "fork": row["id"] in forked,
             "agents": agents.get(row["id"], []),
         }

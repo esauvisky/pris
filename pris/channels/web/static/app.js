@@ -4753,6 +4753,7 @@ function railRow(c, old) {
   b.dataset.id = c.id;
   b.dataset.focus = `row:${c.id}`;
   b.dataset.state = c.state;
+  if (c.awaiting_title) b.dataset.awaitingTitle = "";
   b.title = new Date(c.last_activity_at * 1000).toLocaleString();
   const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
   // A copy stays told apart after the model or the person renames it.
