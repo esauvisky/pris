@@ -1,5 +1,5 @@
 """Decides whether an owner approved a request. Everything it trusts is in this process or in the local
-configuration: nothing Pris sends can approve, only a signature or a tap that is checked here."""
+configuration: nothing Pris sends can approve, only a passkey signature that is checked here."""
 import asyncio
 import secrets
 import time
@@ -22,15 +22,13 @@ class Refused(Exception):
 @dataclass(frozen=True)
 class Decision:
     outcome: str  # approved, denied, expired, cancelled
-    via: str  # telegram, web, system
+    via: str  # web, system
 
 
 @dataclass
 class Pending:
     owner: Person
     challenge: bytes = field(default_factory=lambda: secrets.token_bytes(32))
-    # Names the request on the Telegram buttons, so that a button cannot be made up from a request id.
-    token: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     deadline: float = field(default_factory=lambda: time.monotonic() + APPROVAL_SECONDS)
     expires_at: float = field(default_factory=lambda: time.time() + APPROVAL_SECONDS)
     decided: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
@@ -64,13 +62,6 @@ class Approvals:
         if pending is None or pending.decided.done() or time.monotonic() >= pending.deadline:
             raise Refused("this request is no longer open")
         return pending
-
-    def telegram(self, token: str, telegram_id: int, approve: bool) -> None:
-        request_id = next((rid for rid, p in self._pending.items() if p.token == token), "")
-        pending = self._answerable(request_id)
-        if telegram_id != pending.owner.telegram_id:
-            raise Refused("only the owner can answer this")
-        pending.decided.set_result(Decision("approved" if approve else "denied", "telegram"))
 
     def passkey(self, request_id: str, credential: dict[str, Any]) -> None:
         pending = self._answerable(request_id)

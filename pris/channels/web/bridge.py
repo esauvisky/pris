@@ -1,6 +1,7 @@
 """HTTP for the bridge: what a helper calls with its token, and what the owner's page calls with its session."""
 import asyncio
 import json
+import logging
 import secrets
 import time
 from typing import Any
@@ -12,8 +13,17 @@ from pris.core import bridge, db
 from pris.core.config import load_config
 from pris.core.runtime import notify_conversation
 
+log = logging.getLogger("pris.bridge")
+
 POLL_SECONDS = 25.0
 _LOOK_SECONDS = 0.2
+_tasks: set[asyncio.Task] = set()  # messages to owners on their way
+
+
+def _told(task: asyncio.Task) -> None:
+    _tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        log.error("Telling an owner of an approval failed", exc_info=task.exception())
 
 
 def _helper(request: Request) -> str:
@@ -69,6 +79,11 @@ def install_bridge_routes(app: FastAPI) -> None:
         if conversation_id is None:
             raise HTTPException(409, "the request is closed")
         notify_conversation(conversation_id)
+        if body["status"] == "pending":
+            # In the background: the helper does not wait for Telegram.
+            task = asyncio.create_task(bridge.tell_owner(request_id))
+            _tasks.add(task)
+            task.add_done_callback(_told)
 
     @app.get("/api/bridge/requests")
     def requests(ident: WebIdentity = Depends(require_session)) -> list[dict]:

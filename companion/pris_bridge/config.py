@@ -23,7 +23,6 @@ class Passkey:
 class Person:
     name: str
     pris_user_id: str
-    telegram_id: int
     passkeys: tuple[Passkey, ...]
 
 
@@ -49,7 +48,6 @@ class Config:
     url: str  # also the origin passkeys sign for
     host: str
     token: str
-    bot_token: str
     people: dict[str, Person]
     actions: dict[str, ActionUse]
 
@@ -60,19 +58,16 @@ def _keys(where: str, spec: dict[str, Any], *names: str) -> None:
 
 
 def parse(raw: dict[str, Any], source_types: dict, action_types: dict[str, Action]) -> Config:
-    _keys("config", raw, "pris", "telegram", "people", "sources", "actions")
+    _keys("config", raw, "pris", "people", "sources", "actions")
     _keys("pris", raw["pris"], "url", "token")
-    _keys("telegram", raw["telegram"], "bot_token")
     url = urlsplit(raw["pris"]["url"])
     if url.scheme != "https" or f"https://{url.netloc}" != raw["pris"]["url"]:
         raise ValueError("pris.url must be https://<host> with nothing after it")
 
     people = {}
     for name, spec in raw["people"].items():
-        _keys(f"people.{name}", spec, "pris_user_id", "telegram_id", "passkeys")
-        people[name] = Person(
-            name, spec["pris_user_id"], int(spec["telegram_id"]), tuple(Passkey(**key) for key in spec["passkeys"]),
-        )
+        _keys(f"people.{name}", spec, "pris_user_id", "passkeys")
+        people[name] = Person(name, spec["pris_user_id"], tuple(Passkey(**key) for key in spec["passkeys"]))
     source_owner = {}
     sources = {}
     for name, spec in raw["sources"].items():
@@ -95,7 +90,7 @@ def parse(raw: dict[str, Any], source_types: dict, action_types: dict[str, Actio
             secrets[slot] = SecretUse(use["source"], sources[use["source"]], use["ref"], use["label"])
         requesters = frozenset(people[person].pris_user_id for person in spec["requesters"])
         actions[name] = ActionUse(name, action, owner, requesters, secrets)
-    return Config(raw["pris"]["url"], url.hostname, raw["pris"]["token"], raw["telegram"]["bot_token"], people, actions)
+    return Config(raw["pris"]["url"], url.hostname, raw["pris"]["token"], people, actions)
 
 
 def read_raw(path: Path = CONFIG_PATH) -> dict[str, Any]:

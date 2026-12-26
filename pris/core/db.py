@@ -153,7 +153,7 @@ CREATE TABLE IF NOT EXISTS bridge_requests (
     created_at        REAL NOT NULL,
     expires_at        REAL,
     decided_at        REAL,
-    decided_via       TEXT,           -- telegram | web | system
+    decided_via       TEXT,           -- web | system
     finished_at       REAL,
     summary           TEXT,
     data              TEXT            -- JSON

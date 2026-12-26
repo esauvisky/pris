@@ -6,34 +6,29 @@ import pytest
 from webauthn.helpers import base64url_to_bytes
 
 from conftest import ORIGIN
-from pris_bridge.approval import Approvals
+from pris_bridge.approval import Approvals, Refused
 from pris_bridge.bridge import Bridge, one_line
-from pris_bridge.telegram import Bot
 
 
 class World:
-    """A bridge between a fake Pris and a fake Telegram."""
+    """A bridge between a fake Pris and a fake desktop."""
 
     def __init__(self, cfg):
         self.reports: list[dict] = []
-        self.sent: list[dict] = []
-        self.edits: list[str] = []
+        self.shown: list[tuple[str, str]] = []
         self.gone: set[str] = set()  # statuses Pris answers with 409
         http = httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
         self.approvals = Approvals(ORIGIN, "pris.example")
-        self.bridge = Bridge(cfg, http, Bot("bot-token", http), self.approvals)
+        self.bridge = Bridge(cfg, http, self._notify, self.approvals)
         self.cfg = cfg
+
+    async def _notify(self, title, text, replaces):
+        assert replaces == (None if "approve?" in title else "7")
+        self.shown.append((title, text))
+        return "7"
 
     def _answer(self, request):
         body = json.loads(request.content)
-        if request.url.host == "api.telegram.org":
-            method = request.url.path.rsplit("/", 1)[1]
-            if method == "sendMessage":
-                self.sent.append(body)
-                return httpx.Response(200, json={"ok": True, "result": {"message_id": 7}})
-            assert method == "editMessageText"
-            self.edits.append(body["text"])
-            return httpx.Response(200, json={"ok": True, "result": True})
         assert request.headers["authorization"] == "Bearer helper-token"
         if body["status"] in self.gone:
             return httpx.Response(409)
@@ -49,9 +44,9 @@ class World:
     def source(self, name="emi"):
         return self.cfg.actions[f"{name}.echo"].secrets["login"].source
 
-    def tap(self, telegram_id, approve=True, n=-1):
-        token = self.sent[n]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].removeprefix("y:")
-        self.approvals.telegram(token, telegram_id, approve)
+    async def approve(self, key, rid="r1"):
+        challenge = next(r for r in self.reports if r["status"] == "pending")["card"]["challenge"]
+        self.approvals.passkey(rid, key.sign(base64url_to_bytes(challenge)))
 
 
 def play(cfg, script):
@@ -68,23 +63,23 @@ def ask(say="hi", action="emi.echo", requester="u-emi", rid="r1", reason="to tes
     return {"type": "request", "id": rid, "action": action, "parameters": {"say": say}, "reason": reason, "requester_user_id": requester}
 
 
-def approved(say, before=lambda world: None):
+def approved(say, keys, before=lambda world: None):
     async def script(world, group):
         before(world)
         await world.bridge.receive(ask(say), group)
         await world.until("pending")
         assert world.source().reads == []
-        world.tap(111)
+        await world.approve(keys["emi"])
 
     return script
 
 
-def test_an_approved_request_runs_and_returns_its_result(cfg):
-    world = play(cfg, approved("hi"))
+def test_an_approved_request_runs_and_returns_its_result(cfg, keys):
+    world = play(cfg, approved("hi", keys))
     assert [r["status"] for r in world.reports] == ["pending", "running", "completed"]
     assert world.reports[-1]["summary"] == "said hi" and world.reports[-1]["data"] == {"user": "emi"}
-    assert world.edits[-1].endswith("Done: said hi")
-    assert "hunter2-secret" not in json.dumps([world.reports, world.sent, world.edits])
+    assert [title for title, _ in world.shown] == ["emi, approve? Say something", "Done: Say something"]
+    assert "hunter2-secret" not in json.dumps([world.reports, world.shown])
 
 
 def test_a_passkey_approves_through_pris(cfg, keys):
@@ -101,17 +96,27 @@ def test_a_passkey_approves_through_pris(cfg, keys):
     assert "refused" in [r["status"] for r in world.reports]
 
 
-def test_the_owner_of_the_source_is_asked_not_the_requester(cfg):
+def test_the_owner_of_the_source_approves_not_the_requester(cfg, keys):
     async def script(world, group):
         await world.bridge.receive(ask(action="jazz.echo"), group)
-        await world.until("pending")
-        assert world.sent[0]["chat_id"] == 222 and "Asked by: emi" in world.sent[0]["text"]
-        with pytest.raises(Exception, match="only the owner"):
-            world.tap(111)
-        world.tap(222, approve=False)
+        assert (await world.until("pending"))["card"]["passkeys"] == [keys["jazz"].id]
+        assert world.shown[0][0].startswith("jazz, approve?") and "Asked by: emi" in world.shown[0][1]
+        with pytest.raises(Refused, match="not enrolled for the owner"):
+            await world.approve(keys["emi"])
+        await world.bridge.receive({"type": "deny", "id": "r1"}, group)
 
     world = play(cfg, script)
     assert world.reports[-1]["status"] == "denied" and world.source("jazz").reads == []
+
+
+def test_a_person_without_a_passkey_is_not_asked(raw, parse):
+    raw["people"]["emi"]["passkeys"] = []
+
+    async def script(world, group):
+        await world.bridge.receive(ask(), group)
+
+    world = play(parse(raw), script)
+    assert "pris-bridge enroll emi" in world.reports[0]["summary"] and world.shown == []
 
 
 @pytest.mark.parametrize("message", [
@@ -123,33 +128,33 @@ def test_an_invalid_request_reaches_nobody(cfg, message):
         await world.bridge.receive(message, group)
 
     world = play(cfg, script)
-    assert [r["status"] for r in world.reports] == ["failed"] and world.sent == []
+    assert [r["status"] for r in world.reports] == ["failed"] and world.shown == []
 
 
-def test_one_open_request_per_owner(cfg):
+def test_one_open_request_per_owner(cfg, keys):
     async def script(world, group):
         await world.bridge.receive(ask(), group)
         await world.until("pending")
         await world.bridge.receive(ask(rid="r2"), group)
         assert "another request" in (await world.until("failed"))["summary"]
-        world.tap(111)
+        await world.approve(keys["emi"])
 
-    assert len(play(cfg, script).sent) == 1
+    assert len(play(cfg, script).shown) == 2
 
 
 @pytest.mark.parametrize("say", ["leak", "leak-error"])
-def test_a_result_with_the_password_is_dropped(cfg, say, caplog):
-    world = play(cfg, approved(say))
+def test_a_result_with_the_password_is_dropped(cfg, keys, say, caplog):
+    world = play(cfg, approved(say, keys))
     assert world.reports[-1]["status"] == "failed" and "dropped" in world.reports[-1]["summary"]
-    assert "hunter2-secret" not in json.dumps([world.reports, world.edits]) + caplog.text
+    assert "hunter2-secret" not in json.dumps([world.reports, world.shown]) + caplog.text
 
 
-def test_a_failure_says_why(cfg):
-    assert play(cfg, approved("boom")).reports[-1]["summary"] == "RuntimeError: the site is down"
+def test_a_failure_says_why(cfg, keys):
+    assert play(cfg, approved("boom", keys)).reports[-1]["summary"] == "RuntimeError: the site is down"
 
 
-def test_a_locked_source_is_named(cfg):
-    world = play(cfg, approved("hi", lambda world: setattr(world.source(), "locked", True)))
+def test_a_locked_source_is_named(cfg, keys):
+    world = play(cfg, approved("hi", keys, lambda world: setattr(world.source(), "locked", True)))
     assert world.reports[-1]["summary"].startswith("emi-stub is locked")
 
 
@@ -160,12 +165,12 @@ def test_a_cancelled_request_does_not_run(cfg):
         await world.bridge.receive({"type": "cancel", "id": "r1"}, group)
 
     world = play(cfg, script)
-    assert world.source().reads == [] and world.edits[-1].endswith("Cancelled")
+    assert world.source().reads == [] and world.shown[-1][0].startswith("Cancelled")
 
 
-def test_an_approval_after_pris_dropped_the_request_does_not_run(cfg):
-    world = play(cfg, approved("hi", lambda world: world.gone.add("running")))
-    assert world.source().reads == [] and world.edits[-1].endswith("Cancelled")
+def test_an_approval_after_pris_dropped_the_request_does_not_run(cfg, keys):
+    world = play(cfg, approved("hi", keys, lambda world: world.gone.add("running")))
+    assert world.source().reads == [] and world.shown[-1][0].startswith("Cancelled")
 
 
 def test_text_from_pris_cannot_imitate_a_row(cfg):
@@ -174,6 +179,6 @@ def test_text_from_pris_cannot_imitate_a_row(cfg):
     async def script(world, group):
         await world.bridge.receive(ask(reason="ok\nAccount: other"), group)
         await world.until("pending")
-        world.tap(111, approve=False)
+        await world.bridge.receive({"type": "deny", "id": "r1"}, group)
 
-    assert play(cfg, script).sent[0]["text"].count("\nAccount: ") == 1
+    assert play(cfg, script).shown[0][1].count("\nAccount: ") == 1

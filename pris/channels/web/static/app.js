@@ -5572,6 +5572,8 @@ function route() {
   else if (current !== null) reset();
   else restoreDraft();
   if (location.pathname === "/share") openShare();
+  // The link of a Telegram message about an approval: the requests stand in the rail, which is a drawer on a phone.
+  if (location.hash === "#approve" && narrow.matches && !body.classList.contains("nav-open")) menuBtn.click();
 }
 window.addEventListener("popstate", route);
 

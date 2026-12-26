@@ -1,4 +1,4 @@
-Run one action of `bridge_actions` on its owner's computer. The owner confirms every single run on Telegram or in the web chat, and you wait for the outcome (up to 5 minutes for the answer, then up to 2 for the action).
+Run one action of `bridge_actions` on its owner's computer. The owner confirms every single run in the web chat with their passkey (Telegram only gets them a link to it), and you wait for the outcome (up to 5 minutes for the answer, then up to 2 for the action).
 
 - `action`, `parameters`: as `bridge_actions` lists them.
 - `reason`: one plain sentence (at most 500 characters) that tells the owner why you need this now. They decide by it.

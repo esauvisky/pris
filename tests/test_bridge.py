@@ -1,8 +1,11 @@
 """Actions on a person's own computer: who may ask, who may answer, and that this side only relays."""
 import asyncio
+import dataclasses
 import json
+import types
 import uuid
 
+import httpx
 import pytest
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -141,7 +144,7 @@ def test_a_closed_request_takes_no_more_reports(helper, admin):
     assert helper.report(rid, "running", via="web") == 409
     helper.report(rid, "pending", card=CARD)
     bridge.cancel(rid, "x")
-    assert helper.report(rid, "running", via="telegram") == 409
+    assert helper.report(rid, "running", via="web") == 409
     assert helper.report(rid, "completed", summary="late") == 409
     helper.next()
     assert helper.next().json() == {"type": "cancel", "id": rid}
@@ -184,7 +187,7 @@ def test_the_tool_returns_the_result(helper, admin, monkeypatch):
 
     def during(rid):
         helper.report(rid, "pending", card=CARD)
-        helper.report(rid, "running", via="telegram")
+        helper.report(rid, "running", via="web")
         helper.report(rid, "completed", summary="Delivered", data={})
 
     assert "Delivered" in _run(admin, during, monkeypatch)
@@ -195,7 +198,7 @@ def test_the_tool_says_why_nothing_came_back(helper, admin, monkeypatch):
 
     def deny(rid):
         helper.report(rid, "pending", card=CARD)
-        helper.report(rid, "denied", via="telegram")
+        helper.report(rid, "denied", via="web")
 
     with pytest.raises(ToolError, match="denied"):
         _run(admin, deny, monkeypatch)
@@ -255,3 +258,48 @@ def test_saving_the_mask_keeps_a_token(admin_client):
                     {"a": {"token": "c" * 32}, "b": {"token": "c" * 32}}):
         assert admin_client.put("/api/admin/config", json={"bridge": {"enabled": True, "helpers": helpers}}).status_code == 400
     assert TOKENS["laptop"] in load_config().secret_values()
+
+
+def _tell(rid, monkeypatch, status=200) -> list[tuple[str, dict]]:
+    """Runs tell_owner against a stand-in for Telegram and returns what it sent."""
+    sent = []
+
+    def answer(request):
+        sent.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(status, json={})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(bridge.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(answer), **kw))
+    cfg = dataclasses.replace(load_config(), telegram=types.SimpleNamespace(bot_token="123:bot"),
+                              web=dataclasses.replace(load_config().web, url="https://pris.example/"))
+    monkeypatch.setattr(bridge, "load_config", lambda: cfg)
+    asyncio.run(bridge.tell_owner(rid))
+    return sent
+
+
+def test_the_owner_gets_a_link_and_no_button_that_approves(helper, admin, member, monkeypatch):
+    helper.advertise(member, [admin])
+    rid = _ask(admin)
+    helper.report(rid, "pending", card=CARD)
+    [(_, message)] = _tell(rid, monkeypatch)
+    assert message["chat_id"] == member.telegram_id and "Website: Shop" in message["text"] and "Reason: to know" in message["text"]
+    assert message["reply_markup"]["inline_keyboard"] == [[{"text": "Review", "url": "https://pris.example/#approve"}]]
+
+
+def test_the_link_goes_to_the_topic_that_asked_and_not_to_an_open_page(helper, admin, monkeypatch):
+    helper.advertise(admin, [admin])
+    rid = _ask(admin)
+    helper.report(rid, "pending", card=CARD)
+    monkeypatch.setattr(db, "chat_key_for_conversation", lambda _: "111:42")
+    [(_, message)] = _tell(rid, monkeypatch)
+    assert (message["chat_id"], message["message_thread_id"]) == ("111", 42)
+    monkeypatch.setattr(bridge.push, "on_screen", lambda _: True)
+    assert _tell(rid, monkeypatch) == []
+
+
+def test_a_refused_telegram_message_is_logged_without_the_token(helper, admin, monkeypatch, caplog):
+    helper.advertise(admin, [admin])
+    rid = _ask(admin)
+    helper.report(rid, "pending", card=CARD)
+    _tell(rid, monkeypatch, status=403)
+    assert "Could not tell Ana" in caplog.text and "123:bot" not in "".join(r.getMessage() for r in caplog.records if r.name == "pris.bridge")

@@ -2,12 +2,17 @@
 of the action and runs it. This side asks, relays and shows. It cannot approve: the helper checks each approval with
 keys that are not on this server."""
 import json
+import logging
 import secrets
 import time
 import uuid
 
-from pris.core import db, users
+import httpx
+
+from pris.core import db, push, users
 from pris.core.config import Config, load_config
+
+log = logging.getLogger("pris.bridge")
 
 PROTOCOL = 1
 ONLINE_SECONDS = 60
@@ -114,6 +119,50 @@ def view(row: dict) -> dict:
         "owner_user_id": row["owner_user_id"], "conversation_id": row["conversation_id"], "expires_at": row["expires_at"],
         "challenge": row["card"]["challenge"], "passkeys": row["card"]["passkeys"],
     }
+
+
+async def tell_owner(request_id: str) -> None:
+    """Sends the owner a Telegram message with a link to the page where they can approve. It has no button that
+    approves: a tap reaches this server, which must not be able to answer for them."""
+    row, cfg = db.get_bridge_request(request_id), load_config()
+    # Telegram and an account's Telegram id are optional: without them the owner finds the request on the page.
+    if cfg.telegram is None:
+        return
+    owner = users.get_user(row["owner_user_id"])
+    if owner.telegram_id is None:
+        return
+    own = db.get_conversation(row["conversation_id"])["user_id"] == owner.id
+    # They have its card in front of them.
+    if own and push.on_screen(row["conversation_id"]):
+        return
+    ask = view(row)
+    message: dict = {
+        "chat_id": owner.telegram_id,
+        "text": "\n".join([
+            f"Approval needed: {ask['title']}", "", *(f"{r['label']}: {r['value']}" for r in ask["rows"]),
+            f"Asked by: {ask['requester']}", f"Reason: {ask['reason']}", "", "Expires in 5 minutes.",
+        ]),
+    }
+    chat_key = db.chat_key_for_conversation(row["conversation_id"]) if own else None
+    # The topic it was asked in; a web conversation has none.
+    if chat_key is not None and not chat_key.startswith("web:"):
+        chat_id, _, topic_id = chat_key.partition(":")
+        message["chat_id"] = chat_id
+        if topic_id:
+            message["message_thread_id"] = int(topic_id)
+    # web.url is optional: without it the message has no link.
+    if cfg.web.url is not None:
+        message["reply_markup"] = {"inline_keyboard": [[{"text": "Review", "url": cfg.web.url.rstrip("/") + "/#approve"}]]}
+    token = cfg.telegram.bot_token
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        try:
+            r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=message)
+        except httpx.RequestError as e:
+            # The request in the error has the bot token in its address.
+            log.error("Could not tell %s of an approval (%s): %s", owner.name, type(e).__name__, str(e).replace(token, "<redacted>"))
+            return
+    if not r.is_success:
+        log.error("Could not tell %s of an approval (HTTP %s): %s", owner.name, r.status_code, r.text[:500])
 
 
 def _update_event(row: dict) -> dict:

@@ -4,6 +4,7 @@ import logging
 import time
 import traceback
 import unicodedata
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -13,7 +14,6 @@ from webauthn.helpers import bytes_to_base64url
 from pris_bridge.approval import Approvals, Refused
 from pris_bridge.config import ActionUse, Config
 from pris_bridge.parts import Locked, Result, Secret
-from pris_bridge.telegram import Bot, TelegramError
 
 log = logging.getLogger("pris_bridge")
 PROTOCOL = 1
@@ -40,10 +40,11 @@ class Withdrawn(Exception):
 
 
 class Bridge:
-    def __init__(self, cfg: Config, http: httpx.AsyncClient, bot: Bot, approvals: Approvals) -> None:
+    def __init__(self, cfg: Config, http: httpx.AsyncClient, notify: Callable[[str, str, str | None], Awaitable[str]],
+                 approvals: Approvals) -> None:
         self.cfg = cfg
         self.http = http
-        self.bot = bot
+        self.notify = notify  # desktop.notify
         self.approvals = approvals
         self.session = ""
         self.requests: dict[str, asyncio.Task] = {}
@@ -58,7 +59,6 @@ class Bridge:
 
     async def run(self) -> None:
         async with asyncio.TaskGroup() as group:
-            group.create_task(self.bot.listen(self.approvals.telegram))
             group.create_task(self._poll(group))
 
     async def _poll(self, group: asyncio.TaskGroup) -> None:
@@ -140,6 +140,8 @@ class Bridge:
             jsonschema.validate(message["parameters"], use.action.parameters)
         except jsonschema.ValidationError as e:
             raise Refused(f"invalid parameters: {e.message}") from e
+        if not use.owner.passkeys:
+            raise Refused(f"no passkey is enrolled for {use.owner.name}: run pris-bridge enroll {use.owner.name} on the computer")
         if use.owner.name in self.busy:
             raise Refused("another request is waiting for the same person")
         return use
@@ -160,19 +162,20 @@ class Bridge:
             self.busy.discard(use.owner.name)
 
     async def _ask_and_run(self, message: dict[str, Any], use: ActionUse) -> None:
-        request_id, chat = message["id"], use.owner.telegram_id
+        request_id = message["id"]
         rows = [(one_line(k), one_line(v)) for k, v in use.action.rows(message["parameters"])]
         rows += [("Account", f"{secret.label} ({secret.source_name})") for secret in use.secrets.values()]
+        # Shown on this computer, where the server cannot change it: what the owner's page has to match.
         text = "\n".join([
-            use.action.title, "", *(f"{k}: {v}" for k, v in rows),
-            f"Asked by: {self._names[message['requester_user_id']]}", f"Reason, written by Pris: {one_line(message['reason'])}",
+            *(f"{k}: {v}" for k, v in rows), f"Asked by: {self._names[message['requester_user_id']]}",
+            f"Reason, written by Pris: {one_line(message['reason'])}",
         ])
         pending = self.approvals.open(request_id, use.owner)
         waiting = asyncio.create_task(self.approvals.wait(request_id))
-        message_id = None
+        shown = None
         outcome = "Failed"
         try:
-            message_id = await self.bot.ask(chat, f"{text}\n\nExpires in 5 minutes.", pending.token)
+            shown = await self.notify(f"{use.owner.name}, approve? {use.action.title}", text, None)
             await self._report(request_id, "pending", card={
                 "challenge": bytes_to_base64url(pending.challenge), "expires_at": pending.expires_at,
                 "passkeys": [key.id for key in use.owner.passkeys], "title": use.action.title,
@@ -185,25 +188,22 @@ class Bridge:
                 return
             await self._report(request_id, "running", via=decision.via)
             ok, result = await self._run(use, message["parameters"])
-            outcome = f"{'Done' if ok else 'Failed'}: {result.summary}"
+            outcome = "Done" if ok else "Failed"
             await self._report(request_id, "completed" if ok else "failed", summary=result.summary, data=result.data)
-        except asyncio.CancelledError:
-            outcome = "Cancelled"
-            raise
-        except Withdrawn:
+        except (asyncio.CancelledError, Withdrawn):
             outcome = "Cancelled"
             raise
         except Exception as e:
             log.exception("request %s failed", request_id)
-            await self._report(request_id, "failed", summary=f"the helper failed: {type(e).__name__}")
+            await self._report(request_id, "failed", summary=f"the helper failed: {type(e).__name__}: {e}")
         finally:
             waiting.cancel()
-            if message_id is not None:
+            if shown is not None:
                 try:
-                    await self.bot.close(chat, message_id, f"{text}\n\n{outcome[:1000]}")
-                except (ConnectionError, TelegramError) as e:
-                    # The request is over either way, and its buttons no longer work.
-                    log.error("could not update the Telegram message: %s", e)
+                    await self.notify(f"{outcome}: {use.action.title}", text, shown)
+                except RuntimeError as e:
+                    # The request is over either way.
+                    log.error("could not update the notification: %s", e)
 
     async def _run(self, use: ActionUse, parameters: dict[str, Any]) -> tuple[bool, Result]:
         """(whether it worked, what may leave this computer)."""

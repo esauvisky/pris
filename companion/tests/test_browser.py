@@ -55,12 +55,12 @@ def test_a_passkey_made_on_the_local_page_approves_a_request(cfg):
             await cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
                 "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
                 "isUserVerified": True, "automaticPresenceSimulation": True}})
-            person = Person("emi", "u-emi", 111, ())
+            person = Person("emi", "u-emi", ())
             making = asyncio.create_task(create_passkey(cfg, person, page))
             await page.get_by_role("button", name="Create passkey").click()
             key = await asyncio.wait_for(making, 10)
             approvals = Approvals(ORIGIN, "pris.example")
-            pending = approvals.open("r1", Person("emi", "u-emi", 111, (key,)))
+            pending = approvals.open("r1", Person("emi", "u-emi", (key,)))
             from webauthn.helpers import bytes_to_base64url
             approvals.passkey("r1", await page.evaluate(SIGN, [bytes_to_base64url(pending.challenge), key.id]))
             return (await approvals.wait("r1")).outcome

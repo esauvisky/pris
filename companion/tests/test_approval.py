@@ -24,11 +24,6 @@ def test_passkey_approves(cfg, keys):
     assert run(cfg, lambda a, p: a.passkey("r1", keys["emi"].sign(p.challenge))) == Decision("approved", "web")
 
 
-def test_telegram_approves_and_denies(cfg):
-    assert run(cfg, lambda a, p: a.telegram(p.token, 111, True)) == Decision("approved", "telegram")
-    assert run(cfg, lambda a, p: a.telegram(p.token, 111, False)) == Decision("denied", "telegram")
-
-
 @pytest.mark.parametrize("attempt", [
     lambda a, p, k: a.passkey("r1", k["emi"].sign(b"another challenge of 32 bytes...")),
     lambda a, p, k: a.passkey("r1", k["emi"].sign(p.challenge, origin="https://evil.example")),
@@ -38,8 +33,6 @@ def test_telegram_approves_and_denies(cfg):
     lambda a, p, k: a.passkey("r1", k["jazz"].sign(p.challenge) | {"id": k["emi"].id, "rawId": k["emi"].id}),
     lambda a, p, k: a.passkey("r1", {}),
     lambda a, p, k: a.passkey("r2", k["emi"].sign(p.challenge)),
-    lambda a, p, k: a.telegram(p.token, 222, True),
-    lambda a, p, k: a.telegram("r1", 111, True),
 ])
 def test_what_does_not_count_leaves_the_request_open(cfg, keys, attempt):
     def answer(approvals, pending):
@@ -53,11 +46,11 @@ def test_what_does_not_count_leaves_the_request_open(cfg, keys, attempt):
 
 def test_the_first_answer_wins(cfg, keys):
     def answer(approvals, pending):
-        approvals.telegram(pending.token, 111, False)
+        approvals.withdraw("r1", "denied", "web")
         with pytest.raises(Refused):
             approvals.passkey("r1", keys["emi"].sign(pending.challenge))
 
-    assert run(cfg, answer) == Decision("denied", "telegram")
+    assert run(cfg, answer) == Decision("denied", "web")
 
 
 def test_a_signature_is_good_for_one_request_only(cfg, keys):

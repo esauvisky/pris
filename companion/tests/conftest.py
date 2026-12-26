@@ -74,8 +74,8 @@ def keys():
 
 @pytest.fixture
 def raw(keys):
-    def person(name, telegram_id):
-        return {"pris_user_id": f"u-{name}", "telegram_id": telegram_id,
+    def person(name):
+        return {"pris_user_id": f"u-{name}",
                 "passkeys": [{"id": keys[name].id, "public_key": keys[name].public_key}]}
 
     def action(name):
@@ -84,8 +84,7 @@ def raw(keys):
 
     return {
         "pris": {"url": ORIGIN, "token": "helper-token"},
-        "telegram": {"bot_token": "bot-token"},
-        "people": {"emi": person("emi", 111), "jazz": person("jazz", 222)},
+        "people": {"emi": person("emi"), "jazz": person("jazz")},
         "sources": {"emi-stub": {"type": "stub", "owner": "emi"}, "jazz-stub": {"type": "stub", "owner": "jazz"}},
         "actions": {"emi.echo": action("emi"), "jazz.echo": action("jazz")},
     }

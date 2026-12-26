@@ -2873,7 +2873,7 @@ async function renderBridge(seq) {
   );
 
   view.replaceChildren(
-    pageHead("Bridge", "Lets Pris run chosen actions on a person's own computer, such as signing in with a login from their password manager. The person confirms every single use on Telegram or in the web chat. Pris gets the result, never the login.", null, null),
+    pageHead("Bridge", "Lets Pris run chosen actions on a person's own computer, such as signing in with a login from their password manager. The person confirms every single use in the web chat, with a passkey. Pris gets the result, never the login.", null, null),
     form,
     history,
   );

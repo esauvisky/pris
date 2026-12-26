@@ -41,7 +41,6 @@ function askCard(ev) {
   approve.type = "button";
   approve.className = "question-send";
   approve.textContent = "Approve once";
-  approve.disabled = ev.passkeys.length === 0;
   const deny = document.createElement("button");
   deny.type = "button";
   deny.className = "edit-cancel";
@@ -50,8 +49,7 @@ function askCard(ev) {
   const outcome = document.createElement("p");
   outcome.className = "ask-outcome";
   outcome.setAttribute("role", "status");
-  outcome.textContent = approve.disabled ? "No passkey is enrolled. Approve on Telegram." : "";
-  outcome.hidden = !approve.disabled || buttons.hidden;
+  outcome.hidden = true;
 
   const answer = async (send) => {
     approve.disabled = deny.disabled = true;
@@ -59,8 +57,7 @@ function askCard(ev) {
       await send();
       say(outcome, "Sent to the computer.");
     } catch (err) {
-      approve.disabled = ev.passkeys.length === 0;
-      deny.disabled = false;
+      approve.disabled = deny.disabled = false;
       say(outcome, err.message);
     }
   };
