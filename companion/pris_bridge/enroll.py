@@ -1,9 +1,13 @@
 """Creates a passkey for an owner. The page has Pris's address, which a passkey is bound to, but this program answers
 it: nothing is loaded from the server, which could otherwise enroll a key of its own."""
+import contextlib
 import json
 import secrets
+import tempfile
+from collections.abc import AsyncIterator
+from pathlib import Path
 
-from playwright.async_api import Route, async_playwright
+from playwright.async_api import Page, Route, async_playwright
 from webauthn import generate_registration_options, options_to_json, verify_registration_response
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (
@@ -60,10 +64,22 @@ async def create_passkey(cfg: Config, person: Person, page) -> Passkey:
     return Passkey(bytes_to_base64url(verified.credential_id), bytes_to_base64url(verified.credential_public_key))
 
 
+@contextlib.asynccontextmanager
+async def enrollment_page(headless: bool) -> AsyncIterator[Page]:
+    """A page in a Chrome profile that exists only for the enrollment."""
+    with tempfile.TemporaryDirectory(prefix="pris-bridge-") as profile:
+        # A page this program answers has no certificate, and Chrome refuses passkeys there without this setting.
+        preferences = Path(profile) / "Default" / "Preferences"
+        preferences.parent.mkdir()
+        preferences.write_text(json.dumps({"webauthn": {"allow_with_broken_certs": True}}))
+        async with async_playwright() as playwright:
+            context = await playwright.chromium.launch_persistent_context(profile, channel="chrome", headless=headless)
+            try:
+                yield context.pages[0]
+            finally:
+                await context.close()
+
+
 async def enroll(cfg: Config, person: Person) -> Passkey:
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(channel="chrome", headless=False)
-        try:
-            return await create_passkey(cfg, person, await browser.new_page())
-        finally:
-            await browser.close()
+    async with enrollment_page(headless=False) as page:
+        return await create_passkey(cfg, person, page)

@@ -188,7 +188,7 @@ Each account has its own `LPASS_HOME`, which gives it a separate login and agent
 
 A passkey belongs to a web address, here `pris.emi.casa`. If the server delivered the enrolment page, it could enrol a key of its own. So `pris-bridge enroll <owner>` opens Chrome on the computer and answers that address itself, by request interception. The server takes no part, and the public key goes straight into the helper's configuration.
 
-Checked on 2026-12-26 with Chrome's virtual authenticator: Chrome creates the passkey on the intercepted page, and its signature verifies. Enrolment with a real phone or security key is still unverified.
+Checked on 2026-12-26 with Chrome's virtual authenticator: Chrome creates the passkey on the intercepted page, and its signature verifies. Without the virtual authenticator Chrome refuses the page, because it has no certificate, so enrolment uses a temporary Chrome profile with `webauthn.allow_with_broken_certs` on. With it Chrome goes on to ask for a device. Enrolment with a real phone or security key is still unverified.
 
 ## How Later Features Fit
 

@@ -9,7 +9,7 @@ from pris_bridge.actions import demo
 from pris_bridge.approval import Approvals
 from pris_bridge.browser import temporary_page, type_secret
 from pris_bridge.config import Person
-from pris_bridge.enroll import create_passkey
+from pris_bridge.enroll import create_passkey, enrollment_page
 from pris_bridge.parts import Secret
 
 SIGN = """async ([challenge, id]) => {
@@ -45,6 +45,20 @@ def test_a_secret_is_not_typed_into_another_origin():
                 assert await field.input_value() == ""
 
     asyncio.run(go())
+
+
+def test_chrome_asks_for_a_device_on_the_enrollment_page(cfg):
+    """Without a virtual authenticator, which makes Chrome skip its check of the page's certificate."""
+    async def go():
+        async with enrollment_page(headless=True) as page:
+            making = asyncio.create_task(create_passkey(cfg, Person("emi", "u-emi", ()), page))
+            await page.get_by_role("button", name="Create passkey").click()
+            await page.wait_for_timeout(1500)
+            said = await page.locator("#said").inner_text()
+            making.cancel()
+            return said
+
+    assert asyncio.run(go()) == ""
 
 
 def test_a_passkey_made_on_the_local_page_approves_a_request(cfg):
