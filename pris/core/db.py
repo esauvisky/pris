@@ -1401,7 +1401,7 @@ def start_agent(conversation_id: str, task_id: str, kind: str, label: str, agent
     _conn.execute(
         "INSERT INTO conversation_agents (conversation_id, task_id, kind, label, agent_type, agents, state, started_at) "
         "VALUES (?, ?, ?, ?, ?, '{}', 'running', ?) "
-        "ON CONFLICT (conversation_id, task_id) DO UPDATE SET state = 'running', ended_at = NULL",
+        "ON CONFLICT (conversation_id, task_id) DO UPDATE SET state = 'running', started_at = excluded.started_at, ended_at = NULL",
         (conversation_id, task_id, kind, label, agent_type, time.time()),
     )
 
@@ -1446,11 +1446,11 @@ def _agent_row(row: sqlite3.Row) -> dict:
 
 
 def list_agents(conversation_ids: list[str]) -> dict[str, list[dict]]:
-    """The subagents and workflow runs of these conversations, by conversation, in the order they started."""
+    """The subagents and workflow runs of these conversations, by conversation, in the order they first started."""
     out: dict[str, list[dict]] = {}
     for row in _conn.execute(
         "SELECT * FROM conversation_agents WHERE conversation_id IN (SELECT value FROM json_each(?)) "
-        "ORDER BY started_at, rowid",
+        "ORDER BY rowid",
         (json.dumps(conversation_ids),),
     ):
         out.setdefault(row["conversation_id"], []).append(_agent_row(row))

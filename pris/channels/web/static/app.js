@@ -4290,7 +4290,7 @@ function railAgents(c) {
   list(c.id, c.agents, (a) => {
     const what = agentKind(a).join(" · ");
     if (a.kind === "subagent") {
-      li.append(agentRow(`${c.id}/${a.task_id}`, a.label, a.state, what, a.ended_at, () => openSubagent(c.id, a)));
+      li.append(agentRow(`${c.id}/${a.task_id}`, a.label, a.state, what, a.started_at, a.ended_at, () => openSubagent(c.id, a)));
       return;
     }
     // An agent the workflow has yet to start has nothing to show.
@@ -4300,9 +4300,9 @@ function railAgents(c) {
       if (c.id === current) closeNav();
       openConversation(c.id);
     };
-    li.append(agentRow(`${c.id}/${a.task_id}`, `Workflow ${a.label}`, a.state, count, a.ended_at, show));
+    li.append(agentRow(`${c.id}/${a.task_id}`, `Workflow ${a.label}`, a.state, count, a.started_at, a.ended_at, show));
     list(`${c.id}/${a.task_id}`, started, (agent) => {
-      const row = agentRow(`${c.id}/${a.task_id}/${agent.index}`, agent.label, agentState(a, agent), "", null, () => openWorkflowAgent(c.id, a, started, agent));
+      const row = agentRow(`${c.id}/${a.task_id}/${agent.index}`, agent.label, agentState(a, agent), "", null, null, () => openWorkflowAgent(c.id, a, started, agent));
       row.dataset.nested = "";
       li.append(row);
     });
@@ -4320,7 +4320,8 @@ function agentState(run, agent) {
   return run.state !== "running" && agent.state === "running" ? "stopped" : agent.state;
 }
 
-function agentRow(key, label, state, what, ended, open) {
+// `started` is null for an agent of a workflow, whose start is not kept.
+function agentRow(key, label, state, what, started, ended, open) {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "rail-agent";
@@ -4332,7 +4333,9 @@ function agentRow(key, label, state, what, ended, open) {
   t.textContent = label;
   const d = document.createElement("span");
   d.className = "d";
-  d.append([AGENT_STATES[state], what].filter((part) => part !== "").join(" · "));
+  d.append(AGENT_STATES[state]);
+  if (state === "running" && started !== null) d.append(" · ", railTime("clock", started));
+  if (what !== "") d.append(` · ${what}`);
   if (ended !== null) d.append(" · ", railTime("ago", ended));
   b.append(t, d);
   b.onclick = open;
