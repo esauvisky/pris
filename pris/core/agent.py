@@ -643,10 +643,11 @@ async def side_query(
                 await client.interrupt()
 
             interrupter = asyncio.create_task(interrupt())
+            answer = _Answer()
             calls: dict[str, str] = {}  # the main agent's tool calls: id -> name
             try:
                 async for message in client.receive_response():
-                    for event in _browser_events(message, scratch):
+                    for event in map(answer.take, _browser_events(message, scratch)):
                         if event["type"] == "delta":
                             yield event
                         elif event["type"] == "thinking" and event["agent"] is None:
@@ -718,6 +719,28 @@ def _tool_result_images(content: str | list[dict] | None, conversation: Path) ->
         (conversation / "tool-images" / name).write_bytes(base64.b64decode(source["data"]))
         names.append(name)
     return names
+
+
+class _Answer:
+    """Puts the whole answer in a result event. The model can end a turn with several text blocks, and the
+    CLI's result repeats only the last one."""
+
+    def __init__(self) -> None:
+        self._blocks: list[str] = []
+
+    def take(self, event: dict) -> dict:
+        """Takes each event of the main stream in order; returns it, a result with its full text."""
+        if event["type"] == "result":
+            blocks, self._blocks = self._blocks, []
+            # Any other result (an error, a stop) is not the text of these blocks.
+            if blocks and blocks[-1] == event["result"]:
+                return event | {"result": "".join(blocks)}
+        elif event["type"] in ("text", "tool_use", "tool_result", "prompt") and event["agent"] is None:
+            if event["type"] == "text":
+                self._blocks.append(event["text"])
+            else:
+                self._blocks.clear()
+        return event
 
 
 def _browser_events(message, conversation: Path) -> list[dict]:
@@ -1048,6 +1071,7 @@ class Turn:
                 await client.query(_user_message(self.prompt, self.images))
                 self.in_flight = True
                 self.ready.set()
+                answer = _Answer()
                 if self.stopping:
                     await client.interrupt()
                 try:
@@ -1080,7 +1104,7 @@ class Turn:
                         if (isinstance(message, AssistantMessage) and message.parent_tool_use_id is None
                                 and message.model != "<synthetic>"):
                             db.update_turn_profile(self.conversation_id, served_model=message.model)
-                        events = _browser_events(message, self.conversation)
+                        events = [answer.take(event) for event in _browser_events(message, self.conversation)]
                         if not isinstance(message, ResultMessage):
                             for event in events:
                                 if event["type"] == "task" and event["workflow"] is not None:

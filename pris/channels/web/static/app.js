@@ -1829,6 +1829,12 @@ class Turn {
         this.outFiles.push(...ev.files);
         return;
       case "result":
+        // An answer of several text blocks: the result has them all, pendingText only the last. Editing
+        // rewrites a single block, so the whole has no edit button.
+        if (!ev.is_error && ev.result && this.pendingText && ev.result !== this.pendingText && ev.result.endsWith(this.pendingText)) {
+          this.pendingText = ev.result;
+          this.pendingSeq = null;
+        }
         if (ev.continued) {
           this.resultMs += ev.duration_ms;
           this.flushText();

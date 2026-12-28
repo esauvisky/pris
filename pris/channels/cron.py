@@ -177,7 +177,8 @@ async def _run_job(bot: Bot, job: dict, stop_event: asyncio.Event) -> None:
             db.mark_read(conversation_id)
             return
         try:
-            if out.text.strip() not in ("", SILENCE_TOKEN):
+            # A note written before the token does not break the silence.
+            if out.text.strip() and not out.text.rstrip().endswith(SILENCE_TOKEN):
                 await send_answer(bot, chat_id, topic_id, out.text)
             for fp in out.files:
                 await bot.send_document(chat_id=chat_id, message_thread_id=topic_id, document=FSInputFile(str(fp)))

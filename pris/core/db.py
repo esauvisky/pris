@@ -827,7 +827,7 @@ def replace_answer_text(conversation_id: str, seq: int, text: str) -> None:
         if cur.rowcount != 1:
             raise LookupError(f"event {seq} of conversation {conversation_id} has no search row")
         store(seq, event | {"text": text})
-        # The result of a turn repeats the text of its last message: one with no tool call after it.
+        # The result of a turn repeats the texts it ends with: those with no tool call after them.
         for at, later in events[1:]:
             if later["type"] in ("tool_use", "user"):
                 break

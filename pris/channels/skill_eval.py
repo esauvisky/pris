@@ -75,12 +75,9 @@ async def _turn(
 
 
 def parse_grade(text: str, expectations: tuple[str, ...]) -> list[dict]:
-    """The grader's answer: a JSON object (a ```json fence around it is allowed) with one verdict per expectation, in
+    """The grader's answer: a JSON object (text or a ```json fence around it is allowed) with one verdict per expectation, in
     order. ValueError when it is not that."""
-    body = text.strip()
-    if body.startswith("```"):
-        body = body.split("\n", 1)[1].rsplit("```", 1)[0]
-    raw = json.loads(body)
+    raw = json.loads(text[text.index("{"):text.rindex("}") + 1])
     if not isinstance(raw, dict) or "expectations" not in raw or not isinstance(raw["expectations"], list):
         raise ValueError("grader answer must be an object with an 'expectations' list")
     verdicts = raw["expectations"]

@@ -89,6 +89,8 @@ class _Thought:
     text: str
     # Text the agent wrote between tool calls, as opposed to reasoning.
     spoken: bool
+    # Spoken text as the agent wrote it; "" for reasoning.
+    source: str = ""
 
     def footer(self) -> str:
         text = "<br>".join(html.escape(line, quote=False) for line in self.text.splitlines())
@@ -386,7 +388,7 @@ class Progress:
         if self._held is None:
             return
         text = clip(scrub_secrets(self._held, self._secrets).strip(), NARRATION_CHARS)
-        self._entries.append(_Thought(text, spoken=True))
+        self._entries.append(_Thought(text, spoken=True, source=self._held.strip()))
         self._held = None
         self._dirty.set()
 
@@ -627,8 +629,13 @@ class Progress:
         """What the view's entries end as: the answer, in as many messages as it needs, the error of a
         failed turn under it, and under them the folded trail. The last message carries the answer's copy
         buttons and, in a row of their own, `error_buttons`. No messages when there is none of them."""
-        if self._held is not None and self._held.strip() != answer.strip():
+        if self._held is not None and self._held.strip() not in answer:
             self._commit_narration()
+        # An answer of several text blocks: the ones before the last are in the view as narration.
+        last_step = max((i for i, e in enumerate(self._entries) if not isinstance(e, _Thought)), default=-1)
+        self._entries[last_step + 1:] = [
+            e for e in self._entries[last_step + 1:] if not e.spoken or e.source not in answer
+        ]
         self._held = None
         messages = answer_markdown(answer)
         markup, long = copy_blocks(answer)
