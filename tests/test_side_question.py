@@ -219,7 +219,7 @@ def telegram_message(user, chat_id, **fields):
     return types.SimpleNamespace(**{
         "message_id": 501, "text": None, "caption": None, "from_user": types.SimpleNamespace(id=int(user.telegram_id)),
         "chat": types.SimpleNamespace(id=chat_id, type="private"), "is_topic_message": False, "message_thread_id": None,
-        "quote": None, "reply_to_message": None,
+        "quote": None, "reply_to_message": None, "media_group_id": None,
         "answer": lambda text, reply_markup=None: types.SimpleNamespace(text=text),
     } | fields)
 

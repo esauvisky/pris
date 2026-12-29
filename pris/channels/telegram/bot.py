@@ -97,6 +97,10 @@ MAX_CALLBACK_TOKENS = 512
 # into a turn that one of them already follows needs no second collector.
 _collecting: Counter[str] = Counter()
 
+# Telegram sends an album as one message per item, all with the same media_group_id, and its caption only on
+# one of them. A group is held this long after its last item arrives, then handled as one message.
+MEDIA_GROUP_DELAY_SECONDS = 0.6
+
 # Live ask_user Telegram messages: qid -> (chat_id, message_id, question_text), plus in-flight send tasks
 # so edits always wait for the send to finish and never race.
 _question_msgs: dict[str, tuple[int, int, str]] = {}
@@ -347,6 +351,23 @@ def _quoted(msg: Message) -> str:
     return ""
 
 
+def _log_media_group_failure(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.error("Telegram media group handler failed", exc_info=exc)
+
+
+def _tg_message_ids(ev: dict) -> list[int]:
+    """The Telegram message ids a user event came from: every item of an album shares the one event."""
+    if "tg_message_ids" in ev:
+        return ev["tg_message_ids"]
+    if "tg_message_id" in ev:
+        return [ev["tg_message_id"]]
+    return []
+
+
 def _wrap_telegram_prompt(
     chat_type: str,
     user: User,
@@ -577,6 +598,9 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     dp = Dispatcher()
     # aiogram runs every update as its own task; this serializes resolving and starting a chat's conversation.
     chat_locks: dict[str, asyncio.Lock] = {}
+    # Albums still arriving: (chat id, media_group_id) -> their messages, and the task that flushes each.
+    media_groups: dict[tuple[int, str], list[Message]] = {}
+    media_group_tasks: dict[tuple[int, str], asyncio.Task] = {}
     # Short-token table for commands whose "cmd:<command>" exceeds Telegram's 64-byte callback_data limit.
     callback_tokens: dict[str, str] = {}
 
@@ -1221,9 +1245,36 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             if result.status == "linked":
                 await reply_plain(bot, msg, f"linked: {result.user.name}.")
                 return
+        if msg.media_group_id is not None:
+            key = (msg.chat.id, msg.media_group_id)
+            media_groups.setdefault(key, []).append(msg)
+            previous = media_group_tasks.pop(key, None)
+            if previous is not None:
+                previous.cancel()
+            task = asyncio.create_task(_flush_media_group(key, cur_cfg, user))
+            task.add_done_callback(_log_media_group_failure)
+            media_group_tasks[key] = task
+            return
+        await _handle_messages(cur_cfg, user, [msg])
 
+    async def _flush_media_group(key: tuple[int, str], cur_cfg: Config, user: User) -> None:
+        await asyncio.sleep(MEDIA_GROUP_DELAY_SECONDS)
+        media_group_tasks.pop(key, None)
+        msgs = sorted(media_groups.pop(key), key=lambda m: m.message_id)
+        await _handle_messages(cur_cfg, user, msgs)
+
+    async def _handle_messages(cur_cfg: Config, user: User, msgs: list[Message]) -> None:
+        msg = msgs[0]
+        # Text and caption are optional in the Bot API: a bare photo, voice note or file has neither. An album's
+        # caption sits on one of its items and is the message of the whole album.
+        text = ""
+        for m in msgs:
+            raw = m.text if m.text is not None else m.caption
+            if raw is not None and raw.strip():
+                text = raw.strip()
+                break
         # A /btw or /fork under a photo or file would reach the running turn as a message.
-        command = None if msg.caption is None else parse_command(msg.caption)
+        command = parse_command(text)
         if command is not None and command[0] in ("btw", "fork"):
             await reply_plain(bot, msg, f"/{command[0]} takes text only.")
             return
@@ -1266,13 +1317,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             conversation_id = str(uuid.uuid4()) if conv_id is None else conv_id
             uploads_dir = ensure_conv_dirs(conversation_id) / "uploads"
 
-            # Text and caption are optional in the Bot API: a bare photo, voice note or file has neither.
-            if msg.text is not None:
-                text = msg.text.strip()
-            elif msg.caption is not None:
-                text = msg.caption.strip()
-            else:
-                text = ""
             # "/queue <message>" waits for the running turn to end instead of steering it.
             queue_message = _queue_message(text)
             if queue_message is not None:
@@ -1286,65 +1330,66 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             # Messages echoing an audio's transcript; recorded to the session once it exists.
             transcript_msg_ids: list[int] = []
 
-            if msg.voice is not None or msg.audio is not None:
-                if cur_cfg.speech is None or cur_cfg.speech.groq_api_key is None:
-                    await send_api(bot, msg.answer("STT is not configured."))
-                    return
-                # A voice note is always Ogg/Opus. An audio file's name is optional in the Bot API.
-                media = msg.audio if msg.voice is None else msg.voice
-                if msg.voice is not None:
-                    audio_name = "voice.ogg"
-                elif msg.audio.file_name is None:
-                    audio_name = "audio.mp3"
-                else:
-                    audio_name = msg.audio.file_name
-                audio_suffix = Path(audio_name).suffix
-                local_audio = uploads_dir / f"{uuid.uuid4().hex}{audio_suffix if audio_suffix else '.mp3'}"
-                await bot.download(media, destination=local_audio)
-                transcript = await transcribe_groq(cur_cfg, local_audio)
-                # The transcript goes back as a reply to the audio, in its chat or topic, before the turn starts.
-                for piece in pieces(transcript, str):
-                    sent = await send_api(bot, msg.reply(piece))
-                    transcript_msg_ids.append(sent.message_id)
-                said = f"{said}\n{transcript}".strip()
-                text = load_prompt("audio-transcript", text=text, transcript=transcript) if text else transcript
-                if msg.audio is not None:
-                    attached_files.append((audio_name, local_audio))
-                    event_files.append({"name": audio_name, "stored": local_audio.name})
+            for m in msgs:
+                if m.voice is not None or m.audio is not None:
+                    if cur_cfg.speech is None or cur_cfg.speech.groq_api_key is None:
+                        await send_api(bot, m.answer("STT is not configured."))
+                        return
+                    # A voice note is always Ogg/Opus. An audio file's name is optional in the Bot API.
+                    media = m.audio if m.voice is None else m.voice
+                    if m.voice is not None:
+                        audio_name = "voice.ogg"
+                    elif m.audio.file_name is None:
+                        audio_name = "audio.mp3"
+                    else:
+                        audio_name = m.audio.file_name
+                    audio_suffix = Path(audio_name).suffix
+                    local_audio = uploads_dir / f"{uuid.uuid4().hex}{audio_suffix if audio_suffix else '.mp3'}"
+                    await bot.download(media, destination=local_audio)
+                    transcript = await transcribe_groq(cur_cfg, local_audio)
+                    # The transcript goes back as a reply to the audio, in its chat or topic, before the turn starts.
+                    for piece in pieces(transcript, str):
+                        sent = await send_api(bot, m.reply(piece))
+                        transcript_msg_ids.append(sent.message_id)
+                    said = f"{said}\n{transcript}".strip()
+                    text = load_prompt("audio-transcript", text=text, transcript=transcript) if text else transcript
+                    if m.audio is not None:
+                        attached_files.append((audio_name, local_audio))
+                        event_files.append({"name": audio_name, "stored": local_audio.name})
+                        if not text:
+                            text = load_prompt("file-no-caption", name=audio_name)
+
+                if m.photo:
+                    photo = m.photo[-1]
+                    local_img = uploads_dir / f"{uuid.uuid4().hex}.jpg"
+                    await bot.download(photo, destination=local_img)
+                    b64 = base64.b64encode(local_img.read_bytes()).decode("ascii")
+                    images.append({"media_type": "image/jpeg", "data": b64})
+                    image_names.append(local_img.name)
+                    attached_files.append((local_img.name, local_img))
                     if not text:
-                        text = load_prompt("file-no-caption", name=audio_name)
+                        text = load_prompt("photo-no-caption")
 
-            if msg.photo:
-                photo = msg.photo[-1]
-                local_img = uploads_dir / f"{uuid.uuid4().hex}.jpg"
-                await bot.download(photo, destination=local_img)
-                b64 = base64.b64encode(local_img.read_bytes()).decode("ascii")
-                images.append({"media_type": "image/jpeg", "data": b64})
-                image_names.append(local_img.name)
-                attached_files.append((local_img.name, local_img))
-                if not text:
-                    text = load_prompt("photo-no-caption")
-
-            if msg.document:
-                doc = msg.document
-                # A document's file_name is optional in the Bot API.
-                orig = "file" if doc.file_name is None else doc.file_name
-                if doc.mime_type in ("image/png", "image/jpeg"):
-                    # Suffix matches mime_type so /retry derives the right media_type from the stored file.
-                    safe_suffix = ".png" if doc.mime_type == "image/png" else ".jpg"
-                else:
-                    safe_suffix = Path(orig).suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", Path(orig).suffix) else ""
-                local_doc = uploads_dir / f"{uuid.uuid4().hex}{safe_suffix}"
-                await bot.download(doc, destination=local_doc)
-                if doc.mime_type in ("image/png", "image/jpeg"):
-                    b64 = base64.b64encode(local_doc.read_bytes()).decode("ascii")
-                    images.append({"media_type": doc.mime_type, "data": b64})
-                    image_names.append(local_doc.name)
-                else:
-                    event_files.append({"name": orig, "stored": local_doc.name})
-                attached_files.append((orig, local_doc))
-                if not text:
-                    text = load_prompt("file-no-caption", name=orig)
+                if m.document:
+                    doc = m.document
+                    # A document's file_name is optional in the Bot API.
+                    orig = "file" if doc.file_name is None else doc.file_name
+                    if doc.mime_type in ("image/png", "image/jpeg"):
+                        # Suffix matches mime_type so /retry derives the right media_type from the stored file.
+                        safe_suffix = ".png" if doc.mime_type == "image/png" else ".jpg"
+                    else:
+                        safe_suffix = Path(orig).suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", Path(orig).suffix) else ""
+                    local_doc = uploads_dir / f"{uuid.uuid4().hex}{safe_suffix}"
+                    await bot.download(doc, destination=local_doc)
+                    if doc.mime_type in ("image/png", "image/jpeg"):
+                        b64 = base64.b64encode(local_doc.read_bytes()).decode("ascii")
+                        images.append({"media_type": doc.mime_type, "data": b64})
+                        image_names.append(local_doc.name)
+                    else:
+                        event_files.append({"name": orig, "stored": local_doc.name})
+                    attached_files.append((orig, local_doc))
+                    if not text:
+                        text = load_prompt("file-no-caption", name=orig)
 
             if not text:
                 # Only a voice note without caption whose transcript came back empty gets here.
@@ -1375,10 +1420,14 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 "at": time.time(),
                 "tg_message_id": msg.message_id,
             } | ({"quoted": quoted} if quoted else {})
+            if len(msgs) > 1:
+                # Every item of an album belongs to the one event, so an edit of any of them finds it.
+                user_event["tg_message_ids"] = [m.message_id for m in msgs]
             # With nothing to wait for, a /queue message goes as any other does.
             if queue_message is not None and queue_waits(conversation_id):
                 db.set_chat_state(ck, active_conversation_id=conversation_id)
-                db.add_telegram_message(ck, msg.message_id, conversation_id)
+                for m in msgs:
+                    db.add_telegram_message(ck, m.message_id, conversation_id)
                 for transcript_msg_id in transcript_msg_ids:
                     db.add_telegram_message(ck, transcript_msg_id, conversation_id)
                 enqueue(
@@ -1427,7 +1476,8 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 _clear_overrides(msg_ck)
             else:
                 db.set_chat_state(ck, active_conversation_id=conversation_id)
-            db.add_telegram_message(ck, msg.message_id, conversation_id)
+            for m in msgs:
+                db.add_telegram_message(ck, m.message_id, conversation_id)
             for transcript_msg_id in transcript_msg_ids:
                 db.add_telegram_message(ck, transcript_msg_id, conversation_id)
 
@@ -1470,7 +1520,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             raw_text = queue_message
         for q in db.queued_messages(conversation_id):
             # Only a message typed in Telegram has tg_message_id.
-            if q["source"] == "telegram" and q["user_event"]["tg_message_id"] == msg.message_id:
+            if q["source"] == "telegram" and msg.message_id in _tg_message_ids(q["user_event"]):
                 if raw_text != q["user_event"]["text"]:
                     await reply_plain(bot, msg, "cannot edit a queued message: remove it with /queue and send it again.")
                 return
@@ -1485,7 +1535,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             for seq, ev in db.conversation_events_with_seq(conversation_id):
                 if ev["type"] != "user":
                     continue
-                if "tg_message_id" in ev and ev["tg_message_id"] == msg.message_id:
+                if msg.message_id in _tg_message_ids(ev):
                     match_seq = seq
                     match_ev = ev
                     break

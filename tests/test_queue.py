@@ -306,7 +306,7 @@ def _tg_message(user, message_id: int, text: str) -> types.SimpleNamespace:
     return types.SimpleNamespace(
         message_id=message_id, text=text, caption=None, photo=None, voice=None, audio=None, document=None, quote=None,
         reply_to_message=None, from_user=types.SimpleNamespace(id=uid), chat=types.SimpleNamespace(id=uid, type="private"),
-        is_topic_message=False, message_thread_id=None,
+        is_topic_message=False, message_thread_id=None, media_group_id=None,
     )
 
 

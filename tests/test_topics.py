@@ -5,6 +5,7 @@ import json
 import time
 import types
 import uuid
+from pathlib import Path
 
 import httpx
 import pytest
@@ -129,7 +130,7 @@ _topic_ids = itertools.count(9100)
 
 def _fakes(monkeypatch, bot, *, titles):
     """Fakes Telegram, the title model and the turn runtime; returns the lists the fakes fill."""
-    rec = types.SimpleNamespace(created=[], sent=[], started=[], delivered=[], titled=[])
+    rec = types.SimpleNamespace(created=[], sent=[], started=[], delivered=[], titled=[], images=[])
     title_iter = iter(titles)
 
     async def fake_send_api(_bot, method):
@@ -147,6 +148,7 @@ def _fakes(monkeypatch, bot, *, titles):
             db.touch_conversation(cid, "m")
         db.append_event(cid, user_event)
         rec.started.append((cid, title, model))
+        rec.images.append(images)
         return runtime.Started(cid, 0, False, {}, "m", "high")
 
     async def fake_deliver(b, cur_cfg, chat_id, topic_id, started, *, reply_to, session_number, new_session, switched_session):
@@ -181,6 +183,7 @@ def _tg_msg(uid: int, **kw):
         chat=types.SimpleNamespace(id=uid, type="private"),
         is_topic_message=False,
         message_thread_id=None,
+        media_group_id=None,
     )
     defaults.update(kw)
     m = types.SimpleNamespace(**defaults)
@@ -237,6 +240,48 @@ def test_a_message_in_all_opens_a_named_topic_and_topics_keep_their_session(admi
         )
         assert db.get_telegram_topic(uid, tid)["name"] == "Pool Pump Fix"
         assert db.get_conversation(cid1)["title"] == "Pool Pump Fix"
+
+    asyncio.run(play())
+
+
+def test_an_album_opens_one_topic_with_its_caption(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    rec = _fakes(monkeypatch, bot, titles=["Pool Pump Photos"])
+    handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_message")
+    uid = int(admin.telegram_id)
+    monkeypatch.setattr(tg_bot, "MEDIA_GROUP_DELAY_SECONDS", 0.01)
+
+    async def fake_download(media, destination):
+        Path(destination).write_bytes(b"\xff\xd8\xff")
+
+    monkeypatch.setattr(bot, "download", fake_download)
+
+    def item(message_id, caption=None):
+        return _tg_msg(
+            uid,
+            message_id=message_id,
+            photo=[types.SimpleNamespace(file_id=f"photo-{message_id}")],
+            caption=caption,
+            media_group_id="album-1",
+        )
+
+    async def play():
+        await handler(item(61, caption="look at the pool pump"))
+        await handler(item(62))
+        await handler(item(63))
+        await asyncio.sleep(0.05)
+        # One topic, one turn, every photo, and the caption on the one item that carries it.
+        assert rec.created == [(uid, "Pool Pump Photos", rec.created[0][2])] and rec.titled == ["look at the pool pump"]
+        (cid, title, _), = rec.started
+        assert title == "Pool Pump Photos" and len(rec.images[0]) == 3
+        (ev,) = [ev for ev in db.conversation_events(cid) if ev["type"] == "user"]
+        assert ev["text"] == "look at the pool pump" and len(ev["images"]) == 3
+        assert ev["tg_message_ids"] == [61, 62, 63]
+        tid = rec.created[0][2]
+        assert rec.delivered[0][:3] == (uid, tid, cid)
+        assert db.telegram_message_conversation(f"{uid}:{tid}", 62) == cid
 
     asyncio.run(play())
 
