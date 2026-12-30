@@ -107,6 +107,13 @@ class BtwIn(BaseModel):
     earlier: list[BtwExchange] = Field(default=[], max_length=20)
 
 
+class BtwForkIn(BaseModel):
+    reply: str = Field(max_length=20_000)
+    images: list[ImageIn] = Field(default=[], max_length=5)
+    files: list[FileIn] = Field(default=[], max_length=10)
+    earlier: list[BtwExchange] = Field(default=[], max_length=20)
+
+
 class ReadIn(BaseModel):
     seq: int = Field(ge=1)
 
@@ -624,6 +631,80 @@ async def ask_aside(
     ))
 
 
+@web_app.post("/api/conversations/{conversation_id}/btw/fork")
+async def fork_aside(
+    conversation_id: str,
+    body: BtwForkIn,
+    ident: WebIdentity = Depends(require_session),
+) -> dict:
+    """Forks the conversation from a /btw window and sends the reply with the side exchanges embedded."""
+    cfg = load_config()
+    if cfg.web is None:
+        raise RuntimeError("web is not configured")
+    _owned(conversation_id, ident)
+    reply = body.reply.strip()
+    if not reply:
+        raise HTTPException(400, "reply must not be empty")
+    actor = ident.actor
+    chat_key = f"web:{actor.user_id}"
+    try:
+        fork_id = await fork_conversation(
+            conversation_id, source="web", actor=actor, prompt=reply, rename=cfg.titles is not None
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    db.ensure_chat_session(chat_key, fork_id)
+
+    uploads = ensure_conv_dirs(fork_id) / "uploads"
+    stored = []
+    for image in body.images:
+        name = f"{uuid.uuid4().hex}.{EXTENSIONS[image.media_type]}"
+        (uploads / name).write_bytes(base64.b64decode(image.data, validate=True))
+        stored.append(name)
+    files = []
+    for file in body.files:
+        suffix = Path(file.name).suffix
+        name = uuid.uuid4().hex + (suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix) else "")
+        (uploads / name).write_bytes(base64.b64decode(file.data, validate=True))
+        files.append({"name": file.name, "stored": name} | ({} if file.number is None else {"number": file.number}))
+    numbers = [image.number for image in body.images if image.number is not None]
+
+    prompt = reply
+    if files:
+        prompt = load_prompt(
+            "attached-files",
+            text=reply,
+            files="\n".join(
+                load_prompt("attached-file", path=str(uploads / f["stored"]), name=f["name"]) for f in files
+            ),
+        )
+    user_event: dict = {"type": "user", "text": reply, "images": stored, "files": files, "at": time.time(), "fork": True}
+    if numbers:
+        user_event["image_numbers"] = numbers
+    if body.earlier:
+        user_event["btw"] = [e.model_dump() for e in body.earlier]
+    prompt = wrap_carried(label_images(prompt, user_event), user_event)
+
+    st = db.get_chat_state(chat_key)
+    model = None if st is None else st["model"]
+    effort = None if st is None else st["effort"]
+    effort = await decision.turn_effort(cfg, "web", fork_id, prompt, model=model, effort=effort)
+    await start_or_steer(
+        cfg,
+        fork_id,
+        source="web",
+        own_chat=True,
+        actor=actor,
+        prompt=prompt,
+        images=[image.model_dump(exclude={"number"}) for image in body.images],
+        user_event=user_event,
+        model=model,
+        effort=effort,
+    )
+    db.set_chat_state(chat_key, active_conversation_id=fork_id)
+    return {"id": fork_id}
+
+
 @web_app.post("/api/conversations/{conversation_id}/continue", status_code=204)
 async def continue_turn(
     conversation_id: str,
@@ -706,6 +787,8 @@ async def edit_message(
     prompt = label_images(prompt, user_event)
     if "fork" in ev:
         user_event["fork"] = True
+    if "btw" in ev:
+        user_event["btw"] = ev["btw"]
     if rewound.unanswered:
         user_event["unanswered"] = rewound.unanswered
     prompt = wrap_carried(prompt, user_event)

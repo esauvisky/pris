@@ -104,6 +104,7 @@
 
   <div id="dock">
     <button id="question-jump" type="button" hidden>Waiting for you. Show the question</button>
+    <div id="btw-tray" role="region" aria-label="Minimized side questions" hidden></div>
     <ul id="queued" aria-label="Queued messages" hidden></ul>
     <form id="composer">
       <div id="tray" hidden></div>
@@ -158,13 +159,20 @@
       <h2 id="btw-title">Side question</h2>
       <p class="sheet-text">Not saved to the conversation.</p>
     </div>
-    <button class="edit-cancel" id="btw-close" type="button">Close</button>
+    <div class="btw-head-actions">
+      <button class="edit-cancel" id="btw-minimize" type="button" title="Minimize (Esc)">Minimize</button>
+      <button class="edit-cancel" id="btw-close" type="button" title="Close and discard">Close</button>
+    </div>
   </div>
   <div id="btw-log"></div>
+  <p id="btw-fork-error" class="sheet-error" role="alert" hidden></p>
   <form id="btw-form">
-    <textarea id="btw-input" rows="1" aria-label="Side question" required></textarea>
-    <button class="edit-cancel" id="btw-stop" type="button" hidden>Stop</button>
-    <button class="sheet-go" id="btw-ask" type="submit">Ask</button>
+    <textarea id="btw-input" rows="1" aria-label="Side question or reply to fork"></textarea>
+    <div class="btw-actions">
+      <button class="edit-cancel" id="btw-stop" type="button" hidden>Stop</button>
+      <button class="edit-cancel" id="btw-ask" type="submit">Ask</button>
+      <button class="sheet-go" id="btw-fork" type="button">Fork &amp; reply</button>
+    </div>
   </form>
 </dialog>
 

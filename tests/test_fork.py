@@ -270,3 +270,38 @@ def test_telegram_fork_refusals(turns, admin, monkeypatch):
     asyncio.run(handlers["handle_command"](telegram_message(admin, 8003, text="/fork")))
     assert [m.text for m in sent] == ["turns run in topics here: send /fork in the topic."]
     assert turns == []
+
+
+def test_btw_fork_embeds_side_exchanges_and_preserves_them_on_edit(turns, admin, admin_client):
+    cid = conversation(admin)
+    before = snapshot(cid)
+    response = admin_client.post(f"/api/conversations/{cid}/btw/fork", json={
+        "reply": "implement option 2",
+        "earlier": [{"question": "compare options", "answer": "Option 2 is simpler."}],
+    })
+    assert response.status_code == 200, response.text
+    new = response.json()["id"]
+    assert new != cid and snapshot(cid) == before
+    assert len(turns) == 1 and turns[0].conversation_id == new
+    assert "Asked earlier in this side chat: compare options" in turns[0].prompt
+    assert "You answered: Option 2 is simpler." in turns[0].prompt
+    assert turns[0].prompt.endswith("implement option 2")
+    events = db.conversation_events_with_seq(new)
+    user_seq, user_ev = [(s, e) for s, e in events if e["type"] == "user"][-1]
+    assert user_ev["text"] == "implement option 2"
+    assert user_ev["fork"] is True
+    assert user_ev["btw"] == [{"question": "compare options", "answer": "Option 2 is simpler."}]
+
+    # Editing that forked turn keeps both the fork notice and the /btw context.
+    edit_res = admin_client.post(f"/api/conversations/{new}/edit", json={"seq": user_seq, "message": "implement option 3"})
+    assert edit_res.status_code == 200, edit_res.text
+    assert len(turns) == 2
+    assert "Asked earlier in this side chat: compare options" in turns[1].prompt
+    assert turns[1].prompt.endswith("implement option 3")
+
+
+def test_btw_fork_refuses_empty_reply_and_foreign_conversation(turns, admin, member, admin_client, member_client):
+    cid = conversation(admin)
+    assert admin_client.post(f"/api/conversations/{cid}/btw/fork", json={"reply": "   "}).status_code == 400
+    assert member_client.post(f"/api/conversations/{cid}/btw/fork", json={"reply": "hi"}).status_code == 404
+    assert turns == []

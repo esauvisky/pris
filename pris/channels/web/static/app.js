@@ -2417,14 +2417,18 @@ function forgetRead() {
 }
 
 function setConversation(id) {
-  // A side chat is about the conversation it was opened on: the back button must not carry it to another.
-  if (btw !== null && btw.conversation !== id) btwDialog.close();
+  // A side chat is about the conversation it was opened on: moving away minimizes it rather than discarding it.
+  if (openBtw !== null && openBtw.conversation !== id) {
+    minimizeBtw();
+    if (btwDialog.open) btwDialog.close();
+  }
   if (id !== current) {
     forgetRead();
     drawnActivity = null;
     lineage.hidden = true;
   }
   current = id;
+  renderBtwTray();
   shareBtn.hidden = id === null;
   syncFavorite();
   const path = id === null ? "/" : `/c/${id}`;
@@ -3802,18 +3806,140 @@ const FORK_RE = /^\/fork(?:@\S+)?(?:\s|$)/i;
 // The server's COMMAND_RE for this one command; the group is the question.
 const BTW_RE = /^\/btw(?:@\S+)?(?:\s+([\s\S]*))?$/i;
 
+const btwTray = document.getElementById("btw-tray");
 const btwDialog = document.getElementById("btw-dialog");
 const btwLog = document.getElementById("btw-log");
+const btwForkError = document.getElementById("btw-fork-error");
 const btwForm = document.getElementById("btw-form");
 const btwInput = document.getElementById("btw-input");
 const btwAsk = document.getElementById("btw-ask");
+const btwFork = document.getElementById("btw-fork");
 const btwStop = document.getElementById("btw-stop");
+const btwMinimize = document.getElementById("btw-minimize");
 const btwClose = document.getElementById("btw-close");
-// The open side chat: {conversation, attached: what came with /btw, earlier: [{question, answer}], controller of the
-// running query or null}. null while the dialog is closed. Nothing of it is stored, here or on the server.
-let btw = null;
+// Ephemeral side chats kept in memory across minimizes and conversation switches until explicitly closed or reloaded.
+const btwWindows = [];
+let openBtw = null;
+let nextBtwId = 1;
 
-// "/btw <question>" opens the side chat instead of sending anything to the conversation. What it refuses stays
+function btwPreview(chat) {
+  if (chat.firstQuestion !== "") return chat.firstQuestion.replace(/\s+/g, " ");
+  const images = chat.attached.filter((a) => a.kind === "image").length;
+  const files = chat.attached.filter((a) => a.kind === "file");
+  const attached = said("", images, files);
+  return attached === "" ? "Side question" : attached;
+}
+
+function syncBtwControls() {
+  if (openBtw === null) return;
+  const refused = openBtw.conversation === null;
+  const running = openBtw.controller !== null;
+  const forking = openBtw.forking;
+  const hasText = btwInput.value.trim() !== "";
+  btwMinimize.hidden = refused;
+  btwInput.disabled = refused || forking;
+  btwStop.hidden = !running;
+  btwAsk.disabled = refused || running || forking || !hasText;
+  btwFork.disabled = refused || running || forking || !hasText;
+  btwFork.textContent = forking ? "Forking…" : "Fork & reply";
+  btwForkError.textContent = openBtw.forkError;
+  btwForkError.hidden = openBtw.forkError === "";
+}
+
+function renderBtwTray() {
+  const collapsed = btwWindows.filter((w) => w.conversation === current && w !== openBtw);
+  btwTray.replaceChildren(...collapsed.map((chat) => {
+    const chip = document.createElement("div");
+    chip.className = "btw-chip";
+    if (chat.controller !== null) chip.classList.add("running");
+    if (chat.failed) chip.classList.add("failed");
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "btw-chip-open";
+    openBtn.title = "Restore side question";
+    openBtn.onclick = () => openBtwWindow(chat);
+
+    const tag = document.createElement("span");
+    tag.className = "btw-chip-tag";
+    tag.textContent = "/btw";
+    const preview = document.createElement("span");
+    preview.className = "btw-chip-q";
+    preview.textContent = btwPreview(chat);
+    openBtn.append(tag, preview);
+
+    const statusText = chat.controller !== null
+      ? chat.statusText
+      : chat.failed
+        ? "Failed"
+        : chat.turnCount > 1
+          ? `${chat.turnCount} turns`
+          : "";
+    if (statusText !== "") {
+      const status = document.createElement("span");
+      status.className = "btw-chip-status";
+      status.textContent = statusText;
+      openBtn.append(status);
+    }
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btw-chip-close";
+    closeBtn.setAttribute("aria-label", "Close side question");
+    closeBtn.title = "Close and discard";
+    closeBtn.textContent = "×";
+    closeBtn.onclick = () => dismissBtw(chat);
+
+    chip.append(openBtn, closeBtn);
+    return chip;
+  }));
+  btwTray.hidden = collapsed.length === 0;
+  measureDock();
+}
+
+function openBtwWindow(chat) {
+  if (openBtw !== null && openBtw !== chat) openBtw.draft = btwInput.value;
+  openBtw = chat;
+  btwLog.replaceChildren(chat.logEl);
+  btwInput.value = chat.draft;
+  btwInput.placeholder = chat.logEl.childElementCount > 0 ? "Ask a follow-up, or reply to fork…" : "Ask a side question";
+  syncBtwControls();
+  renderBtwTray();
+  if (!btwDialog.open) btwDialog.showModal();
+  fitAside();
+  btwLog.scrollTop = btwLog.scrollHeight;
+  if (chat.conversation === null) btwClose.focus();
+  else if (!touch.matches) btwInput.focus();
+}
+
+function minimizeBtw() {
+  if (openBtw === null) return;
+  const chat = openBtw;
+  chat.draft = btwInput.value;
+  openBtw = null;
+  if (chat.conversation === null) {
+    const idx = btwWindows.indexOf(chat);
+    if (idx !== -1) btwWindows.splice(idx, 1);
+  }
+  btwLog.replaceChildren();
+  renderBtwTray();
+}
+
+function dismissBtw(chat) {
+  if (chat.controller !== null) chat.controller.abort();
+  const idx = btwWindows.indexOf(chat);
+  if (idx !== -1) btwWindows.splice(idx, 1);
+  const wasOpen = openBtw === chat;
+  if (wasOpen) {
+    openBtw = null;
+    btwLog.replaceChildren();
+    if (btwDialog.open) btwDialog.close();
+  }
+  renderBtwTray();
+  if (wasOpen) focusPrompt();
+}
+
+// "/btw <question>" opens a side chat instead of sending anything to the conversation. What it refuses stays
 // in the composer.
 function sideQuestion(question) {
   let refusal = null;
@@ -3829,30 +3955,34 @@ function sideQuestion(question) {
     syncMenu();
     fitInput();
   }
-  btw = { conversation: current, attached, earlier: [], controller: null };
-  btwLog.replaceChildren();
-  btwInput.value = "";
-  btwInput.placeholder = "Ask a side question";
-  btwInput.disabled = refusal !== null;
-  btwRunning(false);
-  btwAsk.disabled = refusal !== null;
-  btwDialog.showModal();
+  const logEl = document.createElement("div");
+  logEl.className = "btw-turns";
+  const chat = {
+    id: nextBtwId++,
+    conversation: refusal === null ? current : null,
+    attached,
+    earlier: [],
+    controller: null,
+    draft: "",
+    logEl,
+    forking: false,
+    forkError: "",
+    firstQuestion: question,
+    turnCount: 0,
+    statusText: "",
+    failed: false,
+  };
   if (refusal !== null) {
     const note = document.createElement("p");
     note.className = "failure";
     note.textContent = refusal;
-    btwLog.append(note);
-    btwClose.focus();
-  } else if (question || attached.length > 0) {
-    askAside(question);
-  } else {
-    btwInput.focus();
+    logEl.append(note);
+    openBtwWindow(chat);
+    return;
   }
-}
-
-function btwRunning(running) {
-  btwStop.hidden = !running;
-  btwAsk.disabled = running;
+  btwWindows.push(chat);
+  openBtwWindow(chat);
+  if (question || attached.length > 0) askAside(chat, question);
 }
 
 function fitAside() {
@@ -3890,10 +4020,15 @@ function asideAttachments(attached) {
   return box;
 }
 
-async function askAside(question) {
-  const chat = btw;
+async function askAside(chat, question) {
   const controller = new AbortController();
   chat.controller = controller;
+  chat.failed = false;
+  chat.forkError = "";
+  chat.turnCount += 1;
+  if (chat.firstQuestion === "" && question !== "") chat.firstQuestion = question;
+  const started = Date.now();
+  chat.statusText = "Answering · 0s";
 
   const exchange = document.createElement("section");
   exchange.className = "btw-turn";
@@ -3905,7 +4040,7 @@ async function askAside(question) {
     exchange.append(asked);
   }
   // Shown once, where they were attached; every later question carries them too.
-  if (btwLog.childElementCount === 0 && chat.attached.length > 0) exchange.append(asideAttachments(chat.attached));
+  if (chat.logEl.childElementCount === 0 && chat.attached.length > 0) exchange.append(asideAttachments(chat.attached));
   // What was done on the way to the answer: open while it runs, folded into its count afterwards.
   const steps = document.createElement("details");
   steps.className = "btw-steps";
@@ -3938,22 +4073,30 @@ async function askAside(question) {
   copy.disabled = true;
   copy.hidden = !window.isSecureContext; // the clipboard API exists only in a secure context
   exchange.append(steps, pictures, figures, shown, live, note, failure, copy);
-  btwLog.append(exchange);
-  btwLog.scrollTop = btwLog.scrollHeight;
-  btwInput.value = "";
-  btwInput.placeholder = "Ask a follow-up";
-  fitAside();
-  btwRunning(true);
-  btwClose.focus();
+  chat.logEl.append(exchange);
+  chat.draft = "";
+  if (openBtw === chat) {
+    btwLog.scrollTop = btwLog.scrollHeight;
+    btwInput.value = "";
+    btwInput.placeholder = "Ask a follow-up, or reply to fork…";
+    fitAside();
+    syncBtwControls();
+  } else {
+    renderBtwTray();
+  }
 
-  const started = Date.now();
-  const timer = setInterval(() => { live.querySelector(".elapsed").textContent = clock(Date.now() - started); }, 1000);
+  const timer = setInterval(() => {
+    const elapsed = clock(Date.now() - started);
+    live.querySelector(".elapsed").textContent = elapsed;
+    chat.statusText = `Answering · ${elapsed}`;
+    if (openBtw !== chat && chat.conversation === current) renderBtwTray();
+  }, 1000);
   let answer = "";
   const before = []; // what was said before a tool call, now among the steps
   const calls = new Map(); // tool_use_id -> its step <details>
   let frame = null;
   // The log follows what arrives only while the reader is at its end.
-  const atEnd = () => btwLog.scrollHeight - btwLog.scrollTop - btwLog.clientHeight < 40;
+  const atEnd = () => openBtw === chat && btwLog.scrollHeight - btwLog.scrollTop - btwLog.clientHeight < 40;
   const follow = (change) => {
     const stick = atEnd();
     change();
@@ -4020,6 +4163,7 @@ async function askAside(question) {
     figures.append(figure);
   };
   const fail = (text) => {
+    chat.failed = true;
     failure.textContent = text;
     failure.hidden = false;
   };
@@ -4102,20 +4246,61 @@ async function askAside(question) {
     const said = [...before, answer].filter((text) => text !== "").join("\n\n");
     if (said !== "") chat.earlier.push({ question, answer: said });
     else if (failure.hidden && note.hidden && figures.childElementCount === 0) fail("No answer.");
-    // A closed dialog, or one opened again, has its own state.
-    if (btw === chat) {
-      chat.controller = null;
-      btwRunning(false);
+    chat.controller = null;
+    chat.statusText = "";
+    if (openBtw === chat) syncBtwControls();
+    else renderBtwTray();
+  }
+}
+
+async function forkFromBtw() {
+  const chat = openBtw;
+  if (chat === null || chat.conversation === null || chat.controller !== null || chat.forking) return;
+  const reply = btwInput.value.trim();
+  if (reply === "") return;
+  chat.forking = true;
+  chat.forkError = "";
+  syncBtwControls();
+  try {
+    const r = await callAfterEffort(`/api/conversations/${encodeURIComponent(chat.conversation)}/btw/fork`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reply,
+        images: chat.attached.filter((a) => a.kind === "image").map(({ media_type, data, number }) => ({ media_type, data, number })),
+        files: chat.attached.filter((a) => a.kind === "file").map(({ name, data, number }) => ({ name, data, number })),
+        earlier: chat.earlier.slice(-20),
+      }),
+    });
+    if (!r.ok) {
+      chat.forking = false;
+      chat.forkError = await errorDetail(r);
+      if (openBtw === chat) syncBtwControls();
+      return;
     }
+    const { id } = await r.json();
+    dismissBtw(chat);
+    await openConversation(id);
+  } catch (err) {
+    chat.forking = false;
+    chat.forkError = String(err);
+    if (openBtw === chat) syncBtwControls();
+    throw err;
   }
 }
 
 btwForm.onsubmit = (e) => {
   e.preventDefault();
+  if (openBtw === null || openBtw.conversation === null || openBtw.controller !== null || openBtw.forking) return;
   const question = btwInput.value.trim();
-  if (question && btw.controller === null) askAside(question);
+  if (question !== "") askAside(openBtw, question);
 };
-btwInput.oninput = fitAside;
+btwFork.onclick = () => { forkFromBtw(); };
+btwInput.oninput = () => {
+  if (openBtw !== null) openBtw.draft = btwInput.value;
+  fitAside();
+  syncBtwControls();
+};
 // Enter as in the prompt.
 btwInput.onkeydown = (e) => {
   if (e.key !== "Enter" || e.altKey || e.isComposing) return;
@@ -4125,15 +4310,22 @@ btwInput.onkeydown = (e) => {
   btwForm.requestSubmit();
 };
 btwStop.onclick = () => {
-  btw.controller.abort();
+  if (openBtw === null || openBtw.controller === null) return;
+  openBtw.controller.abort();
   if (!touch.matches) btwInput.focus();
 };
-btwClose.onclick = () => btwDialog.close();
-// Every way out (Close, Esc, leaving the conversation) stops the query and forgets the exchange.
+btwMinimize.onclick = () => {
+  minimizeBtw();
+  if (btwDialog.open) btwDialog.close();
+};
+btwClose.onclick = () => {
+  if (openBtw !== null) dismissBtw(openBtw);
+};
+// Esc, clicking outside, Minimize, or switching conversations collapses the dialog into the dock; only Close discards it.
 btwDialog.addEventListener("close", () => {
-  if (btw.controller !== null) btw.controller.abort();
-  btw = null;
-  btwLog.replaceChildren();
+  // close() queues this event asynchronously; ignore a stale event if the dialog was reopened before it ran.
+  if (btwDialog.open) return;
+  minimizeBtw();
   focusPrompt(); // the dialog itself would give it back to whatever opened it, the Send button say
 });
 btwLog.addEventListener("click", (e) => {

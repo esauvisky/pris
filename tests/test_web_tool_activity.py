@@ -158,9 +158,66 @@ THREAD = r'''
 '''
 
 
+BTW_WINDOW = r'''
+(async () => {
+  me = {admin: false};
+  loadHistory = loadModelLine = reportView = () => {};
+  history.pushState = () => {};
+  body.classList.remove('empty');
+  current = 'conv';
+  const check = (ok, reason) => { if (!ok) throw Error(reason); };
+  const requests = [];
+  let opened = null;
+  openConversation = async id => { opened = id; setConversation(id); };
+  callAfterEffort = async (url, options) => {
+    const payload = JSON.parse(options.body);
+    requests.push({url, payload});
+    if (url.endsWith('/btw')) {
+      const frames = [
+        {type:'delta', text:`Answer to ${payload.question}`},
+        {type:'done', text:`Answer to ${payload.question}`},
+      ];
+      return new Response(frames.map(f => `data: ${JSON.stringify(f)}\n\n`).join(''));
+    }
+    if (url.endsWith('/btw/fork')) return Response.json({id: 'forked-1'});
+    throw Error(`unexpected url: ${url}`);
+  };
+  sideQuestion('first question');
+  await new Promise(r => setTimeout(r, 30));
+  check(btwDialog.open && btwLog.innerText.includes('Answer to first question'), 'first answered');
+  btwMinimize.click();
+  check(!btwDialog.open && !btwTray.hidden && btwTray.querySelectorAll('.btw-chip').length === 1, 'minimized first');
+  sideQuestion('second question');
+  await new Promise(r => setTimeout(r, 30));
+  btwMinimize.click();
+  check(btwTray.querySelectorAll('.btw-chip').length === 2, 'stacked two chips');
+  setConversation('other');
+  check(btwTray.hidden, 'hidden on other conversation');
+  setConversation('conv');
+  check(!btwTray.hidden && btwTray.querySelectorAll('.btw-chip').length === 2, 'restored tray on return');
+  btwTray.querySelector('.btw-chip-open').click();
+  check(btwDialog.open && btwLog.innerText.includes('first question') && btwTray.querySelectorAll('.btw-chip').length === 1, 'restored first');
+  check(btwFork.disabled && btwAsk.disabled, 'buttons disabled while empty');
+  btwInput.value = 'continue from here';
+  btwInput.dispatchEvent(new Event('input'));
+  check(!btwFork.disabled && !btwAsk.disabled, 'buttons enabled with text');
+  btwFork.click();
+  await new Promise(r => setTimeout(r, 30));
+  check(!btwDialog.open && opened === 'forked-1', 'forked and opened');
+  const forkReq = requests.find(r => r.url === '/api/conversations/conv/btw/fork');
+  check(forkReq && forkReq.payload.reply === 'continue from here' && forkReq.payload.earlier.length === 1, 'fork payload');
+  setConversation('conv');
+  check(btwTray.querySelectorAll('.btw-chip').length === 1, 'second chip remains');
+  btwTray.querySelector('.btw-chip-close').click();
+  check(btwTray.hidden && btwTray.querySelectorAll('.btw-chip').length === 0, 'dismissed remaining chip');
+  document.title = 'PASS';
+})().catch(err => { document.title = 'FAIL ' + err.message; });
+'''
+
+
 @pytest.mark.skipif(not shutil.which('chromium'), reason='needs Chromium')
 @pytest.mark.parametrize('width', [390, 1280])
-@pytest.mark.parametrize('probe', [PROBE, THREAD, CONTROLS], ids=['tool-trail', 'turn-folds', 'task-controls'])
+@pytest.mark.parametrize('probe', [PROBE, THREAD, CONTROLS, BTW_WINDOW], ids=['tool-trail', 'turn-folds', 'task-controls', 'btw-window'])
 def test_chat_visibility(tmp_path, width, probe):
     site = tmp_path / 'site'
     shutil.copytree(STATIC, site)

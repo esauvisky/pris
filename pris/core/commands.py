@@ -337,6 +337,8 @@ async def execute_command(
                 prompt = label_images(prompt, user_event)
         if "fork" in ev:
             user_event["fork"] = True
+        if "btw" in ev:
+            user_event["btw"] = ev["btw"]
         if rewound.unanswered:
             user_event["unanswered"] = rewound.unanswered
         if new_text is not None:

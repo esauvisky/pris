@@ -814,8 +814,14 @@ async def fork_conversation(conversation_id: str, *, source: str, actor: Actor, 
 
 
 def wrap_carried(prompt: str, user_event: dict) -> str:
-    """The prompt built anew for a user event, with what its text does not say: that it runs in a /fork, and the
-    earlier messages a fresh CLI session does not hold (see RewoundTurn.unanswered)."""
+    """The prompt built anew for a user event, with what its text does not say: that it runs in a /fork, any /btw
+    side chat carried into that fork, and the earlier messages a fresh CLI session does not hold (see
+    RewoundTurn.unanswered)."""
+    if "btw" in user_event:
+        earlier = "\n\n".join(
+            load_prompt("btw-earlier", question=e["question"], answer=e["answer"]) for e in user_event["btw"]
+        )
+        prompt = load_prompt("fork-btw", earlier=earlier, text=prompt)
     if "fork" in user_event:
         prompt = load_prompt("fork", text=prompt)
     if "unanswered" in user_event:
