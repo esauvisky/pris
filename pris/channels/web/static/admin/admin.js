@@ -1296,6 +1296,17 @@ async function renderStatus(seq) {
             // description and newest "tool" are the agent it started last.
             const workflow = t.workflow_name !== null;
             const desc = workflow ? t.workflow_name : t.description;
+            const stopTask = t.stoppable ? el("button", {
+              type: "button",
+              className: "btn btn-danger btn-sm",
+              textContent: "Stop",
+              title: "Stop this task; the turn goes on",
+              onClick: () => runAction(stopTask, async () => {
+                await api(`/api/admin/turns/${encodeURIComponent(turn.conversation_id)}/tasks/${encodeURIComponent(t.id)}/stop`, { method: "POST" });
+                showOk(`Stopped ${desc}.`);
+                await renderStatus(seq);
+              }),
+            }) : null;
             return el(
               "div",
               { className: workflow ? "task-item task-workflow" : "task-item" },
@@ -1303,6 +1314,7 @@ async function renderStatus(seq) {
               el("span", { className: "task-desc", title: desc, textContent: desc }),
               t.last_tool !== null && !workflow ? badge(t.last_tool, "muted") : null,
               tElapsed,
+              stopTask,
               workflow ? el("span", { className: "task-counts", textContent: workflowCounts(t.agents) }) : null,
             );
           }),

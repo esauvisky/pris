@@ -410,6 +410,27 @@ function activityClock(startedAt) {
   return timer;
 }
 
+// What the person can do to a running task. waiting: the turn waits on it, so it can still go to the background.
+function taskControls(taskId, waiting) {
+  const box = document.createElement("span");
+  box.className = "task-controls";
+  const add = (action, text, title) => {
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.textContent = text; btn.title = title;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const r = await call(`/api/conversations/${current}/tasks/${taskId}/${action}`, { method: "POST" });
+      if (r.ok || r.status === 409) return; // 409: it ended or moved by itself first, and its event says so
+      btn.disabled = false;
+      throw new Error(`task ${action}: HTTP ${r.status} ${await errorDetail(r)}`);
+    };
+    box.append(btn);
+  };
+  if (waiting) add("background", "Background", "Keep it running and let the turn continue");
+  add("stop", "Stop", "Stop this task; the turn goes on");
+  return box;
+}
+
 function taskStepLine(ev) {
   const parts = [ev.phase];
   if (ev.status !== null) parts.push(`(${ev.status})`);
@@ -820,7 +841,7 @@ class Turn {
       li.append(badgeEl, descEl);
       // The newest "tool" of a workflow is the agent it started last, which has a row of its own.
       if (item.lastTool !== null && workflow === undefined) li.append(tool(item.lastTool));
-      li.append(activityClock(item.startedAt));
+      li.append(activityClock(item.startedAt), taskControls(item.id, false));
       if (workflow !== undefined && workflow.agents.size > 0) {
         const counts = document.createElement("span");
         counts.className = "workflow-counts";
@@ -877,6 +898,16 @@ class Turn {
     } else if (clockEl === null) {
       state.after(activityClock(Date.now()));
     }
+    const summary = state.parentElement;
+    const waiting = String(this.pendingTools.has(d.dataset.callId));
+    const controls = summary.querySelector(".task-controls");
+    const wanted = running && this.live && d.dataset.task === "running";
+    if (controls !== null && wanted && controls.dataset.waiting === waiting) return;
+    controls?.remove();
+    if (!wanted) return;
+    const fresh = taskControls(d.dataset.taskId, waiting === "true");
+    fresh.dataset.waiting = waiting;
+    summary.append(fresh);
   }
 
   handleTask(ev) {
@@ -908,6 +939,7 @@ class Turn {
     const call = rec !== undefined ? rec.call : (workflow === undefined ? this.steps.get(tuid) : undefined);
     if (call !== undefined) {
       call.dataset.task = ev.phase === "done" ? "done" : "running";
+      call.dataset.taskId = tid;
     } else if (this.live && !this.done) {
       if (ev.phase === "done") {
         this.activeTasks.delete(tid);
@@ -1927,6 +1959,7 @@ class Turn {
     this.finish(this.elapsed());
     // A turn that answered and only waited for a background task lost nothing.
     if (!this.waiting) this.fail("Response incomplete", "");
+    else if (this.live) loadHistory(); // its row stops saying it works
   }
 
   finish(ms) {
@@ -2589,7 +2622,8 @@ async function follow(r, mine) {
       return;
     }
     if (chunk.done) {
-      if (mine.turn.interruption !== null) mine.turn.abandon();
+      // Waiting: a person stopped the last task the turn waited for, so no result follows its answer.
+      if (mine.turn.interruption !== null || mine.turn.waiting) mine.turn.abandon();
       return;
     }
     buffer += chunk.value;

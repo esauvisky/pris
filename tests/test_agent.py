@@ -42,6 +42,15 @@ def test_every_actor_gets_every_tool_and_skill(admin, member):
         assert "{{" not in prompt
 
 
+def test_only_web_turns_can_run_commands_in_the_background(admin):
+    actor = users.actor_for_user(admin)
+    options, prompt = options_for(actor, "web")
+    assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" not in options.env and "run_in_background" in prompt
+    for channel in ("telegram", "voice", "cron"):
+        options, prompt = options_for(actor, channel)
+        assert options.env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1" and "`Bash` has no background mode" in prompt
+
+
 def test_a_private_server_is_only_for_an_admins_own_chat(admin, member):
     cfg = load_config()
     cfg.mcp_servers["books"] = {"command": "books", "args": [], "private": True}

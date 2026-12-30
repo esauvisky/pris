@@ -72,6 +72,54 @@ PROBE = r'''
 '''
 
 
+CONTROLS = r'''
+(async () => {
+  me = {admin: false};
+  loadHistory = loadModelLine = () => {};
+  body.classList.remove('empty');
+  setBusy(true);
+  current = 'conv';
+  const check = (ok, reason) => { if (!ok) throw Error(reason); };
+  const asked = [];
+  call = async (url, options) => { asked.push(`${options.method} ${url}`); return new Response(null, {status:204}); };
+  const events = [{type:'user', text:'Build it', images:[], files:[], at:Date.now()/1000, seq:1}];
+  const mine = {turn:drawThread(events,true).last};
+  async function send(event) {
+    event.seq = events.length + 1;
+    events.push(event);
+    await follow(new Response(`data: ${JSON.stringify(event)}\n\n`), mine);
+  }
+  const step = () => mine.turn.steps.get('b');
+  const buttons = () => [...step().querySelectorAll('summary .task-controls button')];
+  const names = () => buttons().map(b => b.textContent).join();
+  await send({type:'tool_use', id:'b', name:'Bash', input:{description:'Build',command:'make'}});
+  check(names() === '', 'not a task yet');
+  const task = {type:'task', task_id:'job', phase:'started', tool_use_id:'b', task_type:'local_bash',
+                description:'Build', last_tool:null, status:'running', summary:null};
+  await send(task);
+  check(names() === 'Background,Stop', `waiting: ${names()}`);
+  const box = buttons()[1].getBoundingClientRect();
+  check(box.width > 0 && box.right <= innerWidth, 'in view');
+  buttons()[0].click();
+  check(!step().open, 'the row stays closed');
+  await send({type:'tool_result', tool_use_id:'b', content:'In the background', is_error:false});
+  check(names() === 'Stop', `background: ${names()}`);
+  buttons()[0].click();
+  check(asked.join() === 'POST /api/conversations/conv/tasks/job/background,POST /api/conversations/conv/tasks/job/stop', asked.join());
+  await send({...task, phase:'done', status:'stopped', summary:'Build'});
+  check(names() === '', 'ended');
+  await send({...task, task_id:'flow', tool_use_id:'w', task_type:'local_workflow', workflow_name:'audit'});
+  const flow = mine.turn.$('.activities .task-controls');
+  check(flow.textContent === 'Stop', 'workflow');
+  await send({type:'text', text:'Started it.'});
+  await send({type:'result', duration_ms:5000, interrupted:false, waiting:true, is_error:false});
+  check(mine.turn.done && !mine.turn.el.innerText.includes('incomplete'), 'ends with its answer');
+  check(!mine.turn.el.querySelector('.task-controls'), 'nothing left to stop');
+  document.title = 'PASS';
+})().catch(err => { document.title = 'FAIL ' + err.message; });
+'''
+
+
 THREAD = r'''
 (async () => {
   me = {admin: false};
@@ -112,7 +160,7 @@ THREAD = r'''
 
 @pytest.mark.skipif(not shutil.which('chromium'), reason='needs Chromium')
 @pytest.mark.parametrize('width', [390, 1280])
-@pytest.mark.parametrize('probe', [PROBE, THREAD], ids=['tool-trail', 'turn-folds'])
+@pytest.mark.parametrize('probe', [PROBE, THREAD, CONTROLS], ids=['tool-trail', 'turn-folds', 'task-controls'])
 def test_chat_visibility(tmp_path, width, probe):
     site = tmp_path / 'site'
     shutil.copytree(STATIC, site)

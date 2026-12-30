@@ -342,6 +342,8 @@ def list_running_turns() -> list[dict]:
                     "status": item["status"],
                     "started_at": item["started_at"],
                     "workflow_name": item["workflow_name"],
+                    # A call the CLI has not reported as a task is listed by its own id and cannot be stopped alone.
+                    "stoppable": item["id"] != item["tool_use_id"],
                     # How many agents of a workflow are in each state; all 0 for any other task.
                     "agents": {
                         state: sum(s == state for s in item["agents"].values())
@@ -383,6 +385,22 @@ async def stop_turn(conversation_id: str) -> bool:
         run.cancel()
         await asyncio.wait({run.task}, timeout=2.0)
     return True
+
+
+async def stop_task(conversation_id: str, task_id: str) -> bool:
+    """Stops one task of the running turn, which goes on. False when it is not running."""
+    if not is_running(conversation_id) or task_id not in RUNS[conversation_id].active_tasks:
+        return False
+    await RUNS[conversation_id].turn.stop_task(task_id)
+    return True
+
+
+async def background_task(conversation_id: str, task_id: str) -> bool:
+    """Lets the running turn go on while the task it waits on runs. False when the turn does not wait on it."""
+    if not is_running(conversation_id) or task_id not in RUNS[conversation_id].active_tasks:
+        return False
+    run = RUNS[conversation_id]
+    return await run.turn.background_task(run.active_tasks[task_id]["tool_use_id"])
 
 
 def message_view(user_event: dict) -> dict:

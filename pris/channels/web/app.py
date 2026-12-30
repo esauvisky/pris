@@ -26,6 +26,7 @@ from pris.core.config import CONVERSATIONS_DIR, load_config, load_prompt
 from pris.core.runtime import (
     Recovery,
     RecoveryConflict,
+    background_task,
     can_ask_aside,
     check_rewind,
     edit_answer,
@@ -46,6 +47,7 @@ from pris.core.runtime import (
     side_question,
     start_or_steer,
     stop_and_wait,
+    stop_task,
     stop_turn,
     wrap_carried,
 )
@@ -563,6 +565,20 @@ async def stop(conversation_id: str, ident: WebIdentity = Depends(require_sessio
     _owned(conversation_id, ident)
     if not await stop_turn(conversation_id):
         raise HTTPException(409, "nothing is running in this conversation")
+
+
+@web_app.post("/api/conversations/{conversation_id}/tasks/{task_id}/stop", status_code=204)
+async def stop_one_task(conversation_id: str, task_id: str, ident: WebIdentity = Depends(require_session)) -> None:
+    _owned(conversation_id, ident)
+    if not await stop_task(conversation_id, task_id):
+        raise HTTPException(409, "this task is not running")
+
+
+@web_app.post("/api/conversations/{conversation_id}/tasks/{task_id}/background", status_code=204)
+async def background_one_task(conversation_id: str, task_id: str, ident: WebIdentity = Depends(require_session)) -> None:
+    _owned(conversation_id, ident)
+    if not await background_task(conversation_id, task_id):
+        raise HTTPException(409, "the turn is not waiting on this task")
 
 
 @web_app.post("/api/conversations/{conversation_id}/btw")

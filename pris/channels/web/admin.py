@@ -394,6 +394,12 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(409, "turn is not running")
         return {"stopped": True, "conversation_id": conversation_id}
 
+    @app.post("/api/admin/turns/{conversation_id}/tasks/{task_id}/stop")
+    async def admin_stop_task(conversation_id: str, task_id: str, admin: User = Depends(require_admin)) -> dict:
+        if not await runtime.stop_task(conversation_id, task_id):
+            raise HTTPException(409, "task is not running")
+        return {"stopped": True, "task_id": task_id}
+
     @app.post("/api/admin/questions/{question_id}/cancel")
     async def admin_cancel_question(question_id: str, admin: User = Depends(require_admin)) -> dict:
         try:

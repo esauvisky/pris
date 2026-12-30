@@ -361,6 +361,7 @@ class Config:
             # A turn ends at its result and the CLI is closed there, which kills whatever it left in the
             # background. Without this the CLI starts the worker subagent in the background by default: the
             # turn then ends with "the worker is still running" and its findings never arrive.
+            # Web turns run without it (agent._options).
             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
             "CLAUDE_CONFIG_DIR": str(CLAUDE_CONFIG_DIR),
             "PRIS_ROOT": str(PRIS_ROOT),

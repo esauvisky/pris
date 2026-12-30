@@ -408,6 +408,12 @@ body:not(.readonly) #readonly-note, body.readonly #composer { display: none; }
   font-family: var(--mono); font-size: .76rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .activity-elapsed { flex: none; font-family: var(--mono); font-size: .78rem; color: var(--muted); }
+.task-controls { flex: none; display: flex; gap: 12px; }
+.task-controls button {
+  border: 0; background: none; padding: 0; color: var(--ink); font-size: .8125rem; font-weight: 600; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--ctl-line); text-underline-offset: 3px;
+}
+.task-controls button:disabled { color: var(--muted); cursor: default; }
 /* a running workflow: its agents counted by state, then the ones running or failed */
 .activity[data-kind="workflow"] { flex-wrap: wrap; }
 .workflow-counts { flex: 0 0 100%; font-size: .8125rem; font-style: italic; color: var(--ink-soft); }
@@ -913,7 +919,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .steps-toggle, .edit-answer, .btw-turn .copy-answer { padding: 11px 0; }
   .interim > .edit-answer { min-width: 44px; }
   #alternate-send { height: 44px; }
-  .queued-meta button { min-height: 44px; min-width: 44px; }
+  .queued-meta button, .task-controls button { min-height: 44px; min-width: 44px; }
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }
   #btw-input { padding-block: 10px; }

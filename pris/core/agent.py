@@ -457,6 +457,7 @@ def _options(
             user_name=actor.name,
             profile="none" if profile_file is None else str(profile_file),
             extra_tools=extra_tools,
+            background=load_prompt("background-web" if channel == "web" else "background"),
         ))
         # What is specific to a deployment (its host, a device map for voice) comes in as the extras of these prompts.
         if channel == "voice":
@@ -506,6 +507,9 @@ def _options(
     # A skill eval turn gets no $PRIS_ROOT/.env: its scripts reach no external service.
     base_env = cfg.harness_env() if channel == SKILL_EVAL_CHANNEL else cfg.child_env()
     env = base_env | {"PRIS_OUT_DIR": str(out_dir), "PRIS_WORK_DIR": str(conversation / "work")}
+    if channel == "web":
+        # With it the CLI reports no Bash task, so the chat could neither stop one nor send it to the background.
+        del env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]
     if profile.sampling is not None:
         # The CLI merges this object into every request body of the process: main agent, subagent and side queries.
         env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(profile.sampling)
@@ -991,9 +995,17 @@ class Turn:
         self.in_flight = False
         self.interrupting = False
         self.stopping = False
-        # Ids of the CLI's background tasks (a Workflow) that are still running. The CLI wakes the model when one
-        # finishes and answers again, so the turn ends only at a result that leaves none running.
+        # Ids of the CLI's background tasks (a Workflow; on web also a shell command or a worker) that are still
+        # running. The CLI wakes the model when one finishes and answers again, so the turn ends only at a result that
+        # leaves none running, or when a person stops the last one (silent).
         self.background: set[str] = set()
+        # True from a result that left tasks running until the CLI wakes the model or a message is steered in.
+        self.waiting = False
+        # Ids of subagent tasks; of the tasks a person stopped; and of those whose stop does not wake the model: the
+        # CLI answers the stop of a subagent, not that of a shell command or a workflow.
+        self.subagents: set[str] = set()
+        self.stopped: set[str] = set()
+        self.silent: set[str] = set()
         # What each workflow last reported of its agents, by task id and agent index. The CLI lists all of them
         # in every progress message; an event keeps only the ones that changed.
         self.workflow_agents: dict[str, dict[int, dict]] = {}
@@ -1080,8 +1092,20 @@ class Turn:
                         for user_event in taken:
                             yield user_event
                         if isinstance(message, SystemMessage) and message.subtype == "background_tasks_changed":
-                            self.background = {task["task_id"] for task in message.data["tasks"]}
+                            # "ambient" is set only on tasks that are not work, such as live-update watchers.
+                            left = {task["task_id"] for task in message.data["tasks"] if not task.get("ambient")}
+                            ended, self.background = self.background - left, left
+                            if self.waiting and ended and not left and ended <= self.silent:
+                                # No result comes after this, and the last one already gave the answer.
+                                self.finished = True
+                                return
+                        if isinstance(message, TaskStartedMessage) and message.task_type == "local_agent":
+                            self.subagents.add(message.task_id)
+                        if (isinstance(message, TaskNotificationMessage) and message.status == "stopped"
+                                and message.task_id in self.stopped - self.subagents):
+                            self.silent.add(message.task_id)
                         if isinstance(message, SystemMessage) and message.subtype == "init":
+                            self.waiting = False
                             new_session_id = message.data["session_id"]
                             if new_session_id != self.session_id or self.resume_at is not None:
                                 self.session_id = new_session_id
@@ -1114,11 +1138,12 @@ class Turn:
                                 yield event
                             continue
                         self.in_flight = False
+                        # The turn stays open after this result for a background task, and answers again
+                        # when the task ends.
+                        self.waiting = not self.stopping and not self.pending and bool(self.background)
                         yield events[0] | {
                             "interrupted": self.interrupting or self.stopping,
-                            # The turn stays open after this result for a background task, and answers again
-                            # when the task ends.
-                            "waiting": not self.stopping and not self.pending and bool(self.background),
+                            "waiting": self.waiting,
                         }
                         self.interrupting = False
                         if self.stopping:
@@ -1188,6 +1213,19 @@ class Turn:
             return
         await self._interrupt()
 
+    async def stop_task(self, task_id: str) -> None:
+        # Before the request: the CLI reports the end of the task ahead of its answer.
+        self.stopped.add(task_id)
+        await self.client.stop_task(task_id)
+
+    async def background_task(self, tool_use_id: str) -> bool:
+        """Moves the task the call waits on to the background. False when the call waits on none."""
+        # The Python SDK has no method for this request; the TypeScript one has backgroundTasks().
+        response = await self.client._query._send_control_request(
+            {"subtype": "background_tasks", "tool_use_id": tool_use_id}
+        )
+        return response["backgrounded"]
+
     def terminate(self) -> None:
         """Sends SIGTERM to the CLI subprocess so disconnect() does not wait 5s for stdin EOF."""
         # client, _transport, and _process are None before connect() spawns the CLI or after disconnect().
@@ -1218,6 +1256,7 @@ class Turn:
         steered, self.pending = self.pending, []
         self.taken.extend(event for _, _, event in steered)
         self.in_flight = True
+        self.waiting = False
         await self.client.query(_user_message(
             "\n\n".join(text for text, _, _ in steered),
             [image for _, batch, _ in steered for image in batch],
