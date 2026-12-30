@@ -99,9 +99,10 @@ class _Thought:
 
 @dataclass
 class _Note:
-    """A message the user steered into the running turn."""
+    """A message the user steered into the running turn, or a line about the session that nobody wrote."""
 
     text: str
+    steered: bool
 
 
 @dataclass
@@ -264,6 +265,8 @@ class Progress:
         self._interval = DRAFT_INTERVAL if self._draft else MESSAGE_INTERVAL
         self._tick = DRAFT_TICK if self._draft else MESSAGE_TICK
         self._entries: list[_Thought | _Note | _Step] = []
+        # What the live view says while the CLI waits to send a failed request again.
+        self._retry: str | None = None
         # Public URL of the admin inbox, for the pending brain changes the turn leaves behind.
         self._inbox_url = None if cfg.web is None or cfg.web.url is None else cfg.web.url.rstrip("/") + "/admin#inbox"
         self._by_tool: dict[str, _Step] = {}
@@ -285,7 +288,13 @@ class Progress:
 
     def add(self, ev: dict) -> None:
         """Takes one event of the turn. No I/O happens here."""
+        self._retry = ev["text"] if ev["type"] == "retry" else None
         match ev["type"]:
+            case "retry":
+                self._dirty.set()
+            case "note":
+                self._entries.append(_Note(one_line(ev["text"], HEADLINE_CHARS), steered=False))
+                self._dirty.set()
             case "thinking" if ev["agent"] is None:
                 self._commit_narration()
                 thought = one_line(scrub_secrets(ev["text"], self._secrets), THOUGHT_CHARS)
@@ -330,7 +339,7 @@ class Progress:
             # The first user event is the message this turn answers; a later one was steered into it.
             case "user" if self._seen_user:
                 self._commit_narration()
-                self._entries.append(_Note(one_line(ev["text"], NOTE_CHARS)))
+                self._entries.append(_Note(one_line(ev["text"], NOTE_CHARS), steered=True))
                 self._dirty.set()
             case "user":
                 self._seen_user = True
@@ -409,7 +418,8 @@ class Progress:
             group = list(run)
             entry = group[-1]
             if isinstance(entry, _Note):
-                lines.append(f"{_BULLET} <b>New message</b> {html.escape(entry.text, quote=False)}")
+                who = "<b>New message</b> " if entry.steered else ""
+                lines.append(f"{_BULLET} {who}{html.escape(entry.text, quote=False)}")
                 continue
             line = f"{_BULLET} {entry.tool}"
             if len(group) > 1:
@@ -472,7 +482,9 @@ class Progress:
         thoughts = [e for e in self._entries if isinstance(e, _Thought)]
         # A running workflow shows as a block of its agents instead of a row, once it has reported any.
         workflows = [e for e in self._entries if isinstance(e, _Step) and e.agents and e.state == "running"]
-        if thoughts:
+        if self._retry is not None:
+            headline = self._retry
+        elif thoughts:
             headline = one_line(thoughts[-1].text, HEADLINE_CHARS)
         elif workflows:
             # Nothing was thought since the turn's last answer: it only waits for them.

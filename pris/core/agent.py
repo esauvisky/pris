@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 from claude_agent_sdk import (
@@ -24,6 +25,8 @@ from claude_agent_sdk import (
     HookMatcher,
     PermissionResultAllow,
     PermissionResultDeny,
+    RateLimitEvent,
+    RateLimitInfo,
     ResultMessage,
     StreamEvent,
     SystemMessage,
@@ -52,6 +55,7 @@ from pris.core.config import (
     WORKSPACE_DIR,
     Config,
     TurnProfile,
+    load_config,
     load_prompt,
 )
 from pris.core.users import Actor
@@ -877,13 +881,56 @@ def _browser_events(message, conversation: Path) -> list[dict]:
             return [{"type": "delta", "text": ev["delta"]["text"], "new_block": False}]
         return []
     if isinstance(message, SystemMessage):
-        return []
+        return _system_events(message)
+    if isinstance(message, RateLimitEvent):
+        text = _limit_text(message.rate_limit_info)
+        return [] if text is None else [{"type": "note", "text": text}]
     return [{"type": "other", "agent": None, "kind": type(message).__name__}]
 
 
 WARM_CHANNELS: frozenset[str] = frozenset({"voice", "telegram", "web"})
 WARM_IDLE_SECONDS = 900.0
 WARM_MAX_CLIENTS = 4
+
+
+def _system_events(message: SystemMessage) -> list[dict]:
+    data = message.data
+    if message.subtype == "api_retry":
+        # usage_limit is set only while the CLI waits for the account's limit to reset.
+        if "usage_limit" in data:
+            return [{"type": "retry", "text": f"Waiting for the usage limit to reset{_reset_time(data['usage_limit']['resets_at'])}"}]
+        # null for a request that got no answer at all.
+        cause = "no connection" if data["error_status"] is None else f"error {data['error_status']}"
+        return [{"type": "retry", "text": f"Retrying, attempt {data['attempt']} of {data['max_retries']} ({cause})"}]
+    if message.subtype == "compact_boundary":
+        meta = data["compact_metadata"]
+        before = _token_count(meta["pre_tokens"])
+        # The CLI does not always count what is left.
+        text = f"from {before} to {_token_count(meta['post_tokens'])}" if "post_tokens" in meta else f"at {before}"
+        return [{"type": "note", "text": f"Conversation compacted {text} tokens"}]
+    if message.subtype == "model_refusal_fallback":
+        return [{"type": "note", "text": data["content"]}]
+    return []
+
+
+def _token_count(count: int) -> str:
+    return str(count) if count < 1000 else f"{round(count / 1000)}k"
+
+
+def _reset_time(at: int) -> str:
+    return datetime.fromtimestamp(at, load_config().timezone).strftime(" on %b %d at %H:%M")
+
+
+_LIMIT_NAMES = {"five_hour": "5-hour ", "seven_day": "weekly ", "seven_day_opus": "weekly Opus ", "seven_day_sonnet": "weekly Sonnet "}
+
+
+def _limit_text(info: RateLimitInfo) -> str | None:
+    if info.status == "allowed":
+        return None
+    # The CLI does not always name the limit, and can name new ones.
+    name = f"{_LIMIT_NAMES[info.rate_limit_type]}usage limit" if info.rate_limit_type in _LIMIT_NAMES else "usage limit"
+    resets = "" if info.resets_at is None else f" It resets{_reset_time(info.resets_at)}."
+    return f"The account {'is close to' if info.status == 'allowed_warning' else 'has reached'} its {name}.{resets}"
 
 
 @dataclass

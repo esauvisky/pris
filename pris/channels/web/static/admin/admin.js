@@ -5108,6 +5108,10 @@ function buildTranscript(convId, events) {
               el(
                 "details",
                 { className: "step" },
+        case "note":
+        case "retry":
+          turnBody.append(el("p", { className: "muted", textContent: ev.text }));
+          break;
                 el("summary", null, el("span", { className: "who", textContent: "Task" }), el("span", { className: "what", textContent: ev.text.split("\n")[0] })),
                 el("pre", { textContent: ev.text }),
               ),

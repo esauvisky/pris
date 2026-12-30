@@ -1778,6 +1778,12 @@ class Turn {
         return;
       }
       case "brain":
+      case "note":
+        this.addNote(null, ev.text);
+        return;
+      case "retry":
+        if (this.live && !this.done) this.status(ev.text);
+        return;
         this.renderBrain(ev);
         return;
       case "prompt":
