@@ -121,6 +121,7 @@ class WebConfig:
     examples: tuple[str, ...]
     url: str | None  # public URL of the web chat and admin panel, e.g. https://pris.example.com
     notifications: bool  # whether linked devices can get web push notifications
+    suggestions: bool  # whether an empty composer shows the message the CLI expects next
 
 
 @dataclass(frozen=True)
@@ -536,6 +537,9 @@ def _parse_web(raw_web: dict) -> WebConfig:
     notifications = raw_web["notifications"] if "notifications" in raw_web else True
     if not isinstance(notifications, bool):
         raise ValueError("web.notifications must be true or false")
+    suggestions = raw_web["suggestions"] if "suggestions" in raw_web else True
+    if not isinstance(suggestions, bool):
+        raise ValueError("web.suggestions must be true or false")
     return WebConfig(
         host=raw_web["host"],
         port=int(raw_web["port"]),
@@ -544,6 +548,7 @@ def _parse_web(raw_web: dict) -> WebConfig:
         examples=tuple(raw_web["examples"]) if "examples" in raw_web else (),
         url=url,
         notifications=notifications,
+        suggestions=suggestions,
     )
 
 
@@ -1077,6 +1082,7 @@ def masked_config_view(cfg: Config) -> dict:
             "examples": list(cfg.web.examples),
             "url": cfg.web.url,
             "notifications": cfg.web.notifications,
+            "suggestions": cfg.web.suggestions,
         }
     )
     telegram_view = (
@@ -1398,6 +1404,10 @@ def _update_config_sections(patch: dict) -> Config:
             new_web["notifications"] = web["notifications"]
         elif cfg.web is not None:
             new_web["notifications"] = cfg.web.notifications
+        if "suggestions" in web:
+            new_web["suggestions"] = web["suggestions"]
+        elif cfg.web is not None:
+            new_web["suggestions"] = cfg.web.suggestions
         raw["web"] = new_web
 
     if "telegram" in patch:

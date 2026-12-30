@@ -49,6 +49,7 @@ from pris.core.runtime import (
     stop_and_wait,
     stop_task,
     stop_turn,
+    suggestion,
     wrap_carried,
 )
 
@@ -471,6 +472,13 @@ def conversation(
         "forks": [{"id": f["id"], "title": f["title"]} for f in forks],
     }
     return Response(json.dumps(body), media_type="application/json")
+
+
+@web_app.get("/api/conversations/{conversation_id}/suggestion")
+async def suggested_message(conversation_id: str, ident: WebIdentity = Depends(require_session)) -> dict:
+    """The message the CLI expects next, for the empty composer; the answer waits while one may still come."""
+    _owned(conversation_id, ident)
+    return {"text": await suggestion(conversation_id)}
 
 
 @web_app.get("/api/conversations/{conversation_id}/events")

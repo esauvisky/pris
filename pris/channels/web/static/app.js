@@ -9,6 +9,7 @@ const tray = document.getElementById("tray");
 const menuBox = document.getElementById("commands");
 const attachBtn = document.getElementById("attach");
 const pasteBtn = document.getElementById("paste");
+const useSuggestion = document.getElementById("use-suggestion");
 const stopBtn = document.getElementById("stop");
 const alternateSend = document.getElementById("alternate-send");
 const sendBtn = document.getElementById("send");
@@ -1777,13 +1778,13 @@ class Turn {
         n.hidden = false;
         return;
       }
-      case "brain":
       case "note":
         this.addNote(null, ev.text);
         return;
       case "retry":
         if (this.live && !this.done) this.status(ev.text);
         return;
+      case "brain":
         this.renderBrain(ev);
         return;
       case "prompt":
@@ -2205,7 +2206,8 @@ function setStopEscalated(escalated) {
 function syncComposer() {
   const waiting = stream !== null && stream.turn.pendingQuestionId !== null;
   body.classList.toggle("asking", waiting);
-  input.placeholder = waiting ? "Reply to the question..." : "Message...";
+  if (waiting) input.placeholder = "Reply to the question...";
+  else input.placeholder = suggestion === null ? "Message..." : suggestion;
   syncSend();
   syncJump();
 }
@@ -2218,8 +2220,32 @@ function syncJump() {
     && cards.at(-1).getBoundingClientRect().bottom > topbar.getBoundingClientRect().bottom + QUESTION_PEEK_PX);
 }
 
+// The message the CLI expects next in the open conversation: it stands in the empty field until something is typed.
+let suggestion = null;
+
+// Called once a turn has ended or its conversation is drawn. The answer can take a few seconds, as the CLI does.
+async function loadSuggestion() {
+  if (current === null) return; // a command's reply on the empty page
+  const id = current;
+  const r = await call(`/api/conversations/${id}/suggestion`);
+  if (!r.ok) throw new Error(`conversation ${id} suggestion: HTTP ${r.status}`);
+  const { text } = await r.json();
+  if (current !== id || busy) return;
+  suggestion = text;
+  syncComposer();
+  fitInput();
+}
+
+function takeSuggestion() {
+  editDraft(draftKey(), () => suggestion);
+  input.focus();
+}
+useSuggestion.onmousedown = (e) => e.preventDefault(); // the press would take focus, and a phone's keyboard, from the input
+useSuggestion.onclick = takeSuggestion;
+
 function setBusy(b) {
   busy = b;
+  suggestion = null;
   body.classList.toggle("busy", b); // no answer is rewritten while a turn runs
   if (b && opening === current) opening = null; // a look at this conversation on its way would miss the turn that starts
   if (editingTurn !== null && editingTurn.answerEdit === null) editingTurn.editHint();
@@ -2330,6 +2356,7 @@ function canSend() {
 
 function syncSend() {
   sendBtn.disabled = alternateSend.disabled = !canSend();
+  useSuggestion.hidden = suggestion === null || input.value !== "" || attachments.length > 0;
   const text = input.value.trim();
   const command = BTW_RE.test(text) || FORK_RE.test(text) || (attachments.length === 0 && COMMAND_RE.test(text));
   const waiting = stream !== null && stream.turn.pendingQuestionId !== null;
@@ -2722,6 +2749,7 @@ async function watch(r, turn, controller, giveBack = () => {}) {
     // What the turn neither took nor left in the queue is in its history, or gone with its failure's note.
     for (const card of thread.querySelectorAll(".steering")) card.remove();
     setBusy(false);
+    await loadSuggestion();
     return;
   }
   if (current === null) {
@@ -3249,6 +3277,7 @@ async function openConversation(id, since = null) {
   // starting: a queued message's turn is on its way, and the stream brings it.
   if ((!running && !starting) || last === null) {
     setBusy(false);
+    loadSuggestion();
     return;
   }
   setBusy(true);
@@ -5498,6 +5527,11 @@ const SHORTCUTS = [
   { keys: [MOD, "Enter"], label: "Send now" },
   { keys: [MOD, "Shift", "Enter"], label: "Queue for when this turn ends" },
   { keys: ["Shift", "Enter"], label: "New line (Enter also adds lines once multi-line)" },
+  {
+    keys: ["Tab"], label: "Use the suggested message (empty composer)",
+    match: (e) => e.target === input && e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !useSuggestion.hidden,
+    run: takeSuggestion,
+  },
   {
     keys: ["↑"], label: "Edit the last queued message (empty composer)",
     match: (e) => e.target === input && e.key === "ArrowUp" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey

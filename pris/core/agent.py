@@ -259,6 +259,9 @@ def _tool_result_text(content: str | list[dict] | None) -> str:
     return "\n".join(part["text"] if part["type"] == "text" else f"[{part['type']}]" for part in content)
 
 
+SUGGEST_FLAG = "prompt-suggestions"
+
+
 def _options(
     cfg: Config,
     conversation_id: str,
@@ -535,6 +538,8 @@ def _options(
         env=env,
         agents=agents,
         hooks=hooks,
+        # Only the web chat has a field to show one in.
+        extra_args={SUGGEST_FLAG: "true"} if channel == "web" and cfg.web.suggestions else {},
         # Voice speaks the reply while it is generated, so it needs the raw text deltas.
         include_partial_messages=channel == "voice",
         resume=opt_resume,
@@ -888,11 +893,6 @@ def _browser_events(message, conversation: Path) -> list[dict]:
     return [{"type": "other", "agent": None, "kind": type(message).__name__}]
 
 
-WARM_CHANNELS: frozenset[str] = frozenset({"voice", "telegram", "web"})
-WARM_IDLE_SECONDS = 900.0
-WARM_MAX_CLIENTS = 4
-
-
 def _system_events(message: SystemMessage) -> list[dict]:
     data = message.data
     if message.subtype == "api_retry":
@@ -933,6 +933,13 @@ def _limit_text(info: RateLimitInfo) -> str | None:
     return f"The account {'is close to' if info.status == 'allowed_warning' else 'has reached'} its {name}.{resets}"
 
 
+WARM_CHANNELS: frozenset[str] = frozenset({"voice", "telegram", "web"})
+WARM_IDLE_SECONDS = 900.0
+WARM_MAX_CLIENTS = 4
+# The CLI sends the suggestion about 2 s after the result, and none at all when it has no idea.
+SUGGESTION_SECONDS = 20.0
+
+
 @dataclass
 class _WarmClient:
     conversation_id: str
@@ -940,6 +947,8 @@ class _WarmClient:
     key: tuple
     active_turn: list["Turn"]
     idle_task: asyncio.Task
+    # Reads the message the CLI expects next; None where nothing shows it.
+    suggestion: asyncio.Task[str | None] | None = None
 
 
 # Ordered oldest-used first (LRU); capped at WARM_MAX_CLIENTS.
@@ -956,7 +965,7 @@ def _warm_key(
     prompt_sha = hashlib.sha256(prompt_path.read_bytes()).hexdigest()
     mcp_json = json.dumps(options.mcp_servers, sort_keys=True)
     env_json = json.dumps(options.env, sort_keys=True)
-    return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json)
+    return (conversation_id, session_id, profile, prompt_sha, mcp_json, env_json, SUGGEST_FLAG in options.extra_args)
 
 
 def _client_alive(client: ClaudeSDKClient) -> bool:
@@ -965,7 +974,38 @@ def _client_alive(client: ClaudeSDKClient) -> bool:
     return proc is None or proc.returncode is None
 
 
+async def _read_suggestion(client: ClaudeSDKClient) -> str | None:
+    try:
+        async with asyncio.timeout(SUGGESTION_SECONDS):
+            # The raw stream: the SDK's parser drops the message types it does not know, this one among them.
+            async for message in client._query.receive_messages():
+                if message["type"] == "prompt_suggestion":
+                    return message["suggestion"]
+    except TimeoutError:
+        pass
+    return None
+
+
+async def _stop_suggestion(slot: _WarmClient) -> None:
+    """Ends the read before anything else reads the client's stream."""
+    if slot.suggestion is not None and not slot.suggestion.done():
+        slot.suggestion.cancel()
+        await asyncio.wait({slot.suggestion})
+
+
+async def suggestion(conversation_id: str) -> str | None:
+    """The message the CLI expects next in a conversation, waiting while it may still come. None once another turn has
+    started, when the idle client is gone, and when the CLI had no idea."""
+    slot = _warm_clients.get(conversation_id)
+    if slot is None or slot.suggestion is None:
+        return None
+    # Not awaited itself: a page that goes away must not cancel it for the others.
+    await asyncio.wait({slot.suggestion})
+    return None if slot.suggestion.cancelled() else slot.suggestion.result()
+
+
 async def _disconnect_slot(slot: _WarmClient) -> None:
+    await _stop_suggestion(slot)
     cur = asyncio.current_task()
     if slot.idle_task is not cur and not slot.idle_task.done():
         slot.idle_task.cancel()
@@ -1099,6 +1139,7 @@ class Turn:
             if slot is not None and can_reuse and slot.key == key and _client_alive(slot.client):
                 if not slot.idle_task.done():
                     slot.idle_task.cancel()
+                await _stop_suggestion(slot)
                 slot.active_turn[0] = self
                 active_turn = slot.active_turn
                 client = slot.client
@@ -1212,6 +1253,7 @@ class Turn:
                                     key=final_key,
                                     active_turn=active_turn,
                                     idle_task=None,  # type: ignore[arg-type]
+                                    suggestion=asyncio.create_task(_read_suggestion(client)) if SUGGEST_FLAG in options.extra_args else None,
                                 )
                                 slot.idle_task = asyncio.create_task(_warm_idle_expire(slot))
                                 await _park_warm(slot)

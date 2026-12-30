@@ -21,6 +21,7 @@ from pris.core.agent import (
     rewritten_cli_reply,
     sent_prompt,
     side_query,
+    suggestion,
 )
 from pris.core.config import (
     BRAIN_DIR,

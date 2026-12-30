@@ -59,7 +59,8 @@
     "title": "Pris",
     "examples": [],
     "url": null,
-    "notifications": true
+    "notifications": true,
+    "suggestions": true
   },
   "telegram": {
     "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",

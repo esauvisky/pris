@@ -291,6 +291,10 @@ body:not(.empty) #dock {
   transition: background-color .15s var(--ease-out), border-color .15s var(--ease-out);
 }
 #stop[hidden] + #alternate-send { display: none; }
+#use-suggestion {
+  flex: none; height: 2.375rem; padding: 0 10px; border: 0; border-radius: var(--r-ctl); background: transparent;
+  color: var(--ink-soft); font-size: .875rem; font-weight: 600; transition: background-color .15s var(--ease-out), color .15s var(--ease-out);
+}
 
 /* what waits for the turn to end, above the composer: dashed, since it has not been sent */
 #queued {
@@ -828,7 +832,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   #history .rail-answer button:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   .pill:hover, .edit-cancel:hover:not(:disabled), #stop:hover, .choice:hover:not(:disabled, :has(> :disabled)), #deep-search-btn:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }
   #stop.escalate:hover { background: var(--err-bg); border-color: var(--err-ink); }
-  #attach:hover:not(:disabled), #paste:hover, #picker-btn:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .copy-prompt:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
+  #attach:hover:not(:disabled), #paste:hover, #picker-btn:hover, #use-suggestion:hover, #model-line:hover:not(:disabled), .edit-btn:hover, .copy-prompt:hover, .step > summary:hover, .brain-diff > summary:hover, #commands li[aria-selected="false"]:hover { background: var(--hover); color: var(--ink); }
   .edit-btn, .copy-prompt { opacity: 0; }
   #history .star[aria-pressed="false"] { opacity: 0; }
   #history .history-row:hover .star, #history .history-row:has(:focus-visible) .star { opacity: 1; }
@@ -889,8 +893,8 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
 @media (max-width: 600px) {
   main, #composer, #queued { width: calc(100% - 1.5rem); }
   /* with Queue and Stop beside it the field would be too narrow: it takes a row of its own while a turn runs */
-  #composer:has(#stop:not([hidden])) #input { order: -1; flex: 0 0 100%; }
-  #composer:has(#stop:not([hidden])) #stop { margin-left: auto; }
+  #composer:has(:is(#stop, #use-suggestion):not([hidden])) #input { order: -1; flex: 0 0 100%; }
+  #composer :is(#stop, #use-suggestion):not([hidden]) { margin-left: auto; }
   #commands, #tray { order: -2; }
   .turn > summary { padding: 10px 14px; gap: 8px; }
   #lineage .lineage-text { display: none; }
@@ -918,7 +922,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .brain-diff > summary, #commands li { min-height: 44px; align-items: center; }
   .steps-toggle, .edit-answer, .btw-turn .copy-answer { padding: 11px 0; }
   .interim > .edit-answer { min-width: 44px; }
-  #alternate-send { height: 44px; }
+  #alternate-send, #use-suggestion { height: 44px; }
   .queued-meta button, .task-controls button { min-height: 44px; min-width: 44px; }
   .step > summary { min-height: 44px; align-items: center; }
   .attached button::before { content: ""; position: absolute; inset: -12px; }

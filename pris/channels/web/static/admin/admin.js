@@ -2515,6 +2515,7 @@ async function renderWebChannel(seq) {
   const webTitle = el("input", { type: "text", required: true, value: cfg.web.title });
   const webExamples = el("textarea", { placeholder: "One starter prompt per line", value: cfg.web.examples.join("\n") });
   const webNotifications = el("input", { type: "checkbox", checked: cfg.web.notifications });
+  const webSuggestions = el("input", { type: "checkbox", checked: cfg.web.suggestions });
   const behavior = channelBehavior("web", roles, { model: "In a chat, /model and /effort override the main agent for that chat." });
 
   const form = settingsForm(
@@ -2532,13 +2533,17 @@ async function renderWebChannel(seq) {
       ),
       panel(
         "Chat page",
-        { depth: 1, intro: "What a visitor sees before the first message." },
+        { depth: 1, intro: "What a visitor sees before the first message, and in the empty message field after an answer." },
         el(
           "div",
           { className: "form-grid" },
           field("Title", webTitle),
           field("Starter prompts", webExamples, { full: true, hint: "One per line. Shown as suggestions in an empty chat." }),
         ),
+        check(webSuggestions, "Suggested messages", {
+          help: "After an answer, the empty message field shows what the person may want to say next. Tab or Use writes it in the field; nothing is sent by itself.",
+          note: "Each one is a short extra request on the chat's model, which reuses the conversation's prompt cache.",
+        }),
       ),
       ...behavior.panels,
       panel(
@@ -2558,6 +2563,7 @@ async function renderWebChannel(seq) {
         examples: webExamples.value.split("\n").map((s) => s.trim()).filter((s) => s !== ""),
         url: trimOrNull(webUrl.value),
         notifications: webNotifications.checked,
+        suggestions: webSuggestions.checked,
       },
       channels: { web: behavior.read() },
     }),
@@ -5102,16 +5108,16 @@ function buildTranscript(convId, events) {
         case "notice":
           turnBody.append(el("p", { className: "notice", textContent: ev.text }));
           break;
+        case "note":
+        case "retry":
+          turnBody.append(el("p", { className: "muted", textContent: ev.text }));
+          break;
         case "prompt":
           if (ev.agent) {
             turnBody.append(
               el(
                 "details",
                 { className: "step" },
-        case "note":
-        case "retry":
-          turnBody.append(el("p", { className: "muted", textContent: ev.text }));
-          break;
                 el("summary", null, el("span", { className: "who", textContent: "Task" }), el("span", { className: "what", textContent: ev.text.split("\n")[0] })),
                 el("pre", { textContent: ev.text }),
               ),
