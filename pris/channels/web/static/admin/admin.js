@@ -2702,7 +2702,7 @@ async function renderVoiceChannel(seq) {
               field("API key", key, { help: "The bearer key the voice assistant sends. It identifies the device, not a person: with admin on, admin capabilities follow the wake-name rule in the voice prompt.", hint: on ? `Leave ${SECRET_MASK} to keep the current key.` : undefined }),
             ),
         )),
-        switched(enabled, check(adminVoice, "Run voice turns as admin", { help: "On: voice turns run as admin, gated in the prompt: cron changes, restart, topic closing, and a search over every conversation apply only when the utterance starts by addressing Pris; otherwise the turn acts as non-admin.", note: "Off: voice turns run as non-admin: no cron changes, no restart, no topic closing, searches only this conversation." })),
+        switched(enabled, check(adminVoice, "Run voice turns as admin", { help: "On: voice turns run as admin, gated in the prompt: cron changes, restart, topic closing, and other accounts' conversations apply only when the utterance starts by addressing Pris. Anybody who speaks can refer to and ask about the admins' conversations.", note: "Off: voice turns run as non-admin: no cron changes, no restart, no topic closing, and only what was said by voice is known." })),
       ),
       switched(enabled, el(
         "div",

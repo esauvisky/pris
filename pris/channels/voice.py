@@ -41,6 +41,13 @@ IDLE_SECONDS = 1200
 DELAY_MINUTES = (2, 5, 10, 20)
 # The answers it picks from when it estimates how many seconds a request takes to answer.
 DURATION_SECONDS = (5, 10, 20, 30, 60, 90, 120, 180, 300, 600)
+# The latest conversations given to the model with a request, so that it understands what the speaker refers to: how
+# far back a new voice conversation looks, how many at most, and how much text of each and of all of them.
+RECENT_SOURCES = ("web", "telegram", "voice")
+RECENT_SECONDS = 48 * 3600
+RECENT_CONVERSATIONS = 12
+RECENT_CHARS_EACH = 2500
+RECENT_CHARS_TOTAL = 10_000
 
 
 @contextlib.asynccontextmanager
@@ -83,6 +90,7 @@ class _Slot:
     answered_at: float | None  # time.time() when its HTTP reply was produced; None while the request is open
     superseded: bool  # a newer request merged it; its HTTP reply must be empty
     acked: bool = False  # its HTTP reply was only the opener: the turn is still researching
+    recent: str = ""  # the latest conversations given to the model with it; a merged request gets the same ones
 
 
 # Key = conversation id. Entries are never pruned: one small object per voice conversation.
@@ -122,6 +130,41 @@ def merge_utterances(prev: str, new: str) -> str:
         if prev_words[-n:] == new_words[:n]:
             return " ".join(prev_words + new_words[n:])
     return f"{prev} {new}"
+
+
+def _recent_conversations(cfg: Config, conv_id: str) -> str:
+    """The ends of the latest conversations the speaker may refer to, newest first, "" when there are none. A voice
+    conversation that goes on gets only those active since its last request: it was given the earlier ones."""
+    conv = db.get_conversation(conv_id)
+    parts: list[str] = []
+    left = RECENT_CHARS_TOTAL
+    for c in db.recent_conversations(
+        users.voice_history_ids(cfg),
+        RECENT_SOURCES,
+        since=time.time() - RECENT_SECONDS if conv is None else conv["last_activity_at"],
+        limit=RECENT_CONVERSATIONS,
+        exclude_conversation_id=conv_id,
+    ):
+        lines = [
+            f"{'Person' if ev['type'] == 'user' else 'You'}: {ev['text']}"
+            for ev in db.conversation_events(c["id"])
+            if ev["type"] == "user" or (ev["type"] == "text" and ev["agent"] is None)
+        ]
+        messages = "\n".join(lines)
+        size = min(RECENT_CHARS_EACH, left)
+        if len(messages) > size:
+            messages = "..." + messages[-size:]
+        parts.append(load_prompt(
+            "voice-recent-conversation",
+            title=c["title"],
+            source=c["source"],
+            when=datetime.fromtimestamp(c["last_activity_at"], tz=cfg.timezone).strftime("%Y-%m-%d %H:%M"),
+            messages=messages,
+        ))
+        left -= len(messages)
+        if left <= 0:
+            break
+    return "\n\n".join(parts)
 
 
 def _substitute_message(obj, message: str):
@@ -374,6 +417,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
                 model_id = cfg.models[channel.main.role].model
                 effort = await decision.pick_effort(cfg, None, prompt, model_id, channel.efforts)
             speculation.note_request(conv_id)
+        recent = slot.recent if mergeable else _recent_conversations(cfg, conv_id)
         opener, wait_seconds, delay_on_timeout = _opening(cfg, estimate)
         slot = _Slot(
             conversation_id=conv_id,
@@ -383,6 +427,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             delay_on_timeout=delay_on_timeout,
             answered_at=None,
             superseded=False,
+            recent=recent,
         )
         _slots[conv_id] = slot
         _last_conv_id = conv_id
@@ -394,7 +439,7 @@ async def _begin_turn(cfg: Config, user_text: str, stream_mode: bool):
             # The API key authenticates the device, not a person: every request runs as the system user voice,
             # as an admin only when voice.admin is on (admin capabilities follow the wake-name rule in the prompt).
             actor=users.system_actor(users.VOICE_ID, is_admin=cfg.voice.admin),
-            prompt=prompt,
+            prompt=load_prompt("voice-recent", conversations=recent, message=prompt) if recent else prompt,
             images=[],
             user_event={"type": "user", "text": prompt, "images": [], "files": [], "at": time.time()},
             # No /model or /effort for the voice chat: input is speech. The decision model may pick the effort.

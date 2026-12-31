@@ -1440,3 +1440,76 @@ def test_device_sign_in_asks_for_an_org_scoped_token(monkeypatch):
     dec = load_config().decision
     asyncio.run(decision.start_login(dec))
     assert seen == [{"client_id": dec.refresh.client_id, "supports_org_scope": True}]
+
+
+def test_a_voice_request_carries_the_latest_conversations(monkeypatch, admin, member):
+    from pris.channels import voice
+    from pris.core import runtime
+
+    raw = json.loads(CONFIG_PATH.read_text())
+    before = copy.deepcopy(raw)
+    raw["voice"]["admin"] = True
+    raw["channels"]["voice"]["new_probability"] = None
+    save_config(raw)
+    cfg = load_config()
+
+    def conversation(user_id: str, source: str, answer: str) -> str:
+        cid = str(uuid.uuid4())
+        db.create_conversation(cid, source, user_id, "probe", "m")
+        db.append_event(cid, {"type": "user", "text": "how do I sing here?"})
+        db.append_event(cid, {"type": "text", "agent": None, "text": answer})
+        return cid
+
+    conversation(admin.id, "web", "x" * voice.RECENT_CHARS_EACH + " pair the TV with the V9")
+    conversation(member.id, "web", "BIA-ONLY")
+    conversation(admin.id, "cron", "CRON-ONLY")
+
+    started: list[tuple[str, dict]] = []
+
+    async def fake_start(c, cid, **kw):
+        if db.get_conversation(cid) is None:
+            db.create_conversation(cid, "voice", "voice", "probe", "m")
+        else:
+            db.touch_conversation(cid, "m")
+        started.append((cid, kw))
+        return runtime.Started(cid, 0, False, {}, "m", "low")
+
+    db.set_chat_state("voice", clear_conversation=True)
+    monkeypatch.setattr(voice, "_slots", {})
+    monkeypatch.setattr(voice, "_last_conv_id", None)
+    monkeypatch.setattr(decision, "pick_effort", lambda *a: asyncio.sleep(0, result="low"))
+    monkeypatch.setattr(voice, "_estimate_seconds", lambda *a: asyncio.sleep(0, result=5))
+    monkeypatch.setattr(voice, "stop_turn", lambda cid: asyncio.sleep(0, result=True))
+    monkeypatch.setattr(voice, "start_or_steer", fake_start)
+    monkeypatch.setattr(voice, "_collect_and_notify", lambda c, s: asyncio.sleep(0))
+
+    async def play():
+        await voice._begin_turn(cfg, "how do I connect that V9?", stream_mode=False)
+        cid, kw = started[-1]
+        assert "pair the TV with the V9" in kw["prompt"] and kw["prompt"].endswith("how do I connect that V9?")
+        assert "BIA-ONLY" not in kw["prompt"] and "CRON-ONLY" not in kw["prompt"]
+        assert kw["user_event"]["text"] == kw["title"] == "how do I connect that V9?"
+
+        # Restarted at once: the merged request has the same conversations, given once.
+        await voice._begin_turn(cfg, "over bluetooth", stream_mode=False)
+        merged = started[-1][1]["prompt"]
+        assert started[-1][0] == cid and merged.count("pair the TV with the V9") == 1
+        assert merged.endswith("how do I connect that V9? over bluetooth")
+
+        # The conversation goes on: only what happened elsewhere since then is new to it.
+        voice._slots[cid].answered_at = 1.0
+        await voice._begin_turn(cfg, "and now?", stream_mode=False)
+        assert started[-1][0] == cid and started[-1][1]["prompt"] == "and now?"
+        voice._slots[cid].answered_at = 1.0
+        conversation(admin.id, "telegram", "the cable is in the lab")
+        await voice._begin_turn(cfg, "where is it?", stream_mode=False)
+        assert "the cable is in the lab" in started[-1][1]["prompt"] and "V9" not in started[-1][1]["prompt"]
+
+    try:
+        asyncio.run(play())
+        # Without voice.admin the speaker has only what was said by voice.
+        raw["voice"]["admin"] = False
+        save_config(raw)
+        assert "V9" not in voice._recent_conversations(load_config(), str(uuid.uuid4()))
+    finally:
+        save_config(before)

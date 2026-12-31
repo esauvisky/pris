@@ -625,6 +625,20 @@ def list_conversations(
     return [dict(r) for r in rows]
 
 
+def recent_conversations(
+    user_ids: Sequence[str], sources: Sequence[str], *, since: float, limit: int, exclude_conversation_id: str
+) -> list[dict]:
+    """The conversations of these users on these channels active after `since`, newest first."""
+    rows = _conn.execute(
+        "SELECT id, source, title, last_activity_at FROM conversations "
+        f"WHERE user_id IN ({', '.join('?' * len(user_ids))}) AND source IN ({', '.join('?' * len(sources))}) "
+        "AND last_activity_at > ? AND id != ? AND id NOT IN (SELECT conversation_id FROM resume_searches) "
+        "ORDER BY last_activity_at DESC LIMIT ?",
+        (*user_ids, *sources, since, exclude_conversation_id, limit),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def list_conversation_facets() -> dict:
     """Returns {'sources': sorted distinct sources, 'users': sorted distinct user_ids} from conversations."""
     sources = [r[0] for r in _conn.execute("SELECT DISTINCT source FROM conversations ORDER BY source").fetchall()]

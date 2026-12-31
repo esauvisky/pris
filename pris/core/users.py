@@ -222,6 +222,13 @@ def actor_for_id(user_id: str) -> Actor:
     return actor_for_user(get_user(user_id))
 
 
+def voice_history_ids(cfg: Config) -> tuple[str, ...]:
+    """Whose conversations any voice speaker may refer to: the speaker's own, and the admins' when voice runs as
+    an admin."""
+    admins = [u.id for u in list_users() if u.is_admin] if cfg.voice.admin else []
+    return (VOICE_ID, *admins)
+
+
 def display_name(user_id: str) -> str:
     """What the admin panel shows for a stored user id."""
     row = db.get_user_row(user_id)

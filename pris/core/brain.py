@@ -431,6 +431,7 @@ PROMPT_DECISION_FAMILIES: tuple[tuple[str, str], ...] = (
 PROMPT_WRAPPERS: frozenset[str] = frozenset({
     "attached-file", "attached-files", "attached-images", "audio-transcript", "btw", "btw-earlier", "btw-show-image",
     "file-no-caption", "fork", "fork-btw", "photo-no-caption", "telegram-reply", "telegram-sender", "unanswered",
+    "voice-recent", "voice-recent-conversation",
 })
 
 

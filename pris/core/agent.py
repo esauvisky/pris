@@ -42,7 +42,7 @@ from claude_agent_sdk import (
     fork_session,
 )
 
-from pris.core import db, skills, speculation, status
+from pris.core import db, skills, speculation, status, users
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.config import (
     BRAIN_DIR,
@@ -470,7 +470,7 @@ def _options(
         if channel == "voice":
             parts.append(load_prompt("voice"))
             if actor.is_admin:
-                parts.append(load_prompt("voice-admin"))
+                parts.append(load_prompt("voice-admin", owners=", ".join(f"`{i}`" for i in users.voice_history_ids(cfg))))
         if not actor.is_admin:
             parts.append(load_prompt("non-admin", name=actor.name))
         sys_prompt = "\n\n---\n\n".join(parts)
