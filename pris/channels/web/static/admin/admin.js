@@ -892,7 +892,7 @@ function modelListNotice(modelRes) {
 }
 
 // What a channel does with the models: the roles and efforts of its two agents, and the questions it asks the
-// decision model before a turn. Every channel page shows these two panels. Returns them and a reader of the
+// decision model before a turn, and what its turns do not get. Every channel page shows these panels. Returns them and a reader of the
 // channel's entry in config.json["channels"].
 function channelBehavior(name, roles, notes) {
   const ch = roles.channels[name];
@@ -1006,8 +1006,25 @@ function channelBehavior(name, roles, notes) {
     options,
   );
 
+  const nameLines = (names) => el("textarea", { rows: 6, spellcheck: false, value: names.join("\n") });
+  const readLines = (area) => area.value.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const hideTools = nameLines(ch.hide_tools);
+  const hideSkills = nameLines(ch.hide_skills);
+  const requestPanel = panel(
+    "Request size",
+    { depth: 2, intro: "What this channel's turns do not get. Everything they get is sent with each request, used or not: hide what is never used here to make it faster and cheaper." },
+    el(
+      "div",
+      { className: "form-grid" },
+      field("Hidden tools", hideTools, { help: "One name per line, as the model sees it, such as Workflow or mcp__server__tool. Empty: every tool." }),
+      field("Hidden skills", hideSkills, { help: "One name per line. Hiding any also drops the skills bundled with the CLI. Empty: every skill." }),
+    ),
+  );
+
   const read = () => {
     const out = {
+      hide_tools: readLines(hideTools),
+      hide_skills: readLines(hideSkills),
       main: { role: mainRole.value, effort: mainEffort.value },
       subagent: { role: subRole.value, effort: subEffort.value },
       efforts: useEfforts.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
@@ -1015,7 +1032,7 @@ function channelBehavior(name, roles, notes) {
     for (const readExtra of extraReads) Object.assign(out, readExtra());
     return out;
   };
-  return { panels: [modelPanel, smartPanel], read };
+  return { panels: [modelPanel, smartPanel, requestPanel], read };
 }
 
 // The voice opener option: the openers by estimated answer time. Returns its fields and a reader of its value.

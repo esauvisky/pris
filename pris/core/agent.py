@@ -453,7 +453,8 @@ def _options(
 
         extra_tools = ", ".join(external_names) if external_names else "none"
         parts.append(load_prompt(
-            "harness",
+            # Voice has its own, short: a speaker shows no files or Markdown, and every request waits on its size.
+            "harness-voice" if channel == "voice" else "harness",
             root=str(PRIS_ROOT),
             brain=str(BRAIN_DIR),
             skills=str(SKILLS_DIR),
@@ -517,6 +518,10 @@ def _options(
     if channel == "web":
         # With it the CLI reports no Bash task, so the chat could neither stop one nor send it to the background.
         del env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]
+    if channel == "voice":
+        # The project's CLAUDE.md and the commit rules are for work on files, which voice hands to other channels.
+        env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+        env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
     if profile.sampling is not None:
         # The CLI merges this object into every request body of the process: main agent, subagent and side queries.
         env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(profile.sampling)
@@ -526,11 +531,13 @@ def _options(
         system_prompt={"type": "file", "path": str(prompt_path)},
         tools=TOOLS,
         allowed_tools=allowed_tools,
+        # A tool named here is not in the request at all.
+        disallowed_tools=list(profile.hide_tools),
         mcp_servers=mcp_servers,
         permission_mode="dontAsk",
         cwd=str(WORKSPACE_DIR),
         setting_sources=["project"],
-        # A skill eval's run without the skill lists every other active skill by name.
+        # A channel that hides skills, or a skill eval's run without the skill, lists every other active one by name.
         skills="all" if not profile.exclude_skills else [
             name for name in skills.active_skill_names() if name not in profile.exclude_skills
         ],

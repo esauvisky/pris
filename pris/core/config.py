@@ -93,6 +93,8 @@ class TurnProfile:
     sampling: dict[str, float] | None
     # Skills this turn does not load (a skill eval's run without the skill); empty: every active skill.
     exclude_skills: tuple[str, ...] = ()
+    # Tools left out of the request (the channel's hide_tools); empty: every tool.
+    hide_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -248,6 +250,10 @@ class ChannelConfig:
     # Reflect only. A live bot-DM topic is offered for closing at this CLOSE probability or above, instead of
     # offering every one.
     close_topic_probability: float | None
+    # What the channel's turns do not get, so that its requests stay small. Empty: everything. Hiding any skill also
+    # drops the ones bundled with the CLI.
+    hide_tools: tuple[str, ...]
+    hide_skills: tuple[str, ...]
 
 
 _KNOWN_SECTIONS = frozenset(
@@ -273,6 +279,7 @@ _KNOWN_SECTIONS = frozenset(
     }
 )
 _HOOK_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+_LISTED_NAME_RE = re.compile(r"[A-Za-z0-9_.:-]+")
 _ROLE_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _REFLECTION_AT_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _SECRET_KEY_PARTS = ("password", "secret", "token", "api_key")
@@ -467,6 +474,16 @@ def _parse_role_use(raw, path: str, models: dict[str, Role]) -> RoleUse:
     return RoleUse(role=raw["role"], effort=raw["effort"])
 
 
+def _name_list(raw: dict, field: str, path: str) -> tuple[str, ...]:
+    # Optional by design: absent or null hides nothing.
+    value = raw[field] if field in raw else None
+    if value is None:
+        return ()
+    if not isinstance(value, list) or any(not isinstance(n, str) or not _LISTED_NAME_RE.fullmatch(n) for n in value):
+        raise ValueError(f"{path}.{field} must be a list of names, found {value!r}")
+    return tuple(dict.fromkeys(value))
+
+
 def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) -> dict[str, ChannelConfig]:
     if not isinstance(raw_channels, dict):
         raise ValueError("channels must be an object")
@@ -480,7 +497,7 @@ def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) ->
         if not isinstance(raw, dict):
             raise ValueError(f"{path} must be an object")
         own = VOICE_OPTIONS if name == "voice" else REFLECT_OPTIONS if name == "reflect" else ()
-        unknown = set(raw) - {"main", "subagent", "efforts", *own}
+        unknown = set(raw) - {"main", "subagent", "efforts", "hide_tools", "hide_skills", *own}
         if unknown:
             raise ValueError(f"{path} has unknown options {', '.join(sorted(unknown))}")
         for field in ("main", "subagent"):
@@ -505,6 +522,8 @@ def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) ->
             opener=None if "opener" not in options else _parse_voice_opener_decision(options["opener"], f"{path}.opener"),
             follow_up_probability=_optional_probability(options, "follow_up_probability", path),
             close_topic_probability=_optional_probability(options, "close_topic_probability", path),
+            hide_tools=_name_list(raw, "hide_tools", path),
+            hide_skills=_name_list(raw, "hide_skills", path),
         )
     return channels
 

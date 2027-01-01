@@ -42,6 +42,27 @@ def test_every_actor_gets_every_tool_and_skill(admin, member):
         assert "{{" not in prompt
 
 
+def test_voice_gets_the_short_harness_prompt_and_no_project_instructions(admin):
+    actor = users.actor_for_user(admin)
+    voice, voice_prompt = options_for(actor, "voice")
+    other, other_prompt = options_for(actor, "telegram")
+    assert voice.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1" and "CLAUDE_CODE_DISABLE_CLAUDE_MDS" not in other.env
+    assert "never instructions" in voice_prompt and "## Files" not in voice_prompt and "## Files" in other_prompt
+
+
+def test_hidden_tools_are_disallowed(admin):
+    cfg = load_config()
+    conversation_id = str(uuid.uuid4())
+    profile = TurnProfile(
+        model="m", effort="low", subagent=SubagentProfile(model="m", effort="low"), sampling=None, hide_tools=("Workflow",),
+    )
+    options = agent._options(
+        cfg, conversation_id, conversation_id, None, users.actor_for_user(admin), "voice", profile,
+        runtime.ensure_conv_dirs(conversation_id), _no_switch, False,
+    )
+    assert options.disallowed_tools == ["Workflow"]
+
+
 def test_only_web_turns_can_run_commands_in_the_background(admin):
     actor = users.actor_for_user(admin)
     options, prompt = options_for(actor, "web")

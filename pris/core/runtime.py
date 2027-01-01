@@ -1171,7 +1171,8 @@ async def start_or_steer(
             effort=channel.subagent.effort,
         ),
         sampling=role.sampling,
-        exclude_skills=exclude_skills,
+        exclude_skills=(*channel.hide_skills, *exclude_skills),
+        hide_tools=channel.hide_tools,
     )
     effective_model = model if model is not None else db.conversation_model(conversation_id)
     if effective_model is not None:

@@ -195,6 +195,8 @@ def _channel_view(name: str, ch: ChannelConfig) -> dict:
         "main": {"role": ch.main.role, "effort": ch.main.effort},
         "subagent": {"role": ch.subagent.role, "effort": ch.subagent.effort},
         "efforts": None if ch.efforts is None else list(ch.efforts),
+        "hide_tools": list(ch.hide_tools),
+        "hide_skills": list(ch.hide_skills),
     }
     if name == "voice":
         view |= {

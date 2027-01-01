@@ -45,9 +45,9 @@ DURATION_SECONDS = (5, 10, 20, 30, 60, 90, 120, 180, 300, 600)
 # far back a new voice conversation looks, how many at most, and how much text of each and of all of them.
 RECENT_SOURCES = ("web", "telegram", "voice")
 RECENT_SECONDS = 48 * 3600
-RECENT_CONVERSATIONS = 12
-RECENT_CHARS_EACH = 2500
-RECENT_CHARS_TOTAL = 10_000
+RECENT_CONVERSATIONS = 4
+RECENT_CHARS_EACH = 800
+RECENT_CHARS_TOTAL = 3000
 
 
 @contextlib.asynccontextmanager
