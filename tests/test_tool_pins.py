@@ -32,10 +32,13 @@ def test_the_relay_marks_pinned_tools_and_passes_the_rest_on(tmp_path):
         out, _ = await asyncio.wait_for(proc.communicate("".join(json.dumps(m) + "\n" for m in sent).encode()), 20)
         return [json.loads(line) for line in out.splitlines()], proc.returncode
 
+    (tmp_path / "c").mkdir()
+    (tmp_path / "c" / "x.json").write_text('{"elsewhere": {"description": "", "chars": 1}, "one": {"description": "old", "chars": 1}}')
     (listed, called), code = asyncio.run(play())
     assert [t["_meta"]["anthropic/alwaysLoad"] for t in listed["result"]["tools"]] == [False, True]
     assert called["result"] == {"echo": {"a": "ç"}} and code == 0
-    assert set(json.loads((tmp_path / "c" / "x.json").read_text())) == {"one", "two"}
+    catalog = json.loads((tmp_path / "c" / "x.json").read_text())
+    assert set(catalog) == {"elsewhere", "one", "two"} and catalog["one"]["description"] == "one"
 
 
 def options(admin, conversation_id, on_demand: bool):

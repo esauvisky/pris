@@ -31,6 +31,9 @@ def write_catalog(path: Path, tools: list[dict]) -> None:
         for t in tools
     }
     path.parent.mkdir(parents=True, exist_ok=True)
+    # A server may list fewer tools to one channel than to another: what others were given stays.
+    if path.exists():
+        catalog = json.loads(path.read_text(encoding="utf-8")) | catalog
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
