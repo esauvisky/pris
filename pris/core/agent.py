@@ -73,17 +73,26 @@ log = logging.getLogger("pris.agent")
 RELAY = Path(__file__).resolve().parents[1] / "tools" / "relay.py"
 
 
-def _on_demand(name: str, spec: dict, pins: Sequence[str]) -> dict:
-    """An MCP server through the relay, which marks its pinned tools. alwaysLoad makes the CLI wait for the server
+def _relayed(name: str, spec: dict, pins: Sequence[str], conversation: Path) -> dict:
+    """An MCP server through the relay, which marks its pinned tools, or offers only the tool that opens the server when
+    it has an open_when. alwaysLoad makes the CLI wait for the server
     when some are, so that they are in the first request; it then applies only to the tools the relay marks."""
     prefix = f"mcp__{name}__"
     mine = [p.removeprefix(prefix) for p in pins if p.startswith(prefix)]
+    door = None
+    if "open_when" in spec:
+        door = {
+            "description": load_prompt("mcp-door", server=name, when=spec["open_when"]),
+            "opened": load_prompt("mcp-opened", server=name),
+            "marker": str(conversation / f"open-{name}"),
+        }
     job = {
-        "server": {k: v for k, v in spec.items() if k != "timeout"},
+        "door": door,
+        "server": {k: v for k, v in spec.items() if k not in ("timeout", "open_when")},
         "pinned": mine,
         "catalog": str(tool_pins.CATALOG_DIR / f"{name}.json"),
     }
-    relayed = {"command": sys.executable, "args": ["-I", str(RELAY), json.dumps(job)], "alwaysLoad": bool(mine)}
+    relayed = {"command": sys.executable, "args": ["-I", str(RELAY), json.dumps(job)], "alwaysLoad": bool(mine) or door is not None}
     return relayed | ({"timeout": spec["timeout"]} if "timeout" in spec else {})
 
 
@@ -442,7 +451,11 @@ def _options(
     builtin_tools = [*TOOLS, "ToolSearch"] if on_demand else TOOLS
     if on_demand:
         pins = json.loads(pins_path.read_text(encoding="utf-8"))
-        mcp_servers = {name: _on_demand(name, spec, pins) for name, spec in mcp_servers.items()}
+        mcp_servers = {name: _relayed(name, spec, pins, conversation) for name, spec in mcp_servers.items()}
+    else:
+        mcp_servers = {
+            name: _relayed(name, spec, (), conversation) if "open_when" in spec else spec for name, spec in mcp_servers.items()
+        }
 
     # Freeze system_prompt.md per conversation so edits to MEMORY.md, profiles or prompt extras do not
     # invalidate the prompt cache mid-conversation. Rebuild on a fresh session or when actor/role/channel/MCPs change.
@@ -666,6 +679,8 @@ async def side_query(
         for name in ("system_prompt.md", "system_prompt.meta.json", "tool-pins.json"):
             if (conversation / name).exists():
                 shutil.copy(conversation / name, scratch / name)
+        for marker in conversation.glob("open-*"):
+            shutil.copy(marker, scratch / marker.name)
         options = _options(
             cfg, conversation_id, session_id, resume_at, actor, channel, profile, scratch, no_switch, own_chat
         )

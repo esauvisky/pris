@@ -38,9 +38,10 @@ def _save(pins: dict[str, dict[str, str]]) -> None:
 
 
 def _catalog(cfg: Config) -> dict[str, dict]:
-    """Full tool name -> {description, chars} of every configured server that has listed its tools."""
+    """Full tool name -> {description, chars} of every configured server that has listed its tools. One that is opened
+    as a whole (open_when) has nothing to pin."""
     found: dict[str, dict] = {}
-    for server in ("pris", *cfg.mcp_servers):
+    for server in ("pris", *(name for name, spec in cfg.mcp_servers.items() if "open_when" not in spec)):
         path = CATALOG_DIR / f"{server}.json"
         if path.exists():
             found |= {f"mcp__{server}__{n}": t for n, t in json.loads(path.read_text(encoding="utf-8")).items()}

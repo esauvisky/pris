@@ -13,6 +13,8 @@ ECHO_SERVER = '''
 import json, sys
 for line in sys.stdin:
     m = json.loads(line)
+    if "id" not in m:
+        continue
     if m["method"] == "tools/list":
         tools = [{"name": n, "description": n, "inputSchema": {"type": "object"}} for n in ("one", "two")]
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": tools}}), flush=True)
@@ -22,7 +24,7 @@ for line in sys.stdin:
 
 
 def test_the_relay_marks_pinned_tools_and_passes_the_rest_on(tmp_path):
-    job = {"server": {"command": sys.executable, "args": ["-c", ECHO_SERVER]}, "pinned": ["two"], "catalog": str(tmp_path / "c" / "x.json")}
+    job = {"server": {"command": sys.executable, "args": ["-c", ECHO_SERVER]}, "pinned": ["two"], "door": None, "catalog": str(tmp_path / "c" / "x.json")}
     sent = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"a": "ç"}}]
 
     async def play():
@@ -86,3 +88,62 @@ def test_an_answer_with_unknown_tools_or_channels_is_refused():
     for bad in ('{"voice": {"mcp__s__b": "x"}}', '{"web": {}}', "no"):
         with pytest.raises(ValueError):
             tool_pins._parse(bad, ["voice"], catalog)
+
+
+def test_a_closed_server_offers_one_tool_until_it_is_opened_and_stays_open(tmp_path):
+    started, marker = tmp_path / "started", tmp_path / "open-x"
+    server = f"open({str(started)!r}, 'w').close()\n" + ECHO_SERVER
+    job = {
+        "server": {"command": sys.executable, "args": ["-c", server.replace('"echo": m["params"]', '"instructions": "HOW", "echo": 1')]},
+        "pinned": [], "catalog": str(tmp_path / "x.json"), "door": {"description": "D", "opened": "OPENED", "marker": str(marker)},
+    }
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "1"}}
+    listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+
+    async def play(*steps):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", str(agent.RELAY), json.dumps(job), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        )
+        replies = []
+        for step in steps:
+            proc.stdin.write(json.dumps(step).encode() + b"\n")
+            while True:
+                reply = json.loads(await asyncio.wait_for(proc.stdout.readline(), 20))
+                replies.append(reply)
+                if "id" in reply:
+                    break
+        was_started = started.exists()
+        proc.stdin.close()
+        await asyncio.wait_for(proc.wait(), 20)
+        return replies, was_started
+
+    replies, was_started = asyncio.run(play(hello, listing))
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["open"] and not was_started and not marker.exists()
+    call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "open", "arguments": {}}}
+    replies, _ = asyncio.run(play(hello, call, listing))
+    assert replies[1]["method"] == "notifications/tools/list_changed"
+    assert replies[2]["result"]["content"][0]["text"] == "OPENED\n\nHOW"
+    assert [t["name"] for t in replies[3]["result"]["tools"]] == ["one", "two"] and marker.exists()
+    replies, _ = asyncio.run(play(hello, listing))
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["one", "two"]
+
+
+def test_a_closed_server_that_does_not_answer_says_so_and_can_be_tried_again(tmp_path):
+    job = {
+        "server": {"type": "http", "url": "http://127.0.0.1:9/mcp"}, "pinned": [], "catalog": str(tmp_path / "x.json"),
+        "door": {"description": "D", "opened": "O", "marker": str(tmp_path / "open-x")},
+    }
+    sent = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "1"}}] + [
+        {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "open"}} for i in (2, 3)
+    ]
+
+    async def play():
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", str(agent.RELAY), json.dumps(job),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate("".join(json.dumps(m) + "\n" for m in sent).encode()), 30)
+        return [json.loads(line) for line in out.splitlines()]
+
+    _, first, second = asyncio.run(play())
+    assert first["result"]["isError"] and second["result"]["isError"] and not (tmp_path / "open-x").exists()

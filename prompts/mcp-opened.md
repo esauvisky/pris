@@ -1,0 +1,1 @@
+The `{{server}}` server is open. If its tools are listed by name only, load all their definitions now, in one call: `ToolSearch` with query `+{{server}}` and max_results 500. Do not pick single tools. Then do the work.

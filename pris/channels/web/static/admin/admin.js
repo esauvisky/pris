@@ -2003,6 +2003,7 @@ async function renderIntegrations(seq) {
     // subagent defaults to true when omitted (matching pris/core/agent.py and pris/core/status.py).
     const subagentCheck = el("input", { type: "checkbox", checked: spec.subagent !== false });
     const privateCheck = el("input", { type: "checkbox", checked: spec.private === true });
+    const openWhen = el("input", { type: "text", value: "open_when" in spec ? spec.open_when : "", placeholder: "3D printing work: slicing, print settings." });
 
     const stdioBox = el(
       "div",
@@ -2038,7 +2039,7 @@ async function renderIntegrations(seq) {
             if (srvName === "" || srvName === "pris") throw new Error("Invalid MCP server name.");
             const nextSpec = {};
             if (isEdit) {
-              const managed = new Set(["command", "args", "env", "type", "url", "headers", "subagent", "private"]);
+              const managed = new Set(["command", "args", "env", "type", "url", "headers", "subagent", "private", "open_when"]);
               for (const [k, v] of Object.entries(spec)) {
                 if (!managed.has(k)) nextSpec[k] = v;
               }
@@ -2061,6 +2062,7 @@ async function renderIntegrations(seq) {
             }
             nextSpec.subagent = subagentCheck.checked;
             nextSpec.private = privateCheck.checked;
+            if (openWhen.value.trim() !== "") nextSpec.open_when = openWhen.value.trim();
 
             const map = rawMcpMap();
             map[srvName] = nextSpec;
@@ -2079,6 +2081,7 @@ async function renderIntegrations(seq) {
         field("Transport", transportSelect, { help: "stdio: a local program Pris starts. http or sse: a server reached by URL." }),
         stdioBox,
         remoteBox,
+        field("Open only for", openWhen, { full: true, help: "For a server with many tools that is rarely used. The prompt then holds this one sentence instead of its tools; when the work matches it, the model opens the server and gets all of them, for the rest of the conversation. The server is not contacted before. Blank: always attached." }),
         check(subagentCheck, "Available to the subagent", { help: "Off: only the main agent can call this server's tools." }),
         check(privateCheck, "Private", { help: "Only for admins, in the web chat and in their private Telegram chat. Never by voice, in groups, in scheduled jobs or for anybody else." }),
       ),
