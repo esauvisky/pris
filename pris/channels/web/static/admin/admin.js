@@ -1010,9 +1010,16 @@ function channelBehavior(name, roles, notes) {
   const readLines = (area) => area.value.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   const hideTools = nameLines(ch.hide_tools);
   const hideSkills = nameLines(ch.hide_skills);
+  const onDemand = el("input", { type: "checkbox", checked: ch.tools_on_demand });
+  const pins = Object.entries(name in roles.pinned_tools ? roles.pinned_tools[name] : {});
+  const pinList = pins.length === 0
+    ? el("p", { className: "muted", textContent: "No tool is pinned yet. They are chosen after nightly reflection." })
+    : el("ul", null, pins.map(([tool, why]) => el("li", null, el("code", { textContent: tool }), ` ${why}`)));
   const requestPanel = panel(
     "Request size",
     { depth: 2, intro: "What this channel's turns do not get. Everything they get is sent with each request, used or not: hide what is never used here to make it faster and cheaper." },
+    check(onDemand, "Load MCP tools on demand", { help: "On: a conversation starts with the names of the MCP tools and the full text of the pinned ones only; any other is loaded when it is needed, which takes one more step. After nightly reflection its model chooses what to pin from how often each tool was used here, what it costs and how much the extra step would hurt. Applies to new conversations.", note: "Off: every tool is in the prompt in full." }),
+    switched(onDemand, el("div", null, el("p", { textContent: "Pinned now:" }), pinList)),
     el(
       "div",
       { className: "form-grid" },
@@ -1025,6 +1032,7 @@ function channelBehavior(name, roles, notes) {
     const out = {
       hide_tools: readLines(hideTools),
       hide_skills: readLines(hideSkills),
+      tools_on_demand: onDemand.checked,
       main: { role: mainRole.value, effort: mainEffort.value },
       subagent: { role: subRole.value, effort: subEffort.value },
       efforts: useEfforts.checked ? effortBoxes.filter((b) => b.box.checked).map((b) => b.effort) : null,
@@ -2742,7 +2750,7 @@ async function renderVoiceChannel(seq) {
           followUp.node,
           working.node,
         ),
-        behavior.panels[1],
+        ...behavior.panels.slice(1),
         advanced(
           el(
             "div",

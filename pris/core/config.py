@@ -95,6 +95,8 @@ class TurnProfile:
     exclude_skills: tuple[str, ...] = ()
     # Tools left out of the request (the channel's hide_tools); empty: every tool.
     hide_tools: tuple[str, ...] = ()
+    # Whether a conversation that starts with this turn loads its MCP tools on demand (the channel's tools_on_demand).
+    tools_on_demand: bool = False
 
 
 @dataclass(frozen=True)
@@ -254,6 +256,8 @@ class ChannelConfig:
     # drops the ones bundled with the CLI.
     hide_tools: tuple[str, ...]
     hide_skills: tuple[str, ...]
+    # MCP tools are in the prompt by name only, but for the pinned ones (pris.core.tool_pins).
+    tools_on_demand: bool
 
 
 _KNOWN_SECTIONS = frozenset(
@@ -497,12 +501,16 @@ def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) ->
         if not isinstance(raw, dict):
             raise ValueError(f"{path} must be an object")
         own = VOICE_OPTIONS if name == "voice" else REFLECT_OPTIONS if name == "reflect" else ()
-        unknown = set(raw) - {"main", "subagent", "efforts", "hide_tools", "hide_skills", *own}
+        unknown = set(raw) - {"main", "subagent", "efforts", "hide_tools", "hide_skills", "tools_on_demand", *own}
         if unknown:
             raise ValueError(f"{path} has unknown options {', '.join(sorted(unknown))}")
         for field in ("main", "subagent"):
             if field not in raw:
                 raise ValueError(f"{path}.{field} is required")
+        # Optional by design: absent is off.
+        on_demand = raw["tools_on_demand"] if "tools_on_demand" in raw else False
+        if not isinstance(on_demand, bool):
+            raise ValueError(f"{path}.tools_on_demand must be a bool, found {on_demand!r}")
         # Every option is optional by design: null or absent turns it off.
         options = {field: raw[field] for field in ("efforts", *own) if field in raw and raw[field] is not None}
         if options and not decision_on:
@@ -524,6 +532,7 @@ def _parse_channels(raw_channels, models: dict[str, Role], decision_on: bool) ->
             close_topic_probability=_optional_probability(options, "close_topic_probability", path),
             hide_tools=_name_list(raw, "hide_tools", path),
             hide_skills=_name_list(raw, "hide_skills", path),
+            tools_on_demand=on_demand,
         )
     return channels
 

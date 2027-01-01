@@ -16,7 +16,7 @@ from pris.channels import cron as cron_channel
 from pris.channels.web.auth import require_admin
 from pris.channels.web.pages import page
 from pris.core import (
-    brain, bridge, db, decision, doctor, reflection_evals, restart, runtime, skill_evals, skills, status, users, websessions,
+    brain, bridge, db, decision, doctor, reflection_evals, restart, runtime, skill_evals, skills, status, tool_pins, users, websessions,
 )
 from pris.core.config import (
     BRAIN_ARCHIVE_DIR,
@@ -197,6 +197,7 @@ def _channel_view(name: str, ch: ChannelConfig) -> dict:
         "efforts": None if ch.efforts is None else list(ch.efforts),
         "hide_tools": list(ch.hide_tools),
         "hide_skills": list(ch.hide_skills),
+        "tools_on_demand": ch.tools_on_demand,
     }
     if name == "voice":
         view |= {
@@ -226,6 +227,8 @@ def _roles_view(cfg: Config) -> dict:
         "decision_on": cfg.decision is not None,
         "models": {name: {"model": role.model, "sampling": role.sampling} for name, role in cfg.models.items()},
         "channels": {name: _channel_view(name, cfg.channels[name]) for name in CHANNELS},
+        # channel -> {tool: why it is in the prompt}, for the channels chosen for so far.
+        "pinned_tools": tool_pins.load(),
     }
 
 

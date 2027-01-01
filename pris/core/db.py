@@ -946,6 +946,35 @@ def search_sessions(query: str, *, limit: int, user_id: str | None, exclude_conv
     return [dict(r) for r in rows]
 
 
+def first_audit_at() -> float:
+    """When the oldest recorded tool call was made; now when there is none."""
+    ts = _conn.execute("SELECT MIN(ts) FROM audit").fetchone()[0]
+    return time.time() if ts is None else ts
+
+
+def count_conversations_since(source: str, since: float) -> int:
+    return _conn.execute(
+        "SELECT COUNT(*) FROM conversations WHERE source = ? AND created_at > ?", (source, since)
+    ).fetchone()[0]
+
+
+def tool_uses_by_conversation(source: str, since: float) -> list[dict]:
+    """The main agent's MCP tool calls on a channel, one row per tool and conversation: calls, first_at, last_at,
+    after_skill (a skill was loaded before the first one) and tool_calls (every tool call of the conversation)."""
+    rows = _conn.execute(
+        "WITH calls AS (SELECT a.conversation_id, a.tool_name, a.ts FROM audit a "
+        "JOIN conversations c ON c.id = a.conversation_id WHERE c.source = ? AND a.ts > ? AND a.agent_id IS NULL), "
+        "per_conversation AS (SELECT conversation_id, COUNT(*) AS tool_calls, "
+        "MIN(CASE WHEN tool_name = 'Skill' THEN ts END) AS skill_at FROM calls GROUP BY conversation_id) "
+        "SELECT calls.tool_name, COUNT(*) AS calls, MIN(calls.ts) AS first_at, MAX(calls.ts) AS last_at, "
+        "COALESCE(p.skill_at < MIN(calls.ts), 0) AS after_skill, p.tool_calls "
+        "FROM calls JOIN per_conversation p ON p.conversation_id = calls.conversation_id "
+        "WHERE calls.tool_name LIKE 'mcp\\_\\_%' ESCAPE '\\' GROUP BY calls.conversation_id, calls.tool_name",
+        (source, since),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def audit(
     conversation_id: str,
     user_id: str,

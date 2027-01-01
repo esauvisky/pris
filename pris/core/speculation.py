@@ -9,6 +9,7 @@ READ_ONLY_TOOLS = frozenset({
     "WebSearch",
     "WebFetch",
     "Skill",
+    "ToolSearch",
     "Agent",
     "mcp__pris__session_search",
     "mcp__pris__cron_list",

@@ -28,7 +28,7 @@
 - {{background}}
 
 ## Tools
-- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`; several calls in one message run in parallel), `Workflow` (a script that fans out many subagents), and `mcp__pris__*` (enabled per config and channel, some for admins only: `ask_user`, `show_image`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `classify`, `close_topic`). A tool that is not in your tool list does not exist for this turn.
+- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`; several calls in one message run in parallel), `Workflow` (a script that fans out many subagents), and `mcp__pris__*` (enabled per config and channel, some for admins only: `ask_user`, `show_image`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `classify`, `close_topic`). Some tools may be listed by name only: load those you need with `ToolSearch`, all in one call, before the first use. A tool that is in neither list does not exist for this turn.
 - Configured external MCP servers: {{extra_tools}}
 - Before modifying `$PRIS_ROOT/src`, load the `pris-development` skill.
 - When a feature or design request is ambiguous on `web` or `telegram`, call `mcp__pris__ask_user` upfront to clarify before starting long exploration.

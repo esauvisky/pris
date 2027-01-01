@@ -42,7 +42,7 @@ from claude_agent_sdk import (
     fork_session,
 )
 
-from pris.core import db, skills, speculation, status, users
+from pris.core import db, skills, speculation, status, tool_pins, users
 from pris.core.speculation import READ_ONLY_TOOLS
 from pris.core.config import (
     BRAIN_DIR,
@@ -65,9 +65,26 @@ TOOL_IMAGE_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "
 TOOLS = ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "Agent", "Workflow", "WebSearch", "WebFetch", "Skill"]
 # What a /btw side question may call: tools that only read. A hook and the permission callback refuse every other
 # one, subagents, skills (loading one can run its shell commands) and external MCP servers included.
-SIDE_TOOLS = frozenset({"Read", "Grep", "Glob", "WebSearch", "WebFetch", "mcp__pris__session_search", "mcp__pris__cron_list"})
+SIDE_TOOLS = frozenset({"Read", "Grep", "Glob", "WebSearch", "WebFetch", "ToolSearch", "mcp__pris__session_search", "mcp__pris__cron_list"})
 
 log = logging.getLogger("pris.agent")
+
+# Run by path and isolated (-I), so that no module next to it shadows a library.
+RELAY = Path(__file__).resolve().parents[1] / "tools" / "relay.py"
+
+
+def _on_demand(name: str, spec: dict, pins: Sequence[str]) -> dict:
+    """An MCP server through the relay, which marks its pinned tools. alwaysLoad makes the CLI wait for the server
+    when some are, so that they are in the first request; it then applies only to the tools the relay marks."""
+    prefix = f"mcp__{name}__"
+    mine = [p.removeprefix(prefix) for p in pins if p.startswith(prefix)]
+    job = {
+        "server": {k: v for k, v in spec.items() if k != "timeout"},
+        "pinned": mine,
+        "catalog": str(tool_pins.CATALOG_DIR / f"{name}.json"),
+    }
+    relayed = {"command": sys.executable, "args": ["-I", str(RELAY), json.dumps(job)], "alwaysLoad": bool(mine)}
+    return relayed | ({"timeout": spec["timeout"]} if "timeout" in spec else {})
 
 
 _GIT_WRITE_RE = re.compile(
@@ -416,6 +433,17 @@ def _options(
         opt_fork = False
         opt_session_id = session_id
 
+    # Whether this conversation loads its MCP tools on demand, and which are pinned, is settled when it starts: a
+    # change would start its prompt cache over. One that started without the file keeps every tool in its prompt.
+    pins_path = conversation / "tool-pins.json"
+    if opt_resume is None and profile.tools_on_demand:
+        pins_path.write_text(json.dumps(tool_pins.pinned(channel)), encoding="utf-8")
+    on_demand = pins_path.exists()
+    builtin_tools = [*TOOLS, "ToolSearch"] if on_demand else TOOLS
+    if on_demand:
+        pins = json.loads(pins_path.read_text(encoding="utf-8"))
+        mcp_servers = {name: _on_demand(name, spec, pins) for name, spec in mcp_servers.items()}
+
     # Freeze system_prompt.md per conversation so edits to MEMORY.md, profiles or prompt extras do not
     # invalidate the prompt cache mid-conversation. Rebuild on a fresh session or when actor/role/channel/MCPs change.
     prompt_path = conversation / "system_prompt.md"
@@ -492,12 +520,12 @@ def _options(
     external_mcp_tools = [f"mcp__{name}__*" for name in external_names]
     # The pris server registers only the tools this person may use, so its whole namespace is allowed.
     # No "Skill" in allowed_tools: the SDK adds it from skills="all".
-    allowed_tools = [t for t in TOOLS if t != "Skill"] + ["mcp__pris__*"] + external_mcp_tools
+    allowed_tools = [t for t in builtin_tools if t != "Skill"] + ["mcp__pris__*"] + external_mcp_tools
     agents = {
         "worker": AgentDefinition(
             description=load_prompt("worker-description"),
             prompt=sys_prompt + "\n\n" + load_prompt("worker"),
-            tools=[t for t in TOOLS if t not in ("Agent", "Workflow")] + subagent_mcp_tools,
+            tools=[t for t in builtin_tools if t not in ("Agent", "Workflow")] + subagent_mcp_tools,
             model=profile.subagent.model,
             effort=profile.subagent.effort,
         )
@@ -522,6 +550,8 @@ def _options(
         # The project's CLAUDE.md and the commit rules are for work on files, which voice hands to other channels.
         env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
         env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
+    if on_demand:
+        env["ENABLE_TOOL_SEARCH"] = "true"
     if profile.sampling is not None:
         # The CLI merges this object into every request body of the process: main agent, subagent and side queries.
         env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(profile.sampling)
@@ -529,7 +559,7 @@ def _options(
         model=profile.model,
         effort=profile.effort,
         system_prompt={"type": "file", "path": str(prompt_path)},
-        tools=TOOLS,
+        tools=builtin_tools,
         allowed_tools=allowed_tools,
         # A tool named here is not in the request at all.
         disallowed_tools=list(profile.hide_tools),
@@ -633,7 +663,7 @@ async def side_query(
         # The frozen system prompt of the conversation's turns. One that has to be rebuilt (another person or
         # channel asks) is written to the scratch copy, never over the conversation's. A conversation whose turns
         # have not built one yet has none.
-        for name in ("system_prompt.md", "system_prompt.meta.json"):
+        for name in ("system_prompt.md", "system_prompt.meta.json", "tool-pins.json"):
             if (conversation / name).exists():
                 shutil.copy(conversation / name, scratch / name)
         options = _options(

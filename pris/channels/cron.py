@@ -3,6 +3,8 @@ import json
 import logging
 import time
 import uuid
+
+import httpx
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -12,7 +14,7 @@ from aiogram import Bot
 from aiogram.types import FSInputFile
 
 from pris.channels.telegram.format import clip, one_line, send_admin_notices, send_answer
-from pris.core import brain, db, decision, skill_evals, skills, status, users
+from pris.core import brain, db, decision, skill_evals, skills, status, tool_pins, users
 from pris.core.config import (
     BRAIN_DIR,
     SKILL_EVAL_CHANNEL,
@@ -517,9 +519,16 @@ async def run_reflection(bot: Bot | None = None, *, day: date | None = None) -> 
                 reverted_items.extend(part.strip() for part in tail.split(",") if part.strip())
         reverted = tuple(reverted_items)
 
+        reports: list[str] = []
+        try:
+            reports.extend(f"tools in the prompt, {change}" for change in await tool_pins.choose(cfg))
+        except (httpx.HTTPError, ValueError) as e:
+            # The pins stay as they were; reflection itself is done.
+            log.exception("Choosing the pinned tools failed")
+            reports.append(f"choosing the tools in the prompt failed: {type(e).__name__}: {e}")
+
         # Telegram is optional by design: reflection reports go to the admins' DMs when Telegram is configured.
-        if bot is not None and cfg.telegram is not None and (out.error is not None or reverted):
-            reports: list[str] = []
+        if bot is not None and cfg.telegram is not None and (out.error is not None or reverted or reports):
             if out.error is not None:
                 reports.append(f"reflection {label} failed: {out.error}")
             if reverted:
