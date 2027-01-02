@@ -354,6 +354,13 @@ def test_admin_reads_cases_and_queues_runs(admin_client, skill):
     assert admin_client.get("/api/admin/skills/bad%20name/evals").status_code == 400
 
 
+def test_admin_lists_the_runs_of_every_skill(admin_client, member_client, skill):
+    run = db.queue_skill_eval(skill, "admin", "probe")
+    runs = admin_client.get("/api/admin/skill-evals").json()["runs"]
+    assert (runs[0]["id"], runs[0]["skill"], runs[0]["status"]) == (run["id"], skill, run["status"])
+    assert member_client.get("/api/admin/skill-evals").status_code in (401, 403)
+
+
 def test_members_cannot_read_or_run_evals(member_client, skill):
     assert member_client.get(f"/api/admin/skills/{skill}/evals").status_code in (401, 403)
     assert member_client.post(f"/api/admin/skills/{skill}/evals/run").status_code in (401, 403)

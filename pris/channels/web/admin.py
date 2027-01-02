@@ -1090,6 +1090,10 @@ def install_admin_routes(app: FastAPI) -> None:
             raise HTTPException(404, detail) from e
         return {"skill": skill, "commit": None if committed is None else committed.commit}
 
+    @app.get("/api/admin/skill-evals")
+    def admin_skill_eval_runs(admin: User = Depends(require_admin)) -> dict:
+        return {"runs": db.list_skill_eval_runs()}
+
     @app.get("/api/admin/skills/{name}/evals")
     def admin_skill_evals(name: str, admin: User = Depends(require_admin)) -> dict:
         try:

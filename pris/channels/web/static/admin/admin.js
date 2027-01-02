@@ -3140,6 +3140,7 @@ async function renderReflectionChannel(seq) {
       channelStateBadges(st.channels.reflect),
       [el("a", { className: "btn btn-ghost", href: "#prompts/reflect", textContent: "Reflection prompt" }), runBtn],
     ),
+    skillEvalRunsBox(),
     form,
     reflectionEvalsBox(),
   );
@@ -7140,60 +7141,78 @@ const SKILL_CATEGORIES = {
   },
 };
 
+const evalRate = (r) => (r === null ? "n/a" : `${Math.round(r * 100)}%`);
+const evalConvLink = (label, id) => el("a", { href: `#history/${encodeURIComponent(id)}`, textContent: label });
+
+function skillEvalCaseRow(c) {
+  return el(
+    "div",
+    { className: "skill-eval-case" },
+    el(
+      "div",
+      null,
+      el("span", { className: "mono", textContent: c.name }),
+      " ",
+      c.with_skill.skill_loaded ? badge("skill loaded", "ok") : badge("skill not loaded", "warn"),
+      " · ",
+      evalConvLink("with", c.with_skill.conversation_id),
+      " · ",
+      evalConvLink("without", c.without_skill.conversation_id),
+      " · ",
+      evalConvLink("grader", c.grader.conversation_id),
+    ),
+    el(
+      "ul",
+      null,
+      c.expectations.map((e) => el(
+        "li",
+        { title: e.evidence },
+        `${e.with_skill ? "✓" : "✗"} with · ${e.without_skill ? "✓" : "✗"} without — ${e.text}`,
+      )),
+    ),
+  );
+}
+
+// An eval run, folded. `label` starts its line, null for none.
+function skillEvalRunRow(run, label) {
+  const sum = run.result !== null ? run.result.summary : null;
+  const headline = [
+    label,
+    fmtTime(run.created_at).slice(0, 16),
+    run.trigger,
+    run.status,
+    sum !== null ? `with ${evalRate(sum.pass_rate_with_skill)} · without ${evalRate(sum.pass_rate_without_skill)}` : null,
+    sum !== null && sum.cost_usd !== null ? fmtCost(sum.cost_usd) : null,
+  ].filter((x) => x !== null).join(" · ");
+  return el(
+    "details",
+    { className: "skill-eval-run" },
+    el("summary", { textContent: headline }),
+    run.error !== null ? el("div", { className: "cell-error", textContent: run.error }) : null,
+    run.result !== null ? run.result.cases.map(skillEvalCaseRow) : null,
+  );
+}
+
+// The newest eval runs of every skill, at the top of #reflection.
+function skillEvalRunsBox() {
+  const box = el("div", { className: "skill-evals" }, el("div", { className: "muted", textContent: "Loading eval runs…" }));
+
+  async function load() {
+    const { runs } = await api("/api/admin/skill-evals");
+    box.replaceChildren(
+      ...(runs.length === 0 ? [el("div", { className: "muted", textContent: "No eval runs yet." })] : runs.map((r) => skillEvalRunRow(r, r.skill))),
+    );
+  }
+
+  load().catch(showError);
+  return panel("Skill eval runs", { depth: 0, intro: "The newest runs of every skill, queued and running ones included. Open one for its cases and conversations." }, box);
+}
+
 // A skill's test cases and eval runs (`/api/admin/skills/{name}/evals`): each case runs once with the skill and
 // once without it as contained test turns, and a third turn grades both. Every turn is a conversation in #history.
 function skillEvalsBox(name) {
   const url = `/api/admin/skills/${encodeURIComponent(name)}/evals`;
   const box = el("div", { className: "skill-evals" }, el("div", { className: "muted", textContent: "Loading evals…" }));
-  const rate = (r) => (r === null ? "n/a" : `${Math.round(r * 100)}%`);
-  const convLink = (label, id) => el("a", { href: `#history/${encodeURIComponent(id)}`, textContent: label });
-
-  function caseRow(c) {
-    return el(
-      "div",
-      { className: "skill-eval-case" },
-      el(
-        "div",
-        null,
-        el("span", { className: "mono", textContent: c.name }),
-        " ",
-        c.with_skill.skill_loaded ? badge("skill loaded", "ok") : badge("skill not loaded", "warn"),
-        " · ",
-        convLink("with", c.with_skill.conversation_id),
-        " · ",
-        convLink("without", c.without_skill.conversation_id),
-        " · ",
-        convLink("grader", c.grader.conversation_id),
-      ),
-      el(
-        "ul",
-        null,
-        c.expectations.map((e) => el(
-          "li",
-          { title: e.evidence },
-          `${e.with_skill ? "✓" : "✗"} with · ${e.without_skill ? "✓" : "✗"} without — ${e.text}`,
-        )),
-      ),
-    );
-  }
-
-  function runRow(run) {
-    const sum = run.result !== null ? run.result.summary : null;
-    const headline = [
-      fmtTime(run.created_at).slice(0, 16),
-      run.trigger,
-      run.status,
-      sum !== null ? `with ${rate(sum.pass_rate_with_skill)} · without ${rate(sum.pass_rate_without_skill)}` : null,
-      sum !== null && sum.cost_usd !== null ? fmtCost(sum.cost_usd) : null,
-    ].filter((x) => x !== null).join(" · ");
-    return el(
-      "details",
-      { className: "skill-eval-run" },
-      el("summary", { textContent: headline }),
-      run.error !== null ? el("div", { className: "cell-error", textContent: run.error }) : null,
-      run.result !== null ? run.result.cases.map(caseRow) : null,
-    );
-  }
 
   async function load() {
     const data = await api(url);
@@ -7216,7 +7235,7 @@ function skillEvalsBox(name) {
     box.replaceChildren(
       el("div", { className: "skill-evals-head" }, el("strong", { textContent: "Evals" }), " ", runBtn),
       el("div", { className: data.cases_error !== null ? "cell-error" : "muted", textContent: casesText }),
-      ...(data.runs.length === 0 ? [el("div", { className: "muted", textContent: "No eval runs yet." })] : data.runs.map(runRow)),
+      ...(data.runs.length === 0 ? [el("div", { className: "muted", textContent: "No eval runs yet." })] : data.runs.map((r) => skillEvalRunRow(r, null))),
     );
   }
 
