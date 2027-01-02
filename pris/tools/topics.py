@@ -26,7 +26,7 @@ def register(mcp: MCPServer, cfg: Config) -> None:
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 r = await client.post(
-                    f"https://api.telegram.org/bot{token}/deleteForumTopic",
+                    f"{cfg.telegram_api_url}/bot{token}/deleteForumTopic",
                     json={"chat_id": topic["chat_id"], "message_thread_id": topic["topic_id"]},
                 )
         except httpx.RequestError as e:

@@ -156,7 +156,7 @@ async def tell_owner(request_id: str) -> None:
     token = cfg.telegram.bot_token
     async with httpx.AsyncClient(timeout=30.0) as client:
         try:
-            r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=message)
+            r = await client.post(f"{cfg.telegram_api_url}/bot{token}/sendMessage", json=message)
         except httpx.RequestError as e:
             # The request in the error has the bot token in its address.
             log.error("Could not tell %s of an approval (%s): %s", owner.name, type(e).__name__, str(e).replace(token, "<redacted>"))

@@ -128,6 +128,11 @@ class WebConfig:
     suggestions: bool  # whether an empty composer shows the message the CLI expects next
 
 
+# Telegram's own Bot API server. Any other telegram_api_url is a local one (telegram-bot-api --local), which has no
+# download limit and answers getFile with a path on this machine.
+PUBLIC_TELEGRAM_API = "https://api.telegram.org"
+
+
 @dataclass(frozen=True)
 class TelegramConfig:
     bot_token: str
@@ -350,6 +355,7 @@ class Config:
     deep_search: DeepSearchConfig | None
     web: WebConfig | None
     telegram: TelegramConfig | None
+    telegram_api_url: str  # without a trailing slash
     voice: VoiceConfig | None
     webhook: WebhookConfig | None
     browser: BrowserConfig | None
@@ -954,6 +960,8 @@ def _parse_config(raw: dict) -> Config:
         deep_search=None if raw_deep is None else _parse_deep_search(raw_deep, models),
         web=web,
         telegram=telegram,
+        # Optional by design: absent, the bot uses Telegram's public server.
+        telegram_api_url=(raw["telegram_api_url"] if "telegram_api_url" in raw else PUBLIC_TELEGRAM_API).rstrip("/"),
         voice=None if raw_voice is None else _parse_voice(raw_voice),
         webhook=None if raw_webhook is None else _parse_webhook(raw_webhook, telegram),
         browser=None if raw_browser is None else _parse_browser(raw_browser),

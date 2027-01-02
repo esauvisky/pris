@@ -28,7 +28,7 @@ def register(mcp: MCPServer, cfg: Config) -> None:
         if topic_id is not None:
             payload["message_thread_id"] = topic_id
         token = current.telegram.bot_token
-        base = f"https://api.telegram.org/bot{token}"
+        base = f"{current.telegram_api_url}/bot{token}"
         try:
             async with httpx.AsyncClient(timeout=60.0) as client:
                 # file_path is optional by design: None sends a text message, a path sends a document.

@@ -4,6 +4,7 @@ import hashlib
 import html
 import logging
 import re
+import shutil
 import time
 import uuid
 from collections import Counter
@@ -12,6 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import (
     CreateForumTopic,
@@ -29,6 +32,7 @@ from aiogram.methods import (
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
+    Downloadable,
     ErrorEvent,
     FSInputFile,
     InlineKeyboardButton,
@@ -64,7 +68,7 @@ from pris.core.commands import (
     execute_command,
     parse_command,
 )
-from pris.core.config import Config, load_config, load_prompt
+from pris.core.config import PUBLIC_TELEGRAM_API, Config, load_config, load_prompt
 from pris.core.users import Actor, User
 from pris.core.runtime import (
     Started,
@@ -100,6 +104,9 @@ _collecting: Counter[str] = Counter()
 # Telegram sends an album as one message per item, all with the same media_group_id, and its caption only on
 # one of them. A group is held this long after its last item arrives, then handled as one message.
 MEDIA_GROUP_DELAY_SECONDS = 0.6
+
+# A local server answers getFile only after fetching the whole file, which can be 2 GB (4 GB from a Premium account).
+LOCAL_DOWNLOAD_SECONDS = 1800
 
 # Live ask_user Telegram messages: qid -> (chat_id, message_id, question_text), plus in-flight send tasks
 # so edits always wait for the send to finish and never race.
@@ -591,9 +598,14 @@ async def run_continuation(
 def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     if cfg.telegram is None:
         raise RuntimeError("telegram is not configured")
-    # Only the bot token and the topics switch come from the startup config; every update reads config.json again.
+    # Only the bot token, the topics switch and the Bot API server come from the startup config; every update reads
+    # config.json again.
     # Threaded mode is set in Telegram at startup (setup_bot_commands), so the switch takes effect on a restart.
-    bot = Bot(token=cfg.telegram.bot_token)
+    local_api = cfg.telegram_api_url != PUBLIC_TELEGRAM_API
+    bot = Bot(
+        token=cfg.telegram.bot_token,
+        session=AiohttpSession(api=TelegramAPIServer.from_base(cfg.telegram_api_url, is_local=local_api)),
+    )
     topics_on = cfg.telegram.topics
     dp = Dispatcher()
     # aiogram runs every update as its own task; this serializes resolving and starting a chat's conversation.
@@ -603,6 +615,14 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
     media_group_tasks: dict[tuple[int, str], asyncio.Task] = {}
     # Short-token table for commands whose "cmd:<command>" exceeds Telegram's 64-byte callback_data limit.
     callback_tokens: dict[str, str] = {}
+
+    async def _download(media: Downloadable, destination: Path) -> None:
+        if not local_api:
+            await bot.download(media, destination=destination)
+            return
+        # A local server answers getFile once it has the whole file, and never deletes its copy: move it.
+        file = await bot.get_file(media.file_id, request_timeout=LOCAL_DOWNLOAD_SECONDS)
+        await asyncio.to_thread(shutil.move, file.file_path, destination)
 
     def _encode_cmd(command: str) -> str:
         direct = f"cmd:{command}"
@@ -1345,7 +1365,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                         audio_name = m.audio.file_name
                     audio_suffix = Path(audio_name).suffix
                     local_audio = uploads_dir / f"{uuid.uuid4().hex}{audio_suffix if audio_suffix else '.mp3'}"
-                    await bot.download(media, destination=local_audio)
+                    await _download(media, local_audio)
                     transcript = await transcribe_groq(cur_cfg, local_audio)
                     # The transcript goes back as a reply to the audio, in its chat or topic, before the turn starts.
                     for piece in pieces(transcript, str):
@@ -1362,7 +1382,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 if m.photo:
                     photo = m.photo[-1]
                     local_img = uploads_dir / f"{uuid.uuid4().hex}.jpg"
-                    await bot.download(photo, destination=local_img)
+                    await _download(photo, local_img)
                     b64 = base64.b64encode(local_img.read_bytes()).decode("ascii")
                     images.append({"media_type": "image/jpeg", "data": b64})
                     image_names.append(local_img.name)
@@ -1380,7 +1400,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     else:
                         safe_suffix = Path(orig).suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", Path(orig).suffix) else ""
                     local_doc = uploads_dir / f"{uuid.uuid4().hex}{safe_suffix}"
-                    await bot.download(doc, destination=local_doc)
+                    await _download(doc, local_doc)
                     if doc.mime_type in ("image/png", "image/jpeg"):
                         b64 = base64.b64encode(local_doc.read_bytes()).decode("ascii")
                         images.append({"media_type": doc.mime_type, "data": b64})

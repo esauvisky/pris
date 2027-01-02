@@ -64,7 +64,7 @@ async def _notify_admins(cfg: Config, kind: str, text: str) -> bool:
     async with httpx.AsyncClient(timeout=30.0) as client:
         for chat_id in users.admin_telegram_ids():
             try:
-                r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": text})
+                r = await client.post(f"{cfg.telegram_api_url}/bot{token}/sendMessage", json={"chat_id": chat_id, "text": text})
             except httpx.RequestError as e:
                 # httpx attaches the request (whose URL contains the bot token) to RequestError; strip it.
                 log.error("Failed to send decision %s alert to admin %s (%s): %s", kind, chat_id, type(e).__name__, str(e).replace(token, "<redacted>"))

@@ -9,7 +9,7 @@ import threading
 import time
 
 from pris.core import db
-from pris.core.config import DATA_DIR, PRIS_ROOT
+from pris.core.config import DATA_DIR, PRIS_ROOT, load_config
 
 RESTART_REQUEST_PATH = DATA_DIR / "restart.json"
 SRC_DIR = Path(__file__).resolve().parents[2]
@@ -293,6 +293,8 @@ def launch_helper(
         str(root_dir),
         "--timeout",
         str(timeout),
+        "--telegram-api-base",
+        load_config().telegram_api_url,
     ]
     if previous_commit is not None:
         cmd.extend(["--previous-commit", previous_commit])
