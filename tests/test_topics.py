@@ -9,7 +9,16 @@ from pathlib import Path
 
 import httpx
 import pytest
-from aiogram.methods import CreateForumTopic, SendMessage, SendRichMessage, SetMySettings
+from aiogram.methods import (
+    CreateForumTopic,
+    DeleteMessages,
+    ForwardMessages,
+    SendMessage,
+    SendRichMessage,
+    SendRichMessageDraft,
+    SetMessageReaction,
+    SetMySettings,
+)
 
 from pris.channels import cron
 from pris.channels.telegram import bot as tg_bot
@@ -126,14 +135,26 @@ def _tg_cfg(cfg):
 
 # Topic ids handed out by the fake CreateForumTopic: unique across tests, which share one database.
 _topic_ids = itertools.count(9100)
+# Ids of the messages the fake ForwardMessages makes.
+_forwarded_ids = itertools.count(70000)
 
 
 def _fakes(monkeypatch, bot, *, titles):
     """Fakes Telegram, the title model and the turn runtime; returns the lists the fakes fill."""
-    rec = types.SimpleNamespace(created=[], sent=[], started=[], delivered=[], titled=[], images=[])
+    rec = types.SimpleNamespace(created=[], sent=[], started=[], delivered=[], titled=[], images=[], forwarded=[], deleted=[], order=[])
     title_iter = iter(titles)
 
     async def fake_send_api(_bot, method):
+        rec.order.append(type(method).__name__)
+        if isinstance(method, ForwardMessages):
+            ids = [next(_forwarded_ids) for _ in method.message_ids]
+            rec.forwarded.append((method.message_thread_id, method.message_ids, ids))
+            return [types.SimpleNamespace(message_id=i) for i in ids]
+        if isinstance(method, DeleteMessages):
+            rec.deleted.append(method.message_ids)
+            return True
+        if isinstance(method, (SetMessageReaction, SendRichMessageDraft)):
+            return True
         if isinstance(method, CreateForumTopic):
             tid = next(_topic_ids)
             rec.created.append((method.chat_id, method.name, tid))
@@ -204,14 +225,14 @@ def test_a_message_in_all_opens_a_named_topic_and_topics_keep_their_session(admi
     db.set_chat_state(str(uid), model="override-x")
 
     async def play():
-        # 1. Typed in "All": the bot creates a topic named by the model, links it there, and runs the turn in it.
+        # 1. Typed in "All": the bot reacts to it, moves it to a topic named by the model, and runs the turn there.
         await handlers["handle_message"](_tg_msg(uid, message_id=11, text="the pool pump is humming loudly"))
         assert rec.titled == ["the pool pump is humming loudly"]
         tid = rec.created[0][2]
         assert rec.created == [(uid, "Pool Pump Noise", tid)]
-        link = rec.sent[0]
-        assert link.message_thread_id is None and link.reply_parameters.message_id == 11
-        assert f"https://t.me/pris_test_bot/{tid}" in link.text and "Pool Pump Noise" in link.text
+        assert rec.order == ["SetMessageReaction", "CreateForumTopic", "ForwardMessages", "DeleteMessages"]
+        ((into, originals, (copy,)),) = rec.forwarded
+        assert (into, originals) == (tid, [11]) and rec.deleted == [[11]] and not rec.sent
         cid1, title, model = rec.started[0]
         assert title == "Pool Pump Noise" and model == "override-x"
         assert rec.delivered[0][:3] == (uid, tid, cid1)
@@ -219,10 +240,10 @@ def test_a_message_in_all_opens_a_named_topic_and_topics_keep_their_session(admi
         assert topic_state["active_conversation_id"] == cid1 and topic_state["model"] == "override-x"
         assert db.get_chat_state(str(uid))["model"] is None
         assert db.get_telegram_topic(uid, tid)["name"] == "Pool Pump Noise"
-        # The opening message is recorded under the topic, so a restart or an edit of it goes there.
-        assert db.telegram_message_conversation(f"{uid}:{tid}", 11) == cid1
-        assert db.telegram_message_conversation(str(uid), 11) is None
-        assert db.telegram_message_owner(uid, 11) == (f"{uid}:{tid}", cid1)
+        # The forwarded message is the topic's: a reply to it goes to its session.
+        assert db.telegram_message_conversation(f"{uid}:{tid}", copy) == cid1
+        (ev,) = [ev for ev in db.conversation_events(cid1) if ev["type"] == "user"]
+        assert ev["tg_message_id"] == copy
 
         # 2. Inside the topic, 48 h later: the same session, no new topic, no new title.
         db._conn.execute("UPDATE conversations SET last_activity_at = ? WHERE id = ?", (time.time() - 48 * 3600, cid1))
@@ -280,12 +301,124 @@ def test_an_album_opens_one_topic_with_its_caption(admin, monkeypatch):
         assert title == "Pool Pump Photos" and len(rec.images[0]) == 3
         (ev,) = [ev for ev in db.conversation_events(cid) if ev["type"] == "user"]
         assert ev["text"] == "look at the pool pump" and len(ev["images"]) == 3
-        assert ev["tg_message_ids"] == [61, 62, 63]
         tid = rec.created[0][2]
+        ((into, originals, copies),) = rec.forwarded
+        assert (into, originals) == (tid, [61, 62, 63]) and rec.deleted == [[61, 62, 63]]
+        assert ev["tg_message_ids"] == copies
         assert rec.delivered[0][:3] == (uid, tid, cid)
-        assert db.telegram_message_conversation(f"{uid}:{tid}", 62) == cid
+        assert db.telegram_message_conversation(f"{uid}:{tid}", copies[1]) == cid
 
     asyncio.run(play())
+
+
+def _video(monkeypatch, bot, rec, *, fails=False):
+    async def fake_download(media, destination):
+        # Lets the draft go out, as the time a download takes does.
+        await asyncio.sleep(0)
+        rec.order.append("download")
+        if fails:
+            raise TimeoutError("download")
+        Path(destination).write_bytes(b"clip")
+
+    monkeypatch.setattr(bot, "download", fake_download)
+    return types.SimpleNamespace(file_id="v", file_size=10, file_name=None)
+
+
+def test_a_video_shows_in_its_topic_before_it_is_downloaded(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    rec = _fakes(monkeypatch, bot, titles=["Plate On Stirrer"])
+    monkeypatch.setattr("pris.channels.telegram.progress.send_api", tg_bot.send_api)
+    handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_message")
+    uid = int(admin.telegram_id)
+
+    asyncio.run(handler(_tg_msg(uid, message_id=71, video=_video(monkeypatch, bot, rec))))
+    assert rec.order == [
+        "SetMessageReaction", "CreateForumTopic", "ForwardMessages", "SendRichMessageDraft", "download", "DeleteMessages",
+    ]
+    assert len(rec.started) == 1
+
+
+def test_messages_in_all_do_not_wait_for_each_others_files(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    rec = _fakes(monkeypatch, bot, titles=["Slow Video", "Garage Door"])
+    monkeypatch.setattr("pris.channels.telegram.progress.send_api", tg_bot.send_api)
+    handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_message")
+    uid = int(admin.telegram_id)
+    db.set_chat_state(str(uid), model="override-z")
+
+    async def play():
+        downloading, arrived = asyncio.Event(), asyncio.Event()
+
+        async def slow_download(media, destination):
+            downloading.set()
+            await arrived.wait()
+            Path(destination).write_bytes(b"clip")
+
+        monkeypatch.setattr(bot, "download", slow_download)
+        video = types.SimpleNamespace(file_id="v", file_size=10, file_name=None)
+        first = asyncio.create_task(handler(_tg_msg(uid, message_id=81, video=video)))
+        await downloading.wait()
+        tid = rec.created[0][2]
+
+        # Another message in All runs at once, on the defaults: the first took the one-shot override.
+        await asyncio.wait_for(handler(_tg_msg(uid, message_id=82, text="close the garage")), timeout=2)
+        assert [(title, model) for _, title, model in rec.started] == [("Garage Door", None)]
+
+        # One typed in the topic that waits for the video joins its conversation, after it.
+        typed = asyncio.create_task(
+            handler(_tg_msg(uid, message_id=83, text="what is this?", is_topic_message=True, message_thread_id=tid))
+        )
+        await asyncio.sleep(0.05)
+        assert len(rec.started) == 1
+        arrived.set()
+        await asyncio.wait_for(asyncio.gather(first, typed), timeout=2)
+        (cid, title, model), (joined, _, joined_model) = rec.started[1:]
+        assert title == "Slow Video" and joined == cid and model == joined_model == "override-z"
+
+    asyncio.run(play())
+
+
+def test_a_failed_download_keeps_the_original_message(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    rec = _fakes(monkeypatch, bot, titles=["Plate On Stirrer"])
+    monkeypatch.setattr("pris.channels.telegram.progress.send_api", tg_bot.send_api)
+    handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_message")
+    uid = int(admin.telegram_id)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(handler(_tg_msg(uid, message_id=72, video=_video(monkeypatch, bot, rec, fails=True))))
+    assert not rec.deleted and not rec.started
+
+
+def test_a_voice_note_names_its_topic_and_its_transcript_goes_there(admin, monkeypatch):
+    cfg = _tg_cfg(load_config())
+    cfg.speech = types.SimpleNamespace(groq_api_key="k")
+    monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
+    bot, dp = tg_bot.build_telegram_bot(cfg)
+    rec = _fakes(monkeypatch, bot, titles=["Garage Door"])
+    handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_message")
+    uid = int(admin.telegram_id)
+    voice = _video(monkeypatch, bot, rec)
+
+    async def fake_transcribe(cur_cfg, path):
+        return "close the garage"
+
+    monkeypatch.setattr(tg_bot, "transcribe_groq", fake_transcribe)
+    asyncio.run(handler(_tg_msg(uid, message_id=73, voice=voice)))
+    assert rec.titled == ["close the garage"]
+    assert rec.order == [
+        "SetMessageReaction", "download", "CreateForumTopic", "ForwardMessages", "SendMessage", "DeleteMessages",
+    ]
+    (echo,) = rec.sent
+    ((tid, _, (copy,)),) = rec.forwarded
+    assert echo.text == "close the garage"
+    assert (echo.message_thread_id, echo.reply_parameters.message_id) == (tid, copy)
 
 
 def test_non_topic_chats_keep_the_idle_reset(admin, monkeypatch):
@@ -308,7 +441,7 @@ def test_non_topic_chats_keep_the_idle_reset(admin, monkeypatch):
     asyncio.run(play())
 
 
-def test_editing_the_message_that_opened_a_topic_reruns_it_in_the_topic(admin, monkeypatch):
+def test_editing_a_message_in_a_topic_reruns_it_in_the_topic(admin, monkeypatch):
     cfg = _tg_cfg(load_config())
     monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
     bot, dp = tg_bot.build_telegram_bot(cfg)
@@ -323,14 +456,16 @@ def test_editing_the_message_that_opened_a_topic_reruns_it_in_the_topic(admin, m
         tid = rec.created[0][2]
         cid = rec.started[0][0]
         all_state = db.get_chat_state(str(uid))
+        in_topic = {"message_id": 42, "is_topic_message": True, "message_thread_id": tid}
+        await handler(_tg_msg(uid, text="check the pool", **in_topic))
 
-        await edited(_tg_msg(uid, message_id=41, text="check the garage"))
+        await edited(_tg_msg(uid, text="check the garage", **in_topic))
         # Rerun in the topic, on the topic's override; All's state is left as it was.
-        assert rec.started[1] == (cid, None, "override-y")
-        assert rec.delivered[1][:3] == (uid, tid, cid)
+        assert rec.started[2] == (cid, None, "override-y")
+        assert rec.delivered[2][:3] == (uid, tid, cid)
         assert db.get_chat_state(str(uid)) == all_state
         assert db.get_chat_state(f"{uid}:{tid}")["active_conversation_id"] == cid
-        assert [ev["text"] for ev in db.conversation_events(cid) if ev["type"] == "user"] == ["check the garage"]
+        assert [ev["text"] for ev in db.conversation_events(cid) if ev["type"] == "user"] == ["check the pool pump", "check the garage"]
         assert db.get_conversation(cid)["title"] == "Pool Pump Check"
 
     asyncio.run(play())
@@ -340,7 +475,7 @@ def test_new_command_creates_a_named_topic_and_bare_new_explains(admin, monkeypa
     cfg = _tg_cfg(load_config())
     monkeypatch.setattr(tg_bot, "load_config", lambda: cfg)
     bot, dp = tg_bot.build_telegram_bot(cfg)
-    rec = _fakes(monkeypatch, bot, titles=["Router DNS Check"])
+    rec = _fakes(monkeypatch, bot, titles=["Router DNS Check", "VPN Check"])
     cmd_handler = next(h.callback for h in dp.message.handlers if h.callback.__name__ == "handle_command")
     uid = int(admin.telegram_id)
 
@@ -349,11 +484,11 @@ def test_new_command_creates_a_named_topic_and_bare_new_explains(admin, monkeypa
         await cmd_handler(_tg_msg(uid, message_id=300, text="/new"))
         assert not rec.created and not rec.delivered and "start a topic" in rec.sent[0].text
 
-        # 2. /new <prompt> generates a title, creates the topic, links it, and runs the turn inside it.
+        # 2. /new <prompt> generates a title, creates the topic, moves the command there, and runs the turn inside it.
         await cmd_handler(_tg_msg(uid, message_id=301, text='/new "why is DNS slow on mikrotik"'))
         tid = rec.created[0][2]
         assert rec.created == [(uid, "Router DNS Check", tid)]
-        assert f"https://t.me/pris_test_bot/{tid}" in rec.sent[1].text
+        assert rec.forwarded[0][:2] == (tid, [301]) and rec.deleted == [[301]] and len(rec.sent) == 1
         chat_id, topic_id, cid, _ = rec.delivered[0]
         assert (chat_id, topic_id) == (uid, tid)
         assert db.get_conversation(cid)["title"] == "Router DNS Check"
@@ -363,6 +498,14 @@ def test_new_command_creates_a_named_topic_and_bare_new_explains(admin, monkeypa
             requested_by="probe", conversation_id=cid, continue_prompt="go on", path=tmp_path / "restart.json"
         )
         assert req.telegram_chat_key == f"{uid}:{tid}"
+
+        # 3. Typed inside a topic, the command stays there and gets a link to the new one.
+        await cmd_handler(_tg_msg(uid, message_id=302, text="/new check the vpn", is_topic_message=True, message_thread_id=tid))
+        new_tid = rec.created[1][2]
+        link = rec.sent[1]
+        assert (link.message_thread_id, link.reply_parameters.message_id) == (tid, 302)
+        assert f"https://t.me/pris_test_bot/{new_tid}" in link.text
+        assert rec.forwarded[1][:2] == (new_tid, [302]) and rec.deleted == [[301]]
 
     asyncio.run(play())
 

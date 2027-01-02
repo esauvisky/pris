@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextlib
 import hashlib
 import html
 import logging
@@ -18,14 +19,17 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import (
     CreateForumTopic,
+    DeleteMessages,
     EditMessageReplyMarkup,
     EditMessageText,
+    ForwardMessages,
     SendAudio,
     SendDocument,
     SendMessage,
     SendPhoto,
     SendRichMessage,
     SendVoice,
+    SetMessageReaction,
     SetMySettings,
     TelegramMethod,
 )
@@ -40,6 +44,7 @@ from aiogram.types import (
     InputRichMessage,
     LinkPreviewOptions,
     Message,
+    ReactionTypeEmoji,
     ReplyParameters,
     User as TgUser,
 )
@@ -56,7 +61,7 @@ from pris.channels.telegram.format import (
     send_api,
     tg_len,
 )
-from pris.channels.telegram.progress import Progress
+from pris.channels.telegram.progress import Progress, thinking_draft
 from pris.channels.telegram.topics import generate_topic_title
 from pris.core import db, decision, users, websessions
 from pris.core.commands import (
@@ -167,27 +172,37 @@ def _opens_topic(topics_on: bool, msg: Message) -> bool:
     return msg.chat.type == "private" and topics_on and _topic_id(msg) is None
 
 
-async def _open_topic(bot: Bot, cfg: Config, msg: Message, title_source: str) -> tuple[int, str]:
-    """Creates a topic named after `title_source` in msg's private chat and posts a link to it as a reply to
-    msg. Returns (topic id, title)."""
+async def _acknowledge(bot: Bot, msg: Message) -> None:
+    """Shows that a message typed in "All" arrived: its topic can take a while. The reaction goes with the message."""
+    await send_api(bot, SetMessageReaction(
+        chat_id=msg.chat.id, message_id=msg.message_id, reaction=[ReactionTypeEmoji(emoji="👀")],
+    ))
+
+
+async def _open_topic(bot: Bot, cfg: Config, msgs: list[Message], title_source: str) -> tuple[int, str, list[int]]:
+    """Creates a topic named after `title_source` in the private chat of `msgs` (one message, or the items of an
+    album) and forwards them into it. Returns (topic id, title, ids of the forwarded messages)."""
+    chat_id = msgs[0].chat.id
     title = await generate_topic_title(cfg, title_source)
-    topic = await send_api(bot, CreateForumTopic(chat_id=msg.chat.id, name=title))
+    topic = await send_api(bot, CreateForumTopic(chat_id=chat_id, name=title))
     tid = topic.message_thread_id
-    db.upsert_telegram_topic(msg.chat.id, tid, name=title)
-    me = await bot.me()
-    link = f"https://t.me/{me.username}/{tid}"
-    await send_api(
-        bot,
-        SendMessage(
-            chat_id=msg.chat.id,
-            message_thread_id=_topic_id(msg),
-            text=f'started in <a href="{link}">{html.escape(title)}</a>',
-            parse_mode="HTML",
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-            reply_parameters=ReplyParameters(message_id=msg.message_id, allow_sending_without_reply=True),
-        ),
-    )
-    return tid, title
+    db.upsert_telegram_topic(chat_id, tid, name=title)
+    forwarded = await send_api(bot, ForwardMessages(
+        chat_id=chat_id,
+        message_thread_id=tid,
+        from_chat_id=chat_id,
+        message_ids=[m.message_id for m in msgs],
+        disable_notification=True,
+    ))
+    # Telegram skips a message it cannot forward, and the originals are deleted on the strength of their copies.
+    if len(forwarded) != len(msgs):
+        raise RuntimeError(f"Telegram forwarded {len(forwarded)} of {len(msgs)} messages to topic {tid}")
+    return tid, title, [f.message_id for f in forwarded]
+
+
+async def _delete_originals(bot: Bot, msgs: list[Message]) -> None:
+    """Deletes messages typed in "All" that were forwarded to their topic, so that they show in one place."""
+    await send_api(bot, DeleteMessages(chat_id=msgs[0].chat.id, message_ids=[m.message_id for m in msgs]))
 
 
 # The fence lines of an option's preview, which would close the code block that holds it.
@@ -358,6 +373,14 @@ def _quoted(msg: Message) -> str:
         if msg.reply_to_message.caption is not None:
             return msg.reply_to_message.caption
     return ""
+
+
+def _file_name(msg: Message) -> str:
+    """The name of a message's document, video or round video note. It is optional in the Bot API, and a video
+    note has none."""
+    if msg.document is not None:
+        return "file" if msg.document.file_name is None else msg.document.file_name
+    return "video.mp4" if msg.video is None or msg.video.file_name is None else msg.video.file_name
 
 
 def _log_media_group_failure(task: asyncio.Task) -> None:
@@ -869,6 +892,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         tid: int | None,
         started: Started,
         *,
+        reply_to: int,
         session_number: int | None,
         new_session: bool,
         switched_session: bool,
@@ -880,7 +904,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 msg.chat.id,
                 tid,
                 started,
-                reply_to=msg.message_id,
+                reply_to=reply_to,
                 session_number=session_number,
                 new_session=new_session,
                 switched_session=switched_session,
@@ -1003,8 +1027,27 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             # The new topic keeps, for good, the /model and /effort overrides of the chat /new was typed in.
             # All's overrides are one-shot: the topic they opened takes them and All returns to the defaults.
             model, effort_override = _overrides(ck)
-            new_tid, title = await _open_topic(bot, cur_cfg, msg, prompt)
+            if tid is None:
+                _clear_overrides(ck)
+                await _acknowledge(bot, msg)
+            new_tid, title, _ = await _open_topic(bot, cur_cfg, [msg], prompt)
             new_ck = _key(msg.chat.id, new_tid)
+            if tid is None:
+                await _delete_originals(bot, [msg])
+            else:
+                # Typed inside another topic, where the new one does not show: that topic gets a link to it.
+                me = await bot.me()
+                await send_api(
+                    bot,
+                    SendMessage(
+                        chat_id=msg.chat.id,
+                        message_thread_id=tid,
+                        text=f'started in <a href="https://t.me/{me.username}/{new_tid}">{html.escape(title)}</a>',
+                        parse_mode="HTML",
+                        link_preview_options=LinkPreviewOptions(is_disabled=True),
+                        reply_parameters=ReplyParameters(message_id=msg.message_id, allow_sending_without_reply=True),
+                    ),
+                )
             async with chat_locks.setdefault(new_ck, asyncio.Lock()):
                 conversation_id = str(uuid.uuid4())
                 effort = await decision.turn_effort(cur_cfg, "telegram", None, prompt, model=model, effort=effort_override)
@@ -1023,8 +1066,6 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 )
                 db.ensure_chat_session(new_ck, conversation_id)
                 db.set_chat_state(new_ck, active_conversation_id=conversation_id, model=model, effort=effort_override)
-                if tid is None:
-                    _clear_overrides(ck)
                 _collecting[conversation_id] += 1
             try:
                 await deliver_turn_to_chat(
@@ -1099,6 +1140,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     msg,
                     tid,
                     started,
+                    reply_to=msg.message_id,
                     session_number=session_number,
                     new_session=turn_new,
                     switched_session=turn_new,
@@ -1301,19 +1343,35 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             await reply_plain(bot, msg, f"/{command[0]} takes text only.")
             return
 
+        for m in msgs:
+            video = m.video_note if m.video is None else m.video
+            # file_size is optional in the Bot API: without one, getFile itself refuses a file too big.
+            if not local_api and video is not None and video.file_size is not None and video.file_size > PUBLIC_DOWNLOAD_BYTES:
+                await reply_plain(bot, m, "that video is over Telegram's 20 MB limit for bots: send it in the web chat.")
+                return
+
         ck = _chat_key(msg)
         tid = _topic_id(msg)
         opens_topic = _opens_topic(topics_on, msg)
-        async with chat_locks.setdefault(ck, asyncio.Lock()):
+        if opens_topic:
+            # All's /model and /effort overrides are one-shot: the next message typed in All runs on them, the topic
+            # it opens keeps them for good, and All returns to the defaults (which only the admin panel changes).
+            # Taken before anything is awaited, because another message in All can be handled meanwhile.
+            model, effort_override = _overrides(ck)
+            _clear_overrides(ck)
+            await _acknowledge(bot, msg)
+        async with contextlib.AsyncExitStack() as locks:
+            # Messages typed in All share no conversation, so none waits for the files of another. Each holds the
+            # lock of the topic it opens instead: what is typed there meanwhile waits for its conversation.
+            if not opens_topic:
+                await locks.enter_async_context(chat_locks.setdefault(ck, asyncio.Lock()))
+                # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
+                model, effort_override = _overrides(ck)
+            effort = effort_override
             topic_row = db.upsert_telegram_topic(msg.chat.id, tid) if tid is not None else None
             st = db.get_chat_state(ck)
             # A message that opens a topic starts a new conversation there; All holds no conversation of its own.
             conv_id = None if st is None or opens_topic else st["active_conversation_id"]
-            # This chat's /model and /effort overrides. None: no override, the turn uses the agent profile's value.
-            # All's overrides are one-shot: the next message typed in All runs on them, the topic it opens keeps
-            # them for good, and All returns to the defaults (which only the admin panel changes).
-            model, effort_override = _overrides(ck)
-            effort = effort_override
 
             active_conv_id = conv_id
             # A reply to a message of a session goes to that session, whichever one the chat is in now.
@@ -1349,91 +1407,112 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             image_names: list[str] = []
             attached_files: list[tuple[str, Path]] = []
             event_files: list[dict[str, str]] = []
-            # Messages echoing an audio's transcript; recorded to the session once it exists.
+            # (index in msgs, transcript) of each audio, and the messages that echo them, recorded to the session
+            # once it exists.
+            transcripts: list[tuple[int, str]] = []
             transcript_msg_ids: list[int] = []
 
-            for m in msgs:
-                if m.voice is not None or m.audio is not None:
-                    if cur_cfg.speech is None or cur_cfg.speech.groq_api_key is None:
-                        await send_api(bot, m.answer("STT is not configured."))
-                        return
-                    # A voice note is always Ogg/Opus. An audio file's name is optional in the Bot API.
-                    media = m.audio if m.voice is None else m.voice
-                    if m.voice is not None:
-                        audio_name = "voice.ogg"
-                    elif m.audio.file_name is None:
-                        audio_name = "audio.mp3"
-                    else:
-                        audio_name = m.audio.file_name
-                    audio_suffix = Path(audio_name).suffix
-                    local_audio = uploads_dir / f"{uuid.uuid4().hex}{audio_suffix if audio_suffix else '.mp3'}"
-                    await _download(media, local_audio)
-                    transcript = await transcribe_groq(cur_cfg, local_audio)
-                    # The transcript goes back as a reply to the audio, in its chat or topic, before the turn starts.
-                    for piece in pieces(transcript, str):
-                        sent = await send_api(bot, m.reply(piece))
-                        transcript_msg_ids.append(sent.message_id)
-                    said = f"{said}\n{transcript}".strip()
-                    text = load_prompt("audio-transcript", text=text, transcript=transcript) if text else transcript
-                    if m.audio is not None:
-                        attached_files.append((audio_name, local_audio))
-                        event_files.append({"name": audio_name, "stored": local_audio.name})
-                        if not text:
-                            text = load_prompt("file-no-caption", name=audio_name)
+            has_audio = any(m.voice is not None or m.audio is not None for m in msgs)
+            # An audio's text is its transcript.
+            if not text and not has_audio:
+                text = load_prompt("photo-no-caption") if msg.photo else load_prompt("file-no-caption", name=_file_name(msg))
 
-                if m.photo:
-                    photo = m.photo[-1]
-                    local_img = uploads_dir / f"{uuid.uuid4().hex}.jpg"
-                    await _download(photo, local_img)
-                    b64 = base64.b64encode(local_img.read_bytes()).decode("ascii")
-                    images.append({"media_type": "image/jpeg", "data": b64})
-                    image_names.append(local_img.name)
-                    attached_files.append((local_img.name, local_img))
-                    if not text:
-                        text = load_prompt("photo-no-caption")
+            # The messages of this turn as they are in its topic: the forwarded ones when it was typed in "All".
+            message_ids = [m.message_id for m in msgs]
+            # Opened before the files are downloaded, which can take long. Audio comes first: it names the topic.
+            if opens_topic and not has_audio:
+                tid, title, message_ids = await _open_topic(bot, cur_cfg, msgs, text)
+                await locks.enter_async_context(chat_locks.setdefault(_key(msg.chat.id, tid), asyncio.Lock()))
 
-                if m.document:
-                    doc = m.document
-                    # A document's file_name is optional in the Bot API.
-                    orig = "file" if doc.file_name is None else doc.file_name
-                    if doc.mime_type in ("image/png", "image/jpeg"):
-                        # Suffix matches mime_type so /retry derives the right media_type from the stored file.
-                        safe_suffix = ".png" if doc.mime_type == "image/png" else ".jpg"
-                    else:
-                        safe_suffix = Path(orig).suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", Path(orig).suffix) else ""
-                    local_doc = uploads_dir / f"{uuid.uuid4().hex}{safe_suffix}"
-                    await _download(doc, local_doc)
-                    if doc.mime_type in ("image/png", "image/jpeg"):
-                        b64 = base64.b64encode(local_doc.read_bytes()).decode("ascii")
-                        images.append({"media_type": doc.mime_type, "data": b64})
-                        image_names.append(local_doc.name)
-                    else:
-                        event_files.append({"name": orig, "stored": local_doc.name})
-                    attached_files.append((orig, local_doc))
-                    if not text:
-                        text = load_prompt("file-no-caption", name=orig)
+            has_files = any(m.text is None for m in msgs)
+            waiting = (
+                thinking_draft(bot, msg.chat.id, tid)
+                # A running turn has its own live view there.
+                if has_files and msg.chat.type == "private" and tid is not None and not is_running(conversation_id)
+                else contextlib.nullcontext()
+            )
+            async with waiting:
+                for i, m in enumerate(msgs):
+                    if m.voice is not None or m.audio is not None:
+                        if cur_cfg.speech is None or cur_cfg.speech.groq_api_key is None:
+                            await send_api(bot, m.answer("STT is not configured."))
+                            return
+                        # A voice note is always Ogg/Opus. An audio file's name is optional in the Bot API.
+                        media = m.audio if m.voice is None else m.voice
+                        if m.voice is not None:
+                            audio_name = "voice.ogg"
+                        elif m.audio.file_name is None:
+                            audio_name = "audio.mp3"
+                        else:
+                            audio_name = m.audio.file_name
+                        audio_suffix = Path(audio_name).suffix
+                        local_audio = uploads_dir / f"{uuid.uuid4().hex}{audio_suffix if audio_suffix else '.mp3'}"
+                        await _download(media, local_audio)
+                        transcript = await transcribe_groq(cur_cfg, local_audio)
+                        transcripts.append((i, transcript))
+                        said = f"{said}\n{transcript}".strip()
+                        text = load_prompt("audio-transcript", text=text, transcript=transcript) if text else transcript
+                        if m.audio is not None:
+                            attached_files.append((audio_name, local_audio))
+                            event_files.append({"name": audio_name, "stored": local_audio.name})
+                            if not text:
+                                text = load_prompt("file-no-caption", name=audio_name)
 
-                if m.video is not None or m.video_note is not None:
-                    video = m.video_note if m.video is None else m.video
-                    # file_size is optional in the Bot API: without one, getFile itself refuses a file too big.
-                    if not local_api and video.file_size is not None and video.file_size > PUBLIC_DOWNLOAD_BYTES:
-                        await reply_plain(bot, m, "that video is over Telegram's 20 MB limit for bots: send it in the web chat.")
-                        return
-                    # A round video note has no name, and a video's is optional.
-                    video_name = "video.mp4" if m.video is None or m.video.file_name is None else m.video.file_name
-                    suffix = Path(video_name).suffix
-                    local_video = uploads_dir / f"{uuid.uuid4().hex}{suffix if re.fullmatch(r'\.[A-Za-z0-9]{1,10}', suffix) else '.mp4'}"
-                    await _download(video, local_video)
-                    event_files.append({"name": video_name, "stored": local_video.name})
-                    attached_files.append((video_name, local_video))
-                    if not text:
-                        text = load_prompt("file-no-caption", name=video_name)
+                    if m.photo:
+                        photo = m.photo[-1]
+                        local_img = uploads_dir / f"{uuid.uuid4().hex}.jpg"
+                        await _download(photo, local_img)
+                        b64 = base64.b64encode(local_img.read_bytes()).decode("ascii")
+                        images.append({"media_type": "image/jpeg", "data": b64})
+                        image_names.append(local_img.name)
+                        attached_files.append((local_img.name, local_img))
+
+                    if m.document:
+                        doc = m.document
+                        orig = _file_name(m)
+                        if doc.mime_type in ("image/png", "image/jpeg"):
+                            # Suffix matches mime_type so /retry derives the right media_type from the stored file.
+                            safe_suffix = ".png" if doc.mime_type == "image/png" else ".jpg"
+                        else:
+                            safe_suffix = Path(orig).suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", Path(orig).suffix) else ""
+                        local_doc = uploads_dir / f"{uuid.uuid4().hex}{safe_suffix}"
+                        await _download(doc, local_doc)
+                        if doc.mime_type in ("image/png", "image/jpeg"):
+                            b64 = base64.b64encode(local_doc.read_bytes()).decode("ascii")
+                            images.append({"media_type": doc.mime_type, "data": b64})
+                            image_names.append(local_doc.name)
+                        else:
+                            event_files.append({"name": orig, "stored": local_doc.name})
+                        attached_files.append((orig, local_doc))
+
+                    if m.video is not None or m.video_note is not None:
+                        video = m.video_note if m.video is None else m.video
+                        video_name = _file_name(m)
+                        suffix = Path(video_name).suffix
+                        local_video = uploads_dir / f"{uuid.uuid4().hex}{suffix if re.fullmatch(r'\.[A-Za-z0-9]{1,10}', suffix) else '.mp4'}"
+                        await _download(video, local_video)
+                        event_files.append({"name": video_name, "stored": local_video.name})
+                        attached_files.append((video_name, local_video))
 
             if not text:
                 # Only a voice note without caption whose transcript came back empty gets here.
                 log.warning("Empty transcript: chat %s, message %s", msg.chat.id, msg.message_id)
                 await send_api(bot, msg.answer("empty audio transcript."))
                 return
+
+            if opens_topic and has_audio:
+                tid, title, message_ids = await _open_topic(bot, cur_cfg, msgs, said if said else text)
+                await locks.enter_async_context(chat_locks.setdefault(_key(msg.chat.id, tid), asyncio.Lock()))
+            # A transcript goes back as a reply to its audio, before the turn starts.
+            for i, transcript in transcripts:
+                for piece in pieces(transcript, str):
+                    sent = await send_api(bot, SendMessage(
+                        chat_id=msg.chat.id,
+                        message_thread_id=tid,
+                        text=piece,
+                        reply_parameters=ReplyParameters(message_id=message_ids[i]),
+                    ))
+                    transcript_msg_ids.append(sent.message_id)
 
             if queue_message is None and not images and not attached_files and conv_id is not None and is_running(conv_id):
                 pending_q = db.active_pending_question(conv_id)
@@ -1456,11 +1535,11 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 "images": image_names,
                 "files": event_files,
                 "at": time.time(),
-                "tg_message_id": msg.message_id,
+                "tg_message_id": message_ids[0],
             } | ({"quoted": quoted} if quoted else {})
             if len(msgs) > 1:
                 # Every item of an album belongs to the one event, so an edit of any of them finds it.
-                user_event["tg_message_ids"] = [m.message_id for m in msgs]
+                user_event["tg_message_ids"] = message_ids
             # With nothing to wait for, a /queue message goes as any other does.
             if queue_message is not None and queue_waits(conversation_id):
                 db.set_chat_state(ck, active_conversation_id=conversation_id)
@@ -1487,13 +1566,12 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     cur_cfg, "telegram", None if new_session else conversation_id, said if said else text, model=model, effort=effort
                 )
             explicit_title = topic_row["name"][:120] if topic_row is not None and topic_row["name"] else None
-            # A message typed in "All" opens a topic: the turn and its answer go there, and the message is recorded
-            # under the topic's key, so a restart or an edit of it finds the topic. Only All's overrides are cleared.
-            msg_ck = ck
+            # The turn of a message typed in "All" runs in the topic it opened.
             if opens_topic:
-                tid, title = await _open_topic(bot, cur_cfg, msg, said if said else text)
                 ck = _key(msg.chat.id, tid)
                 explicit_title = title
+                # Not sooner: until its files are downloaded, the message is what a failure leaves to send again.
+                await _delete_originals(bot, msgs)
 
             started = await start_or_steer(
                 cur_cfg,
@@ -1511,11 +1589,10 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             session_number = db.ensure_chat_session(ck, conversation_id)
             if opens_topic:
                 db.set_chat_state(ck, active_conversation_id=conversation_id, model=model, effort=effort_override)
-                _clear_overrides(msg_ck)
             else:
                 db.set_chat_state(ck, active_conversation_id=conversation_id)
-            for m in msgs:
-                db.add_telegram_message(ck, m.message_id, conversation_id)
+            for message_id in message_ids:
+                db.add_telegram_message(ck, message_id, conversation_id)
             for transcript_msg_id in transcript_msg_ids:
                 db.add_telegram_message(ck, transcript_msg_id, conversation_id)
 
@@ -1530,6 +1607,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             msg,
             tid,
             started,
+            reply_to=message_ids[0],
             session_number=session_number,
             new_session=new_session,
             switched_session=switched_session,
@@ -1541,13 +1619,11 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
         user = _allowed_user(msg.from_user)
         if user is None:
             return
-        # The message may be recorded under another key than where it sits: a message typed in "All" that opened a
-        # topic belongs to that topic.
-        owner = db.telegram_message_owner(msg.chat.id, msg.message_id)
-        if owner is None:
+        ck = _chat_key(msg)
+        tid = _topic_id(msg)
+        conversation_id = db.telegram_message_conversation(ck, msg.message_id)
+        if conversation_id is None:
             return
-        ck, conversation_id = owner
-        tid = int(ck.split(":")[1]) if ":" in ck else None
         if msg.voice is not None or msg.audio is not None:
             # The stored text is the transcript, which a caption edit cannot rebuild.
             await reply_plain(bot, msg, "cannot edit a voice or audio message.")
@@ -1659,6 +1735,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             msg,
             tid,
             started,
+            reply_to=msg.message_id,
             session_number=session_number,
             new_session=False,
             switched_session=True,

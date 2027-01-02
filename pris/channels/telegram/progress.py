@@ -5,7 +5,8 @@ import logging
 import math
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from aiogram import Bot
@@ -33,6 +34,8 @@ log = logging.getLogger("pris.telegram.progress")
 # elapsed times move, and a draft is a 30-second preview that stays only while it is sent again.
 DRAFT_INTERVAL = 1.0
 DRAFT_TICK = 1.0
+# Between two sends of a draft that does not change.
+STILL_DRAFT_TICK = 10.0
 # Telegram limits a bot to about 20 messages a minute in a group, edits included.
 MESSAGE_INTERVAL = 2.0
 MESSAGE_TICK = 4.0
@@ -82,6 +85,38 @@ _TARGET_FIELD = {
 _BULLET = "•"
 
 _draft_ids = itertools.count(1)
+
+
+@asynccontextmanager
+async def thinking_draft(bot: Bot, chat_id: int, topic_id: int) -> AsyncIterator[None]:
+    """Shows "Thinking…" in a topic of a private chat while the files of a message arrive, before its turn
+    exists. The live view of the turn replaces it."""
+    draft = SendRichMessageDraft(
+        chat_id=chat_id,
+        message_thread_id=topic_id,
+        draft_id=next(_draft_ids),
+        rich_message=InputRichMessage(html="<tg-thinking>Thinking…</tg-thinking>", skip_entity_detection=True),
+    )
+    done = asyncio.Event()
+
+    async def _keep() -> None:
+        while not done.is_set():
+            try:
+                await send_api(bot, draft)
+            except TelegramAPIError:
+                # The draft is cosmetic; a failed one must not cost the user the turn.
+                log.exception("thinking draft failed")
+            try:
+                await asyncio.wait_for(done.wait(), timeout=STILL_DRAFT_TICK)
+            except asyncio.TimeoutError:
+                pass
+
+    task = asyncio.create_task(_keep())
+    try:
+        yield
+    finally:
+        done.set()
+        await task
 
 
 @dataclass
