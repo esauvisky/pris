@@ -302,7 +302,9 @@ body:not(.empty) #dock {
   display: grid; gap: 6px; max-height: 30vh; overflow-y: auto;
 }
 #queued li { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); }
-.queued-text { overflow-wrap: anywhere; }
+.queued-row { display: flex; align-items: flex-start; gap: 8px; }
+.queued-row > .edit-btn { align-self: flex-start; margin-block: -4px; }
+.queued-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* a message sent into the running turn, not taken yet: dashed like what waits in the queue */
 .steering { padding: 8px 12px; border: 1px dashed var(--ctl-line); border-radius: var(--r-panel); background: var(--white); overflow-wrap: anywhere; }
 .steering > span { display: block; text-align: right; font-size: .8125rem; font-style: italic; color: var(--muted); }
@@ -865,7 +867,7 @@ body.busy :is(.edit-answer, .edit-reply), .turn.editing-answer :is(.turn-foot .e
   .turn > summary:hover .when { color: var(--ink-soft); }
   .turn-foot .when { opacity: 0; transition: opacity .15s var(--ease-out); }
   .turn:hover .turn-foot .when { opacity: 1; }
-  .turn > summary:hover :is(.edit-btn, .copy-prompt), .turn > summary:focus-within :is(.edit-btn, .copy-prompt) { opacity: 1; }
+  .turn > summary:hover :is(.edit-btn, .copy-prompt), .turn > summary:focus-within :is(.edit-btn, .copy-prompt), .queued-row:is(:hover, :focus-within) > .edit-btn { opacity: 1; }
   .shots a:hover img { box-shadow: 0 0 0 1px var(--ink); }
   .steps-toggle:hover, .queued-meta button:hover:not(:disabled) { text-decoration-color: var(--ink); }
   #alternate-send:hover:not(:disabled) { background: var(--d1); border-color: var(--ink); }

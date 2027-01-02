@@ -2461,24 +2461,36 @@ function queuedRow(item) {
   showTyped(text, item.text, item.images.length, item.files);
   const meta = document.createElement("div");
   meta.className = "queued-meta";
-  const when = document.createElement("span");
-  when.textContent = item.held ? "Held until your next message" : "Sends when this turn ends";
-  meta.append(when);
-  for (const [label, act] of [["Send now", sendQueued], ["Edit", editQueued], ["Remove", removeQueued]]) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.textContent = label;
-    if (act === sendQueued) btn.className = "send-now";
-    if (act === editQueued) btn.className = "edit-queued";
-    btn.onclick = async () => {
-      for (const b of meta.querySelectorAll("button")) b.disabled = true;
-      await act(item);
-      for (const b of meta.querySelectorAll("button")) b.disabled = false;
-    };
-    meta.append(btn);
+  if (item.held) {
+    const held = document.createElement("span");
+    held.textContent = "Held until your next message";
+    meta.append(held);
   }
+  const edit = document.createElement("button");
+  edit.className = "edit-btn edit-queued";
+  edit.title = "Edit this message";
+  edit.setAttribute("aria-label", edit.title);
+  edit.append(document.querySelector("#turn-tpl").content.querySelector(".edit-btn svg").cloneNode(true));
+  const sendNow = document.createElement("button");
+  sendNow.className = "send-now";
+  sendNow.textContent = "Send now";
+  const remove = document.createElement("button");
+  remove.textContent = "Remove";
+  const buttons = [sendNow, edit, remove];
+  for (const [btn, act] of [[sendNow, sendQueued], [edit, editQueued], [remove, removeQueued]]) {
+    btn.type = "button";
+    btn.onclick = async () => {
+      for (const b of buttons) b.disabled = true;
+      await act(item);
+      for (const b of buttons) b.disabled = false;
+    };
+  }
+  meta.append(sendNow, remove);
+  const row = document.createElement("div");
+  row.className = "queued-row";
+  row.append(text, edit);
   if (item.images.length > 0 || item.files.length > 0) li.dataset.attached = ""; // sent now, it would cancel a waiting question (style.css)
-  li.append(text, meta);
+  li.append(row, meta);
   return li;
 }
 
