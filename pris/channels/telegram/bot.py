@@ -105,6 +105,8 @@ _collecting: Counter[str] = Counter()
 # one of them. A group is held this long after its last item arrives, then handled as one message.
 MEDIA_GROUP_DELAY_SECONDS = 0.6
 
+# The largest file Telegram's public Bot API server lets a bot download.
+PUBLIC_DOWNLOAD_BYTES = 20 * 1024 * 1024
 # A local server answers getFile only after fetching the whole file, which can be 2 GB (4 GB from a Premium account).
 LOCAL_DOWNLOAD_SECONDS = 1800
 
@@ -1252,7 +1254,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                 await send_api(bot, msg.answer(chunk, reply_markup=chunk_markup))
         await callback.answer()
 
-    @dp.message(F.text | F.caption | F.photo | F.voice | F.audio | F.document)
+    @dp.message(F.text | F.caption | F.photo | F.voice | F.audio | F.document | F.video | F.video_note)
     async def handle_message(msg: Message) -> None:
         cur_cfg = load_config()
         user = _allowed_user(msg.from_user)
@@ -1411,6 +1413,22 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
                     if not text:
                         text = load_prompt("file-no-caption", name=orig)
 
+                if m.video is not None or m.video_note is not None:
+                    video = m.video_note if m.video is None else m.video
+                    # file_size is optional in the Bot API: without one, getFile itself refuses a file too big.
+                    if not local_api and video.file_size is not None and video.file_size > PUBLIC_DOWNLOAD_BYTES:
+                        await reply_plain(bot, m, "that video is over Telegram's 20 MB limit for bots: send it in the web chat.")
+                        return
+                    # A round video note has no name, and a video's is optional.
+                    video_name = "video.mp4" if m.video is None or m.video.file_name is None else m.video.file_name
+                    suffix = Path(video_name).suffix
+                    local_video = uploads_dir / f"{uuid.uuid4().hex}{suffix if re.fullmatch(r'\.[A-Za-z0-9]{1,10}', suffix) else '.mp4'}"
+                    await _download(video, local_video)
+                    event_files.append({"name": video_name, "stored": local_video.name})
+                    attached_files.append((video_name, local_video))
+                    if not text:
+                        text = load_prompt("file-no-caption", name=video_name)
+
             if not text:
                 # Only a voice note without caption whose transcript came back empty gets here.
                 log.warning("Empty transcript: chat %s, message %s", msg.chat.id, msg.message_id)
@@ -1517,7 +1535,7 @@ def build_telegram_bot(cfg: Config) -> tuple[Bot, Dispatcher]:
             switched_session=switched_session,
         )
 
-    @dp.edited_message(F.text | F.caption | F.photo | F.document)
+    @dp.edited_message(F.text | F.caption | F.photo | F.document | F.video)
     async def handle_edited_message(msg: Message) -> None:
         cur_cfg = load_config()
         user = _allowed_user(msg.from_user)

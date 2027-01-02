@@ -24,6 +24,21 @@ async def transcribe_groq(cfg: Config, audio_path: Path) -> str:
     return r.json()["text"].strip()
 
 
+async def transcribe_segments(cfg: Config, audio_path: Path) -> list[tuple[float, str]]:
+    """(second it starts at, text) of each stretch of speech. The language is detected: speech.stt_language is that of
+    the people who talk to Pris, not of a video they send."""
+    async with httpx.AsyncClient(timeout=300.0) as client:
+        with audio_path.open("rb") as f:
+            r = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {cfg.speech.groq_api_key}"},
+                data={"model": cfg.speech.groq_stt_model, "response_format": "verbose_json"},
+                files={"file": (audio_path.name, f, "application/octet-stream")},
+            )
+    r.raise_for_status()
+    return [(s["start"], s["text"].strip()) for s in r.json()["segments"]]
+
+
 async def synthesize_elevenlabs(
     cfg: Config,
     text: str,

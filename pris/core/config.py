@@ -381,6 +381,10 @@ class Config:
             # turn then ends with "the worker is still running" and its findings never arrive.
             # Web turns run without it (agent._options).
             "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+            # The CLI takes an image of an MCP result for 1600 tokens, so the frames and transcript of watch_video come
+            # to 29000, over its default limit of 25000. Above half the limit it asks the gateway for the real count,
+            # which for a model group counts the images' base64 as text: the limit has to be over twice the 29000.
+            "MAX_MCP_OUTPUT_TOKENS": "64000",
             "CLAUDE_CONFIG_DIR": str(CLAUDE_CONFIG_DIR),
             "PRIS_ROOT": str(PRIS_ROOT),
             "PRIS_BRAIN": str(BRAIN_DIR),

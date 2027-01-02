@@ -6,7 +6,7 @@ from mcp.server.mcpserver import MCPServer
 from pris.core import db
 from pris.core.config import INTERACTIVE_CHANNELS, SKILL_EVAL_CHANNEL, load_config
 from pris.tools import (
-    bridge, classify, cron, interaction, reflection_evals, sessions, skill_evals, speech, system, telegram, topics,
+    bridge, classify, cron, interaction, reflection_evals, sessions, skill_evals, speech, system, telegram, topics, video,
 )
 
 
@@ -47,6 +47,7 @@ def build_server() -> MCPServer:
         # Queuing an eval run spends tokens on test turns: admins only.
         skill_evals.register(mcp, cfg, user_id=user_id)
         reflection_evals.register(mcp, cfg, user_id=user_id)
+    video.register(mcp, cfg)
     # Each tool module below also needs its config section.
     if cfg.cron_enabled:
         cron.register(mcp, cfg, user_id=user_id, is_admin=is_admin)

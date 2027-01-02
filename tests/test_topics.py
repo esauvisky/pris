@@ -176,6 +176,8 @@ def _tg_msg(uid: int, **kw):
         voice=None,
         audio=None,
         document=None,
+        video=None,
+        video_note=None,
         quote=None,
         reply_to_message=None,
         forum_topic_edited=None,

@@ -388,6 +388,7 @@ def _options(
                 "-i",
                 f"PRIS_ROOT={PRIS_ROOT}",
                 f"PRIS_OUT_DIR={out_dir}",
+                f"PRIS_WORK_DIR={conversation / 'work'}",
                 f"PYTHONPATH={SRC_DIR}",
                 f"TZ={cfg.timezone.key}",
                 f"PRIS_USER_ID={actor.user_id}",

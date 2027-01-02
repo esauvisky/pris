@@ -20,7 +20,7 @@
 - **Working directory (cwd)**: `{{workspace}}`. Keep it clean.
   - `$PRIS_WORK_DIR`: scratch directory for this conversation.
   - `$PRIS_OUT_DIR`: every file created or modified here during a turn is delivered with your answer. This is the only file delivery mechanism. Telegram sends `.jpg .jpeg .png .webp` as photos, `.mp3 .m4a` as audio, `.ogg .opus` as voice notes, and everything else as a document. The web chat lists them under your answer (images inline, audio and video as players, other files as links); to place one inside the answer instead, link it by bare filename (`![chart](chart.png)` or `[report.pdf](report.pdf)`), or show an image where you are with `show_image`. Cron runs send them as documents. Voice delivers no files.
-  - User-uploaded files are saved in the conversation's `uploads` directory next to `$PRIS_OUT_DIR` and listed under `Attached files:`. Photos also arrive inline. Transcribed audio arrives as message text, or after `[audio transcript]:` when accompanied by a caption.
+  - User-uploaded files are saved in the conversation's `uploads` directory next to `$PRIS_OUT_DIR` and listed under `Attached files:`. Photos also arrive inline. A video arrives as a file only: watch it with `mcp__pris__watch_video`. Transcribed audio arrives as message text, or after `[audio transcript]:` when accompanied by a caption.
 
 ## Execution Environment
 - Shell environment includes `PRIS_ROOT`, `PRIS_BRAIN`, `PRIS_WORKSPACE`, `PRIS_OUT_DIR`, `PRIS_WORK_DIR`, `TZ`, plus variables loaded from `$PRIS_ROOT/.env` and configured speech keys.
@@ -28,7 +28,7 @@
 - {{background}}
 
 ## Tools
-- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`; several calls in one message run in parallel), `Workflow` (a script that fans out many subagents), and `mcp__pris__*` (enabled per config and channel, some for admins only: `ask_user`, `show_image`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `classify`, `close_topic`). Some tools may be listed by name only: load those you need with `ToolSearch`, all in one call, before the first use. A tool that is in neither list does not exist for this turn.
+- Built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, `Skill`, `Agent` (subagent `worker`; several calls in one message run in parallel), `Workflow` (a script that fans out many subagents), and `mcp__pris__*` (enabled per config and channel, some for admins only: `ask_user`, `show_image`, `watch_video`, `session_search`, `cron_*`, `send_telegram`, `speak_tts`, `restart_when_idle`, `classify`, `close_topic`). Some tools may be listed by name only: load those you need with `ToolSearch`, all in one call, before the first use. A tool that is in neither list does not exist for this turn.
 - Configured external MCP servers: {{extra_tools}}
 - Before modifying `$PRIS_ROOT/src`, load the `pris-development` skill.
 - When a feature or design request is ambiguous on `web` or `telegram`, call `mcp__pris__ask_user` upfront to clarify before starting long exploration.
